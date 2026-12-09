@@ -16,6 +16,7 @@ const ICON_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/brand.rs");
+    println!("cargo:rerun-if-changed=ui/brand/fit-mark.path");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
