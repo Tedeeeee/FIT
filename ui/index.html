@@ -1796,7 +1796,7 @@
       const p = el('p');
       if (nothing) {
         h1.textContent = '에이전트에게 첫 일을 맡겨 보세요.';
-        p.textContent = '세션마다 따로 작업 폴더를 만들어 진짜 터미널로 돌려요. 사람이 필요한 순간만 여기로 올라와요.';
+        p.textContent = '세션마다 따로 작업 폴더를 만들고, 고른 에이전트가 그 안에서 일해요. 사람이 필요한 순간만 여기로 올라와요.';
       } else if (myTurn) {
         h1.append(activeFlows.length ? `세션 ${standalone}개 · 흐름 ${activeFlows.length}개 중 ` : `세션 ${all.length}개 중 `,
           el('em', null, `${myTurn}건이 내 차례예요.`));
@@ -1923,7 +1923,7 @@
         row.append(el('span', 'no', String(no)), text);
         card.appendChild(row);
       };
-      step(1, '새 세션을 시작해요', ['맡길 일을 적으면 저장소 옆에 따로 작업 폴더(worktree)와 브랜치 ', ['fit/<세션ID>'], '를 만들고, 그 안에서 CLI를 진짜 터미널로 띄워요.']);
+      step(1, '새 세션을 시작해요', ['맡길 일을 적으면 저장소 옆에 따로 작업 폴더(worktree)와 브랜치 ', ['fit/<세션ID>'], '를 만들고, 고른 에이전트가 그 안에서 일을 시작해요.']);
       step(2, '에이전트가 알아서 일해요', ['에이전트는 그 작업 폴더 안에서 자기 도구로 일해요. 원본 저장소는 그대로예요. 사람의 확인이 필요하면 "내 차례"로 올라와요.']);
       step(3, '남기거나 버려요', ['끝나면 변경 사항 탭에서 바뀐 파일과 diff를 보고, 남기기(브랜치에 커밋)나 버리기(폴더와 브랜치 삭제)를 골라요.']);
       wrap.appendChild(card);
@@ -2351,7 +2351,7 @@
     }
     function flowOfSession(id) { return [...flows.values()].find(f => (f.sessions || []).includes(id)) || null; }
     function liveStatus(t) { return sessions.get(t.sessionId)?.status || t.status || 'WORKING'; }
-    // 흐름 역할을 맡을 수 있는 AI: 진짜 터미널 세션이거나, 같은 세션에 이어서 시킬 수 있는 어댑터
+    // 흐름 역할을 맡을 수 있는 AI: 터미널 세션이거나, 같은 세션에 메시지로 이어서 시킬 수 있는 어댑터
     function flowAdapters() { return [...adapterById.values()].filter(a => a.terminal || a.messages); }
     function shortAgentName(a) { return a.displayName.replace(/\s*\((터미널|구독 CLI)\)\s*$/, ''); }
     function splitFiles(text) { return String(text || '').split(/[,\n]/).map(s => s.trim()).filter(Boolean); }
@@ -2726,7 +2726,7 @@
       const rh = el('div', 'fcard-h');
       rh.append(icon('refresh'), el('span', 'lb', '다시 짜게 하기'));
       const ta = el('textarea');
-      ta.placeholder = '예: 3번은 total.ts를 고치지 말고 부르기만 하게 나눠 줘';
+      ta.placeholder = '예: 2번과 3번은 같은 파일을 고치니 하나로 합쳐 줘';
       ta.value = d.feedback || '';
       ta.oninput = () => { d.feedback = ta.value; };
       rv.append(rh, el('div', 'say', '계획 담당의 터미널에 의견을 보내요. 계획을 고치면 다시 검토를 받고 이 화면으로 돌아와요.'), ta,
@@ -3073,7 +3073,7 @@
 
       const comp = el('div', 'composer');
       const ta = el('textarea');
-      ta.placeholder = '예: 장바구니에 쿠폰 적용 기능 추가 — 서버 검증, 할인 계산, 입력 화면까지';
+      ta.placeholder = '예: README에 설치 방법 정리하고, 빠진 테스트 추가하기';
       ta.value = nf.goal;
       ta.oninput = () => { nf.goal = ta.value; };
       ta.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); startFlow(); } };
