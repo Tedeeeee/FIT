@@ -95,6 +95,14 @@
     .pm-sub .pv { color: var(--t3); font-family: var(--mono); font-size: 11px; word-break: break-all; }
     .pm-sub .pv:empty { display: none; }
     .pm-sep { height: 1px; background: var(--line); margin: 4px 6px; }
+    /* 오른쪽 클릭 메뉴 (세션·프로젝트 줄) */
+    .pop.ctx { width: auto; min-width: 200px; max-width: 300px; }
+    .pop.ctx .pm-item > .svg:first-child { color: var(--t3); }
+    .pop.ctx .pm-item:hover > .svg:first-child { color: var(--text); }
+    .pop.ctx .pm-item.danger, .pop.ctx .pm-item.danger > .svg:first-child { color: var(--fail); }
+    .pop.ctx .pm-item.danger:hover { background: var(--fail-bg); }
+    .pop.ctx .pm-lb { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
+    .row.ctx-on, .mrow.ctx-on, .proj-h.ctx-on { background: var(--hover); }
     .pm-lb { padding: 4px 10px 2px; color: var(--t3); font-size: 11px; font-weight: 600; }
     .pm-found .list { max-height: 168px; overflow-y: auto; }
     .pm-found .fd { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 4px 0 10px; border-radius: 7px; color: var(--t2); }
@@ -289,6 +297,10 @@
 
     /* ---------- 홈 ---------- */
     .hello .d { color: var(--t3); font-size: 12.5px; }
+    .hello .d.proj-d { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .hello .d.proj-d .svg { width: 14px; height: 14px; color: var(--acc); }
+    .hello .d.proj-d b { color: var(--text); font-weight: 650; font-size: 13px; }
+    .hello .d.proj-d .mono { font-size: 11.5px; }
     .hello h1 { margin-top: 8px; font-size: 26px; line-height: 1.38; font-weight: 700; letter-spacing: -0.02em; }
     .hello h1 em { font-style: normal; color: var(--acc); }
     .hello p { margin-top: 6px; color: var(--t2); font-size: 13.5px; }
@@ -353,11 +365,37 @@
     .bar.note { border: 1px solid var(--line); background: var(--panel); color: var(--t2); max-height: 120px; overflow-y: auto; align-items: flex-start; }
     .bar.note > .svg { color: var(--t3); }
     .tabs { display: flex; gap: 22px; padding: 0 22px; margin-top: 14px; border-bottom: 1px solid var(--line); }
+    /* 세션 화면 위(제목·단추·알림 막대)와 아래(터미널 + 옆 칸) 사이 줄 */
+    .s-top { padding-bottom: 14px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+    .s-head .acts { align-items: center; }
+    .s-head .acts .vsep { width: 1px; height: 18px; background: var(--line-2); margin: 0 4px; }
+    .btn.tgl .c { font-size: 11px; color: var(--t3); font-weight: 500; }
+    .btn.tgl.on { color: var(--acc); border-color: var(--acc-line); background: var(--acc-bg); }
+    .btn.tgl.on .c { color: var(--acc); }
     .tab { padding: 9px 0 10px; color: var(--t3); font-weight: 600; display: flex; align-items: center; gap: 6px; border-bottom: 2px solid transparent; margin-bottom: -1px; }
     .tab:hover { color: var(--t2); }
     .tab .c { font-weight: 500; font-size: 11.5px; color: var(--t3); }
     .tab.on { color: var(--text); border-bottom-color: var(--acc); }
-    .s-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    /* 아래: 가운데 터미널(꽉 차게) + 오른쪽 옆 칸(변경 사항·기록, 열었을 때만). 옆 칸 왼쪽 끝을 끌면 너비가 바뀐다. */
+    .s-body { flex: 1; min-height: 0; display: flex; }
+    .s-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .s-side { position: relative; flex: 0 0 var(--side-w, 480px); max-width: calc(100% - 320px); min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--bg); container-type: inline-size; }
+    .s-side[hidden] { display: none; }
+    .side-in { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .side-h { display: flex; align-items: center; gap: 7px; height: 38px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); color: var(--t2); font-size: 12.5px; font-weight: 650; flex-shrink: 0; }
+    .side-h > .svg { width: 14px; height: 14px; color: var(--t3); }
+    .side-h .btn { margin-left: auto; }
+    .side-grip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 2; }
+    .side-grip:hover, .side-grip.drag { background: var(--acc-line); }
+    .s-side .changes { display: flex; flex-direction: column; }
+    .s-side .flist { flex: 0 0 auto; max-height: 38%; border-right: 0; border-bottom: 1px solid var(--line); padding: 8px; }
+    .s-side .viewer { flex: 1; }
+    .s-side .code { font-size: 12px; }
+    .s-side .logv { padding: 12px 16px 24px; }
+    @container (min-width: 760px) {
+      .s-side .changes { display: grid; grid-template-columns: 240px minmax(0, 1fr); }
+      .s-side .flist { max-height: none; border-right: 1px solid var(--line); border-bottom: 0; }
+    }
 
     /* 변경 사항 */
     .changes { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px minmax(0, 1fr); }
@@ -408,7 +446,7 @@
     .tl-i .k { width: 7px; height: 7px; border-radius: 50%; background: var(--line-2); margin: 6px 0 0 3px; position: relative; z-index: 1; }
     .tl-i::before { content: ""; position: absolute; left: 80px; top: 20px; bottom: -6px; width: 1px; background: var(--line); }
     .tl-i:last-child::before { display: none; }
-    .tl-i .ty { color: var(--t2); font-weight: 600; font-size: 12px; }
+    .tl-i .ty { color: var(--t2); font-weight: 600; font-size: 12px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .tl-i .sm { white-space: pre-wrap; word-break: break-word; color: var(--text); }
     .tl-i.err .k { background: var(--fail); } .tl-i.err .ty { color: var(--fail); }
     .tl-i.ask .k { background: var(--acc); } .tl-i.ask .ty { color: var(--acc); }
@@ -743,7 +781,7 @@
     const EVENT_LABEL = {
       TurnStarted: '턴 시작', TurnRetried: '다시 시도', ToolRequested: '도구 요청', ToolBlocked: '도구 막힘',
       ToolExecuted: '도구 실행', NeedsUserInput: '확인 필요', TurnCompleted: '끝남', TurnFailed: '실패',
-      AdapterError: '실행 오류', CancelRequested: '종료'
+      AdapterError: '실행 오류', CancelRequested: '종료', TerminalClosedWithFit: '터미널 닫힘', Resumed: '이어 감'
     };
 
     const sessions = new Map();
@@ -753,7 +791,7 @@
     // 세션별 변경 내용(diff). 탭을 열 때 불러오고, 작업 폴더 상태가 바뀌면 버린다.
     const diffCache = new Map();
     const ui = {
-      view: 'home', selectedId: null, tabBySession: new Map(), projectId: readPref('fit.project'),
+      view: 'home', selectedId: null, panelBySession: new Map(), projectId: readPref('fit.project'),
       // 사이드바에서 접어 둔 프로젝트, 펼쳐 둔 "지난 세션" (이 PC에 기억)
       collapsed: new Set(readJsonPref('fit.collapsed')),
       pastOpen: new Set(readJsonPref('fit.pastOpenKeys'))
@@ -762,6 +800,7 @@
     let termView = null;
     // 세션 화면 아래쪽(탭 내용)을 마지막으로 그린 기준. 같으면 다시 그리지 않아 스크롤·선택이 유지된다.
     let bodyKey = null;
+    let sideKey = null; // 세션 화면 옆 칸(변경 사항·기록)을 마지막으로 그린 상태
     // 새 세션 입력칸의 요소들. 홈을 떠나면 화면에서 빠지므로(id로 못 찾음) 처음에 잡아 둔다.
     const C = {};
 
@@ -906,6 +945,22 @@
     function currentProject() { return projectById(ui.projectId) || projectById(projects.defaultId) || projects.list[0] || null; }
     function repoName() { return currentProject()?.name || null; }
     function multiProject() { return projects.list.length > 1; }
+    // 오른쪽 화면(홈·흐름·작업 폴더)은 고른 프로젝트의 공간: 그 프로젝트의 세션·흐름·작업 폴더만 보여 준다.
+    // 프로젝트가 없으면(터미널 세션이 꺼진 서버) 전부. 다른 프로젝트의 내 차례는 사이드바 프로젝트 줄 숫자로 보인다.
+    function scopeProject() { return projects.list.length ? currentProject() : null; }
+    function inScope(item) { const p = scopeProject(); return !p || item?.projectId === p.id; }
+    // 페이지 맨 위 한 줄: 폴더 아이콘 + 프로젝트 이름 · 경로 (· 덧붙일 말)
+    function projectLine(extra) {
+      const p = scopeProject();
+      const d = el('div', 'd proj-d');
+      if (p) {
+        d.append(icon('folders'), el('b', null, p.name), el('span', 'mono', p.path));
+        if (extra) d.append('·', extra);
+      } else if (extra) {
+        d.append(extra);
+      }
+      return d;
+    }
     function projectNameOf(s) { return s.projectId ? (projectById(s.projectId)?.name || s.projectId) : null; }
     // 프로젝트가 여럿이면 목록 한 줄 설명 앞에 프로젝트 이름을 붙인다.
     function withProject(s, text) {
@@ -1057,7 +1112,8 @@
     function closePopover() {
       if (!popOpen) return;
       popOpen.el.remove();
-      popOpen.anchor.setAttribute('aria-expanded', 'false');
+      if (popOpen.anchor.hasAttribute('aria-expanded')) popOpen.anchor.setAttribute('aria-expanded', 'false');
+      popOpen.anchor.classList.remove('ctx-on');
       popOpen = null;
     }
 
@@ -1228,8 +1284,96 @@
     }
 
     document.addEventListener('mousedown', (e) => {
-      if (popOpen && !popOpen.el.contains(e.target) && !popOpen.anchor.contains(e.target)) closePopover();
+      if (popOpen && !popOpen.el.contains(e.target) && (popOpen.ctx || !popOpen.anchor.contains(e.target))) closePopover();
     }, true);
+
+    // ---------- 오른쪽 클릭 메뉴 ----------
+    // 세션 줄·프로젝트 줄을 오른쪽 클릭하면 FIT 메뉴가 뜬다.
+    // 그 밖의 곳은 브라우저 기본 메뉴(뒤로·새로 고침·인쇄…)를 막는다. 입력칸·터미널·고른 글자 위는 복사·붙여넣기 때문에 그대로 둔다.
+    // items: { label, icon, run, danger } · '-'(구분선) · 빈 값(조건이 안 맞는 항목, 건너뜀)
+    function openContextMenu(e, anchor, title, items, key) {
+      e.preventDefault();
+      e.stopPropagation();
+      closePopover();
+      const pop = el('div', 'pop pm ctx');
+      pop.setAttribute('role', 'menu');
+      if (title) pop.append(el('div', 'pm-lb', title));
+      items.filter(Boolean).forEach(it => {
+        if (it === '-') {
+          if (pop.lastElementChild?.classList.contains('pm-item')) pop.appendChild(el('div', 'pm-sep'));
+          return;
+        }
+        const b = button(`pm-item${it.danger ? ' danger' : ''}`, it.label, () => { closePopover(); it.run(); }, it.icon);
+        b.setAttribute('role', 'menuitem');
+        pop.appendChild(b);
+      });
+      if (pop.lastElementChild?.classList.contains('pm-sep')) pop.lastElementChild.remove();
+      pop.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+        ev.preventDefault();
+        const list = [...pop.querySelectorAll('.pm-item')];
+        const i = list.indexOf(document.activeElement);
+        list[(i + (ev.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
+      });
+      document.body.appendChild(pop);
+      // 키보드(메뉴 키)로 열면 좌표가 0이라 줄 옆에 띄운다.
+      const r = anchor.getBoundingClientRect();
+      const x = e.clientX || r.left + 24;
+      const y = e.clientY || r.bottom;
+      pop.style.left = `${Math.max(8, Math.min(x, window.innerWidth - pop.offsetWidth - 8))}px`;
+      pop.style.top = `${Math.max(8, Math.min(y, window.innerHeight - pop.offsetHeight - 8))}px`;
+      anchor.classList.add('ctx-on');
+      popOpen = { el: pop, anchor, ctx: true, key };
+      if (!e.clientX && !e.clientY) pop.querySelector('.pm-item')?.focus();
+    }
+    document.addEventListener('contextmenu', (e) => {
+      if (e.defaultPrevented) return;
+      if (e.target.closest?.('input, textarea, [contenteditable="true"], .terminal-host')) return;
+      if (String(window.getSelection?.() || '').trim()) return;
+      e.preventDefault();
+    });
+    function copyText(text, done) {
+      if (!text) return;
+      Promise.resolve(navigator.clipboard?.writeText(text))
+        .then(() => toast(done), () => toast('복사하지 못했어요', true));
+    }
+
+    // 세션 줄 메뉴: 세션 화면 위 단추와 같은 조건으로 보인다.
+    function sessionMenu(e, row, s) {
+      const w = worktrees.get(s.id);
+      const terminal = isTerminalSession(s);
+      const live = s.status === 'WORKING' || s.status === 'NEEDS_REVIEW';
+      openContextMenu(e, row, s.title, [
+        { label: '열기', icon: terminal ? 'terminal' : 'list', run: () => openSession(s.id, terminal ? 'terminal' : undefined) },
+        terminal && w && { label: '변경 사항 보기', icon: 'diff', run: () => openSession(s.id, 'changes') },
+        terminal && { label: '기록 보기', icon: 'list', run: () => openSession(s.id, 'log') },
+        '-',
+        s.status === 'UNREAD' && { label: '읽음 처리', icon: 'check', run: () => sessionAction(s.id, 'read') },
+        terminal && !live && w?.exists && !w.running && { label: '이어 가기', icon: 'play', run: () => { openSession(s.id); resumeSession(s.id); } },
+        '-',
+        w?.exists && { label: '작업 폴더 경로 복사', icon: 'folders', run: () => copyText(w.path, '작업 폴더 경로를 복사했어요') },
+        w && { label: '브랜치 이름 복사', icon: 'branch', run: () => copyText(w.branch, '브랜치 이름을 복사했어요') },
+        '-',
+        w && !w.running && w.exists && { label: '남기기', icon: 'keep', run: () => worktreeAction(s.id, 'keep') },
+        w && !w.running && { label: '버리기', icon: 'trash', danger: true, run: () => worktreeAction(s.id, 'discard') },
+        live || w?.running
+          ? { label: '종료', icon: 'stop', danger: true, run: () => cancelSession(s.id) }
+          : { label: '목록에서 빼기', icon: 'archive', run: () => removeSession(s.id) }
+      ], `s:${s.id}`);
+    }
+
+    // 프로젝트 줄 메뉴
+    function projectMenu(e, head, p, open, toggle) {
+      openContextMenu(e, head, p.name, [
+        { label: '새 세션 시작', icon: 'plus', run: () => chooseProject(p.id) },
+        flowsAvailable && { label: '새 흐름', icon: 'flow', run: () => { selectProject(p.id); openNewFlow(); } },
+        '-',
+        { label: open ? '접기' : '펼치기', icon: open ? 'right' : 'down', run: toggle },
+        { label: '경로 복사', icon: 'folders', run: () => copyText(p.path, '프로젝트 경로를 복사했어요') },
+        '-',
+        p.id !== projects.defaultId && { label: '목록에서 빼기', icon: 'x', danger: true, run: () => removeProject(p) }
+      ], `p:${p.id}`);
+    }
     window.addEventListener('resize', () => closePopover());
 
     async function loadWorktrees() {
@@ -1355,7 +1499,6 @@
       // 끝난 터미널에 붙어 있던 화면은 먼저 닫고, 본문을 새로 그리게 한다.
       // 그 뒤 새 화면은 서버가 옛 터미널을 내린 상태에서 열려, 새 터미널이 뜰 때까지 기다렸다 붙는다.
       if (termView?.id === id) { closeTerminalView(); bodyKey = null; }
-      ui.tabBySession.set(id, 'terminal');
       try {
         const updated = await postJson(`/api/sessions/${encodeURIComponent(id)}/resume`);
         sessions.set(updated.id, updated);
@@ -1382,7 +1525,7 @@
     function forgetSession(id) {
       if (!sessions.delete(id)) return;
       if (termView?.id === id) closeTerminalView();
-      ui.tabBySession.delete(id);
+      ui.panelBySession.delete(id);
       if (ui.selectedId === id) { go('home'); return; }
       render();
     }
@@ -1467,10 +1610,15 @@
     }
 
     // ================= 화면 이동 =================
+    // tab: 'changes'·'log'면 옆 칸을 그것으로 열고, 'terminal'이면 옆 칸을 닫는다 (터미널만 크게).
     function openSession(id, tab) {
       ui.view = 'session';
       ui.selectedId = id;
-      if (tab) ui.tabBySession.set(id, tab);
+      if (tab === 'terminal') ui.panelBySession.delete(id);
+      else if (tab) {
+        if (tab === 'changes') diffCache.delete(id);
+        ui.panelBySession.set(id, tab);
+      }
       render();
     }
     function go(view) {
@@ -1491,7 +1639,10 @@
       // 내 차례 = 확인이 필요한 세션 + 사람이 정할 차례인 흐름(계획 승인·합칠지 결정)
       const gates = gateFlows().length;
       const myTurn = byStatus('NEEDS_REVIEW').length + gates;
-      renderStatusbar(myTurn);
+      renderStatusbar(myTurn); // 상태 막대는 모든 프로젝트 합계
+      // 메뉴 숫자는 고른 프로젝트 것만 (오른쪽 화면과 같게)
+      const scopedGates = gateFlows().filter(inScope).length;
+      const scopedTurn = byStatus('NEEDS_REVIEW').filter(inScope).length + scopedGates;
 
       const nav = $('nav');
       nav.replaceChildren();
@@ -1500,12 +1651,12 @@
         if (count) b.appendChild(el('span', `cnt${accent ? ' acc' : ''}`, String(count)));
         nav.appendChild(b);
       };
-      navItem('home', '홈', 'home', myTurn, true);
+      navItem('home', '홈', 'home', scopedTurn, true);
       if (flowsAvailable) {
-        const running = [...flows.values()].filter(f => !isFinished(f)).length;
-        navItem('flows', '흐름', 'flow', gates || running, gates > 0, isFlowView());
+        const running = [...flows.values()].filter(f => inScope(f) && !isFinished(f)).length;
+        navItem('flows', '흐름', 'flow', scopedGates || running, scopedGates > 0, isFlowView());
       }
-      navItem('worktrees', '작업 폴더', 'folders', worktrees.size, false);
+      navItem('worktrees', '작업 폴더', 'folders', [...worktrees.values()].filter(inScope).length, false);
 
       // 프로젝트 나무: 프로젝트(저장소)마다 그 안의 세션. 프로젝트가 없는 세션(체험·headless)은 맨 아래 "기타 세션".
       const list = $('sessionList');
@@ -1546,6 +1697,8 @@
       };
       // 줄을 누르면 이 프로젝트에서 시작, 왼쪽 화살표는 접기·펼치기 (키보드: Enter 시작, ←/→ 접기·펼치기)
       head.onclick = () => chooseProject(p.id);
+      head.oncontextmenu = (e) => projectMenu(e, head, p, open, toggle);
+      if (popOpen?.key === `p:${p.id}`) { head.classList.add('ctx-on'); popOpen.anchor = head; }
       head.onkeydown = (e) => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); chooseProject(p.id); }
         else if ((e.key === 'ArrowLeft' && open) || (e.key === 'ArrowRight' && !open)) { e.preventDefault(); toggle(); }
@@ -1706,6 +1859,8 @@
     // inProject: 프로젝트 나무 안의 줄이면 설명 앞에 프로젝트 이름을 붙이지 않는다.
     function sideRow(s, dim, inProject) {
       const row = button(`row${s.id === ui.selectedId && ui.view === 'session' ? ' sel' : ''}${dim ? ' dim' : ''}`, null, () => openSession(s.id));
+      row.oncontextmenu = (e) => sessionMenu(e, row, s);
+      if (popOpen?.key === `s:${s.id}`) { row.classList.add('ctx-on'); popOpen.anchor = row; }
       const line = sessionLine(s);
       row.append(agentBadge(s), el('span', 't', s.title), el('span', 'tm', ago(s.updatedAt)), el('span', `sb ${line.cls}`, inProject ? line.text : withProject(s, line.text)));
       row.title = s.title;
@@ -1737,26 +1892,46 @@
         fillHome(page.children[0], page.children[2]);
         return;
       }
+      // 세션 화면: 위(제목·단추·알림) + 아래(가운데 터미널 + 오른쪽 옆 칸)
       let shell = main.firstElementChild;
       if (!shell || !shell.classList.contains('sess') || shell.dataset.id !== s.id) {
         shell = el('section', 'sess');
         shell.dataset.id = s.id;
-        shell.append(el('div'), el('div', 's-body'));
+        const side = el('aside', 's-side');
+        side.hidden = true;
+        side.append(sideGrip(shell), el('div', 'side-in'));
+        const body = el('div', 's-body');
+        body.append(el('div', 's-main'), side);
+        shell.append(el('div', 's-top'), body);
+        const w = Number(readPref('fit.sideW'));
+        if (w >= 320) shell.style.setProperty('--side-w', `${w}px`);
         main.replaceChildren(shell);
         bodyKey = null;
+        sideKey = null;
       }
-      const tab = currentTab(s);
-      shell.firstElementChild.replaceChildren(...sessionTop(s, tab));
-      if (tab !== 'terminal') closeTerminalView();
-      const key = tabKey(s, tab);
+      const panel = sidePanelOf(s);
+      shell.firstElementChild.replaceChildren(...sessionTop(s, panel));
+      const [mainBox, side] = shell.lastElementChild.children;
+      const terminal = isTerminalSession(s);
+      if (!terminal) closeTerminalView();
+      // 가운데: 터미널 세션은 늘 터미널 (한 번 붙이면 그대로 둔다). 터미널이 없는 세션은 기록.
+      const key = terminal ? `${s.id}:terminal` : tabKey(s, 'log');
       if (key !== bodyKey) {
-        // 같은 세션의 기록 탭을 다시 그릴 때는 보던 스크롤 위치를 지킨다.
-        const sameTab = bodyKey && bodyKey.startsWith(`${s.id}:${tab}:`);
-        const prevScroll = sameTab ? shell.querySelector('.logv')?.scrollTop : null;
+        // 같은 세션의 기록을 다시 그릴 때는 보던 스크롤 위치를 지킨다.
+        const prevScroll = !terminal && bodyKey?.startsWith(`${s.id}:log:`) ? mainBox.querySelector('.logv')?.scrollTop : null;
         bodyKey = key;
-        shell.lastElementChild.replaceChildren(sessionBody(s, tab));
-        if (prevScroll != null) shell.querySelector('.logv').scrollTop = prevScroll;
-        if (tab === 'terminal') requestAnimationFrame(() => termView?.fitNow());
+        mainBox.replaceChildren(terminal ? terminalBody(s) : logBody(s));
+        if (prevScroll != null) mainBox.querySelector('.logv').scrollTop = prevScroll;
+        if (terminal) requestAnimationFrame(() => termView?.fitNow());
+      }
+      // 옆 칸: 열었을 때만 보인다. 열고 닫으면 터미널은 크기만 다시 맞춘다 (ResizeObserver).
+      const sk = panel ? tabKey(s, panel) : null;
+      if (sk !== sideKey) {
+        const prevScroll = panel === 'log' && sideKey?.startsWith(`${s.id}:log:`) ? side.querySelector('.logv')?.scrollTop : null;
+        sideKey = sk;
+        side.hidden = !panel;
+        side.lastElementChild.replaceChildren(...(panel ? sidePanelBody(s, panel) : []));
+        if (prevScroll != null) side.querySelector('.logv').scrollTop = prevScroll;
       }
     }
 
@@ -1766,7 +1941,7 @@
       const page = el('div');
       // 흐름이 띄운 세션은 "돌고 있는 흐름" 한 줄로 보여 주고, 사람이 답해야 하는 것(확인 필요·실패)만 따로 남긴다.
       const owned = flowSessionIds();
-      const shown = (s) => !owned.has(s.id) || s.status === 'NEEDS_REVIEW' || s.status === 'FAILED';
+      const shown = (s) => inScope(s) && (!owned.has(s.id) || s.status === 'NEEDS_REVIEW' || s.status === 'FAILED');
       const pick = (...statuses) => byStatus(...statuses).filter(shown);
       const all = [...sessions.values()].filter(shown);
       const standalone = all.filter(s => !owned.has(s.id)).length;
@@ -1775,21 +1950,22 @@
       const failed = pick('FAILED');
       const finished = pick('UNREAD', 'DONE', 'CANCELLED').sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
       const unread = pick('UNREAD');
-      const gates = gateFlows();
-      const activeFlows = [...flows.values()].filter(f => !isFinished(f))
+      const scopedFlows = [...flows.values()].filter(inScope);
+      const gates = gateFlows().filter(inScope);
+      const activeFlows = scopedFlows.filter(f => !isFinished(f))
         .sort((a, b) => Number(isGate(b)) - Number(isGate(a)) || new Date(b.updatedAt) - new Date(a.updatedAt));
       const runningFlows = activeFlows.filter(f => !isGate(f));
       const myTurn = needs.length + gates.length;
-      const nothing = !all.length && !flows.size;
+      const nothing = !all.length && !scopedFlows.length;
+      const scopedWorktrees = [...worktrees.values()].filter(inScope);
 
       const hello = el('div', 'hello');
       const date = new Date().toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' });
-      const repo = repoName();
-      hello.appendChild(el('div', 'd', repo ? `${date} · ${repo} 저장소` : date));
+      hello.appendChild(projectLine(date));
       const h1 = el('h1');
       const p = el('p');
       if (nothing) {
-        h1.textContent = '에이전트에게 첫 일을 맡겨 보세요.';
+        h1.textContent = scopeProject() ? `${scopeProject().name}에서 첫 일을 맡겨 보세요.` : '에이전트에게 첫 일을 맡겨 보세요.';
         p.textContent = '세션마다 따로 작업 폴더를 만들고, 고른 에이전트가 그 안에서 일해요. 사람이 필요한 순간만 여기로 올라와요.';
       } else if (myTurn) {
         h1.append(activeFlows.length ? `세션 ${standalone}개 · 흐름 ${activeFlows.length}개 중 ` : `세션 ${all.length}개 중 `,
@@ -1807,7 +1983,7 @@
       // 숫자 카드
       const oldest = working.reduce((o, s) => (!o || new Date(s.createdAt) < new Date(o.createdAt) ? s : o), null);
       const oldestText = oldest ? (ago(oldest.createdAt) === '방금' ? '방금 시작' : `가장 오래 ${ago(oldest.createdAt)}`) : null;
-      const pending = [...worktrees.values()].filter(w => w.exists && !w.running && !w.merged && (w.dirty || w.commitsAhead > 0)).length;
+      const pending = scopedWorktrees.filter(w => w.exists && !w.running && !w.merged && (w.dirty || w.commitsAhead > 0)).length;
       const stats = el('div', 'stats');
       const stat = (label, iconName, value, small, accent) => {
         const c = el('div', `stat${accent ? ' acc' : ''}`);
@@ -1821,7 +1997,7 @@
       stat('내 차례', 'hand', myTurn, null, myTurn > 0);
       stat('작업 중', 'loader', working.length, oldestText);
       stat('끝난 세션', 'done', finished.length, unread.length ? `안 읽음 ${unread.length}` : null);
-      stat('작업 폴더', 'folders', worktrees.size, pending ? `정리 전 ${pending}` : null);
+      stat('작업 폴더', 'folders', scopedWorktrees.length, pending ? `정리 전 ${pending}` : null);
       page.appendChild(stats);
 
       const grid = el('div', 'hgrid');
@@ -1857,7 +2033,7 @@
           const line = flowLine(f);
           const row = button('mrow', null, () => openFlow(f.id));
           row.append(flowBadge(f), el('span', 't', f.goal), el('span', 'r', ago(f.updatedAt)),
-            el('span', `sb${line.cls === 'acc' ? ' c-acc' : ''}`, `${projectById(f.projectId)?.name || f.projectId} · ${line.text}`));
+            el('span', `sb${line.cls === 'acc' ? ' c-acc' : ''}`, line.text));
           fbox.appendChild(row);
         });
         right.append(fh, fbox);
@@ -1870,8 +2046,9 @@
         if (!items.length) box.appendChild(el('div', 'mini-empty', emptyText));
         items.slice(0, 6).forEach(s => {
           const row = button(`mrow${dim && s.status !== 'UNREAD' ? ' dim' : ''}`, null, () => openSession(s.id));
+          row.oncontextmenu = (e) => sessionMenu(e, row, s);
           const r = s.status === 'WORKING' ? ago(s.createdAt) : ago(s.updatedAt);
-          row.append(agentBadge(s), el('span', 't', s.title), el('span', 'r', r), el('span', 'sb', withProject(s, sessionLine(s).text)));
+          row.append(agentBadge(s), el('span', 't', s.title), el('span', 'r', r), el('span', 'sb', sessionLine(s).text));
           box.appendChild(row);
         });
         right.appendChild(box);
@@ -1880,7 +2057,7 @@
       miniSection('끝난 세션', finished, '아직 끝난 세션이 없어요.', true);
 
       // 남아 있는 작업 폴더 (FIT를 다시 켜서 세션 기록이 없는 것도 여기서 보인다)
-      const wts = [...worktrees.values()].sort((a, b) => Number(b.running) - Number(a.running) || b.sessionId.localeCompare(a.sessionId));
+      const wts = scopedWorktrees.sort((a, b) => Number(b.running) - Number(a.running) || b.sessionId.localeCompare(a.sessionId));
       const wh = el('div', 'sec-h', '남아 있는 작업 폴더 ');
       wh.appendChild(el('span', 'n', String(wts.length)));
       if (wts.length > 4) wh.appendChild(button('btn sm ghost more', '전체 보기', () => go('worktrees')));
@@ -1948,15 +2125,55 @@
     }
 
     // ---------- 세션 화면 ----------
-    function tabsFor(s) { return isTerminalSession(s) ? ['changes', 'terminal', 'log'] : ['log']; }
-    function currentTab(s) {
-      const tabs = tabsFor(s);
-      const saved = ui.tabBySession.get(s.id);
-      if (saved && tabs.includes(saved)) return saved;
-      if (!isTerminalSession(s)) return 'log';
-      // 일하는 중이거나, 답을 끝냈어도 터미널이 살아 있으면(다음 말을 기다림) 터미널부터 보여 준다.
-      const live = s.status === 'WORKING' || s.status === 'NEEDS_REVIEW' || worktrees.get(s.id)?.running;
-      return live ? 'terminal' : 'changes';
+    // 터미널 세션은 가운데가 늘 터미널이고, 변경 사항·기록은 오른쪽 옆 칸으로 열어 본다 (위 단추로 열고 닫기).
+    // 터미널이 없는 세션(체험 하네스)은 가운데에 기록이 나오고 옆 칸이 없다.
+    function sidePanelOf(s) {
+      if (!isTerminalSession(s)) return null;
+      const p = ui.panelBySession.get(s.id);
+      return p === 'changes' || p === 'log' ? p : null;
+    }
+    function setSidePanel(id, panel) {
+      if (panel === 'changes') diffCache.delete(id);
+      if (panel) ui.panelBySession.set(id, panel); else ui.panelBySession.delete(id);
+      renderMain();
+    }
+    function toggleSidePanel(id, panel) {
+      const s = sessions.get(id);
+      setSidePanel(id, s && sidePanelOf(s) === panel ? null : panel);
+    }
+    // 옆 칸 머리(무엇을 보는지 + 닫기)와 내용
+    function sidePanelBody(s, panel) {
+      const head = el('div', 'side-h');
+      const close = button('btn sm ghost', null, () => setSidePanel(s.id, null), 'x');
+      close.title = '옆 칸 닫기';
+      close.setAttribute('aria-label', '옆 칸 닫기');
+      head.append(icon(panel === 'changes' ? 'diff' : 'list'), panel === 'changes' ? '변경 사항' : '기록', close);
+      return [head, panel === 'changes' ? changesBody(s.id, true) : logBody(s)];
+    }
+    // 옆 칸 왼쪽 끝을 끌면 너비가 바뀐다 (이 PC에 기억). 두 번 누르면 원래 너비.
+    function sideGrip(shell) {
+      const grip = el('div', 'side-grip');
+      grip.title = '끌어서 너비 바꾸기 · 두 번 누르면 원래 너비';
+      grip.onpointerdown = (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        grip.setPointerCapture(e.pointerId);
+        grip.classList.add('drag');
+        const body = shell.querySelector('.s-body');
+        grip.onpointermove = (ev) => {
+          const r = body.getBoundingClientRect();
+          const w = Math.round(Math.max(320, Math.min(r.right - ev.clientX, r.width - 320)));
+          shell.style.setProperty('--side-w', `${w}px`);
+        };
+        grip.onpointerup = grip.onpointercancel = () => {
+          grip.classList.remove('drag');
+          grip.onpointermove = grip.onpointerup = grip.onpointercancel = null;
+          const w = parseInt(shell.style.getPropertyValue('--side-w'), 10);
+          if (w) writePref('fit.sideW', String(w));
+        };
+      };
+      grip.ondblclick = () => { shell.style.removeProperty('--side-w'); writePref('fit.sideW', ''); };
+      return grip;
     }
     function tabKey(s, tab) {
       if (tab === 'terminal') return `${s.id}:terminal`;
@@ -1967,7 +2184,7 @@
       return `${s.id}:log:${s.logs.length}:${s.status}:${s.autonomyLevel}:${s.notificationLevel}`;
     }
 
-    function sessionTop(s, tab) {
+    function sessionTop(s, panel) {
       const parts = [];
       const w = worktrees.get(s.id);
       const head = el('div', 's-head');
@@ -1987,6 +2204,20 @@
 
       const acts = el('div', 'acts');
       const live = s.status === 'WORKING' || s.status === 'NEEDS_REVIEW';
+      // 옆 칸 열기·닫기: 변경 사항 · 기록
+      if (isTerminalSession(s)) {
+        const d = diffCache.get(s.id);
+        const toggle = (p, label, iconName, count, tip) => {
+          const b = button(`btn ghost line tgl${panel === p ? ' on' : ''}`, label, () => toggleSidePanel(s.id, p), iconName);
+          if (count) b.appendChild(el('span', 'c', String(count)));
+          b.title = tip;
+          b.setAttribute('aria-pressed', String(panel === p));
+          acts.appendChild(b);
+        };
+        toggle('changes', '변경 사항', 'diff', d?.files?.length, '바뀐 파일을 오른쪽 옆 칸에서 봐요');
+        toggle('log', '기록', 'list', s.logs.length, '이 세션의 기록을 오른쪽 옆 칸에서 봐요');
+        acts.appendChild(el('span', 'vsep'));
+      }
       // 터미널이 꺼졌고 작업 폴더가 남아 있으면 같은 폴더에서 대화를 이어 갈 수 있다.
       if (isTerminalSession(s) && !live && w?.exists && !w.running) {
         acts.appendChild(button('btn', '이어 가기', () => resumeSession(s.id), 'play'));
@@ -2014,7 +2245,7 @@
         const tx = el('div', 'tx');
         tx.append(el('b', null, '확인이 필요해요'), s.attentionReason || '');
         bar.append(icon('hand'), tx);
-        if (isTerminalSession(s) && tab !== 'terminal') bar.appendChild(button('btn sm acc', '터미널에서 답하기', () => switchTab(s.id, 'terminal'), 'terminal'));
+        if (isTerminalSession(s)) bar.appendChild(button('btn sm acc', '터미널에서 답하기', () => termView?.term.focus(), 'terminal'));
         parts.push(bar);
       } else if (s.status === 'FAILED' && s.attentionReason) {
         const bar = el('div', 'bar fail');
@@ -2027,31 +2258,8 @@
         bar.append(icon('stop'), el('div', 'tx', s.attentionReason));
         parts.push(bar);
       }
-      // 에이전트의 마지막 답은 위에 크게 띄우지 않는다 (터미널에 이미 있고, 기록 탭 맨 위에 "마지막 답"으로 보인다).
-
-      const tabs = el('div', 'tabs');
-      const d = diffCache.get(s.id);
-      const labels = { changes: ['변경 사항', 'diff', d?.files ? d.files.length : null], terminal: ['터미널', 'terminal', null], log: ['기록', 'list', s.logs.length] };
-      tabsFor(s).forEach(t => {
-        const [label, iconName, count] = labels[t];
-        const b = button(`tab${t === tab ? ' on' : ''}`, label, () => switchTab(s.id, t), iconName);
-        if (count != null) b.appendChild(el('span', 'c', String(count)));
-        tabs.appendChild(b);
-      });
-      parts.push(tabs);
+      // 에이전트의 마지막 답은 위에 크게 띄우지 않는다 (터미널에 이미 있고, 기록 맨 위에 "마지막 답"으로 보인다).
       return parts;
-    }
-
-    function switchTab(id, tab) {
-      if (tab === 'changes') diffCache.delete(id);
-      ui.tabBySession.set(id, tab);
-      renderMain();
-    }
-
-    function sessionBody(s, tab) {
-      if (tab === 'terminal') return terminalBody(s);
-      if (tab === 'changes') return changesBody(s.id, true);
-      return logBody(s);
     }
 
     function terminalBody(s) {
@@ -2199,10 +2407,10 @@
     function worktreesPage() {
       const page = el('div', 'page');
       const hello = el('div', 'hello');
-      hello.appendChild(el('h1', null, '작업 폴더'));
+      hello.append(projectLine(), el('h1', null, '작업 폴더'));
       hello.appendChild(el('p', null, '세션마다 원본 저장소와 분리된 작업 폴더(git worktree)와 브랜치 fit/<세션ID>가 생겨요. 끝난 작업은 남기기(브랜치에 커밋하고 폴더 정리)나 버리기(폴더와 브랜치 삭제)로 정리하세요. 브랜치가 기준 브랜치에 합쳐지면 폴더는 자동으로 정리돼요.'));
       page.appendChild(hello);
-      const list = [...worktrees.values()].sort((a, b) => Number(b.running) - Number(a.running) || b.sessionId.localeCompare(a.sessionId));
+      const list = [...worktrees.values()].filter(inScope).sort((a, b) => Number(b.running) - Number(a.running) || b.sessionId.localeCompare(a.sessionId));
       if (!list.length) {
         const empty = el('div', 'card empty-card');
         empty.style.marginTop = '20px';
@@ -2562,11 +2770,11 @@
       const page = el('div', 'page');
       const head = el('div', 'page-h');
       const hello = el('div', 'hello');
-      hello.append(el('div', 'd', '멀티 에이전트 흐름'), el('h1', null, '목표 하나를 여럿이 나눠서 해요.'),
+      hello.append(projectLine('멀티 에이전트 흐름'), el('h1', null, '목표 하나를 여럿이 나눠서 해요.'),
         el('p', null, '계획 담당이 작업을 나누면 작업자들이 각자 작업 폴더에서 동시에 일해요. 계획 승인과 합치기는 사람이 정해요.'));
       head.append(hello, button('btn acc', '새 흐름', () => openNewFlow(''), 'plus'));
       page.appendChild(head);
-      const all = [...flows.values()].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+      const all = [...flows.values()].filter(inScope).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
       if (!all.length) {
         const empty = el('div', 'card empty-card');
         const tx = el('div');
