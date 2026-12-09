@@ -12,6 +12,7 @@ use chrono::Utc;
 
 use super::{AdapterRun, AgentAdapter};
 use crate::control::hooks::HookRegistry;
+use crate::control::projects::ProjectRegistry;
 use crate::control::terminal::{Terminal, TerminalOutcome, TerminalRegistry, TerminalSpec};
 use crate::control::worktree::{Worktree, WorktreeManager};
 use crate::harness::agent_loop::{AgentLoopResult, LoopStatus};
@@ -30,6 +31,8 @@ pub struct TerminalAgentAdapter {
     terminals: Arc<TerminalRegistry>,
     build_command: Box<CommandBuilderFn>,
     hooks: Option<ClaudeHooks>,
+    /// 있으면 세션의 프로젝트에서 worktree를 만든다 (없으면 `worktrees` 하나만 쓴다).
+    projects: Option<Arc<ProjectRegistry>>,
 }
 
 /// claude에 FIT hook을 넣기 위한 것: hook 수신처와 hook이 실행할 `fit.exe` 경로.
@@ -57,7 +60,14 @@ impl TerminalAgentAdapter {
             terminals,
             build_command: Box::new(build_command),
             hooks: None,
+            projects: None,
         }
+    }
+
+    /// 세션마다 고른 프로젝트(저장소)에서 worktree를 만든다.
+    pub fn with_projects(mut self, projects: Arc<ProjectRegistry>) -> Self {
+        self.projects = Some(projects);
+        self
     }
 
     /// claude에 FIT hook(`--settings <파일>`)을 넣어 터미널이 도는 동안에도 상태를 읽는다.
@@ -137,7 +147,16 @@ impl AgentAdapter for TerminalAgentAdapter {
     }
 
     fn execute(&self, run: AdapterRun) -> Result<AgentLoopResult, String> {
-        let worktree = self.worktrees.create(&run.session_id)?;
+        let manager = match &self.projects {
+            Some(projects) => {
+                projects
+                    .get(run.project_id.as_deref())
+                    .map_err(|e| e.message().to_string())?
+                    .1
+            }
+            None => self.worktrees.clone(),
+        };
+        let worktree = manager.create(&run.session_id)?;
         let mut spec = (self.build_command)(&run, &worktree);
         let hooked = self.prepare_hooks(&run);
         if let Some(settings) = &hooked {

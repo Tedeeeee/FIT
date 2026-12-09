@@ -243,6 +243,7 @@ fn start(manager: &SessionManager, adapter_id: &str) -> SessionSnapshot {
     manager
         .start_session(NewSession {
             adapter_id: Some(adapter_id.to_string()),
+            project_id: None,
             model: None,
             title: None,
             prompt: Some("터미널 세션 테스트".to_string()),
@@ -486,7 +487,7 @@ mod worktree_service {
         let repo = super::repo();
         let manager = Arc::new(WorktreeManager::new(&repo.repo, &repo.worktrees).unwrap());
         let terminals = TerminalRegistry::new();
-        let service = WorktreeService::new(manager.clone(), terminals.clone());
+        let service = WorktreeService::single(manager.clone(), terminals.clone());
         Setup {
             repo_path: repo.repo.clone(),
             _repo: repo,

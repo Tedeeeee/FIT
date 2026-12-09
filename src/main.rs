@@ -140,21 +140,33 @@ async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
     let logger = Arc::new(JsonlEventLogger::new(&config.log_dir()));
     let terminals = TerminalRegistry::new();
     let mut adapters = config.build_adapters();
-    let (worktrees, hooks) = match config.build_terminal_setup(terminals.clone()) {
+    let (worktrees, hooks, projects) = match config.build_terminal_setup(terminals.clone()) {
         Ok(Some(setup)) => {
             adapters.extend(setup.adapters);
             spawn_auto_cleanup(setup.worktrees.clone());
-            (Some(setup.worktrees), Some(setup.hooks))
+            (
+                Some(setup.worktrees),
+                Some(setup.hooks),
+                Some(setup.projects),
+            )
         }
-        Ok(None) => (None, None),
+        Ok(None) => (None, None, None),
         Err(e) => {
             tracing::warn!("터미널 세션을 끄고 시작합니다: {e}");
-            (None, None)
+            (None, None, None)
         }
     };
-    let app = web::build_app_full(adapters, logger, terminals, worktrees, hooks.clone()).merge(
-        fit::control::usage::router(fit::control::usage::UsageService::from_config(&config.cli)),
-    );
+    let app = web::build_app_full(
+        adapters,
+        logger,
+        terminals,
+        worktrees,
+        hooks.clone(),
+        projects,
+    )
+    .merge(fit::control::usage::router(
+        fit::control::usage::UsageService::from_config(&config.cli),
+    ));
     let listener = match TcpListener::bind(address).await {
         Ok(listener) => listener,
         Err(e) if !args.server_only => {

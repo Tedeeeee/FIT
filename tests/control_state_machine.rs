@@ -238,6 +238,7 @@ fn snapshot(id: &str, status: SessionStatus, updated_at: DateTime<Utc>) -> Sessi
         id: id.into(),
         title: id.into(),
         adapter_id: "fit-demo".into(),
+        project_id: None,
         model: None,
         prompt: "prompt".into(),
         status,

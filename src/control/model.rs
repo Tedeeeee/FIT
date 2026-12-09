@@ -77,6 +77,8 @@ pub struct SessionSnapshot {
     pub id: String,
     pub title: String,
     pub adapter_id: String,
+    /// 세션을 띄운 프로젝트 (터미널 세션). 프로젝트와 상관없는 어댑터면 None.
+    pub project_id: Option<String>,
     pub model: Option<String>,
     pub prompt: String,
     pub status: SessionStatus,

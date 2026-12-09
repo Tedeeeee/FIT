@@ -338,6 +338,7 @@ fn hook을_따라_작업_중_확인_필요_안_읽음_완료가_차례로_바뀐
     let id = manager
         .start_session(NewSession {
             adapter_id: Some("waiting".into()),
+            project_id: None,
             model: None,
             title: None,
             prompt: Some("쇼핑몰 만들어 줘".into()),
@@ -413,6 +414,7 @@ fn app_with(registry: &Arc<HookRegistry>) -> axum::Router {
         TerminalRegistry::new(),
         None,
         Some(registry.clone()),
+        None,
     )
 }
 

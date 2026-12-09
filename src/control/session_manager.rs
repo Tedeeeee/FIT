@@ -62,6 +62,8 @@ impl fmt::Display for SessionError {
 #[serde(rename_all = "camelCase")]
 pub struct NewSession {
     pub adapter_id: Option<String>,
+    /// 세션을 띄울 프로젝트. 비우면 기본 프로젝트 (터미널 세션만 쓴다).
+    pub project_id: Option<String>,
     pub model: Option<String>,
     pub title: Option<String>,
     pub prompt: Option<String>,
@@ -139,6 +141,10 @@ impl SessionManager {
             id.clone(),
             resolve_title(request.title.as_deref(), &prompt),
             adapter.id().to_string(),
+            request
+                .project_id
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty()),
             model,
             prompt,
             request.autonomy_level.unwrap_or(AutonomyLevel::Assisted),
@@ -240,6 +246,7 @@ fn run_adapter(
     };
     let run = AdapterRun {
         session_id: managed.id.clone(),
+        project_id: managed.project_id.clone(),
         prompt: managed.prompt.clone(),
         model: managed.model.clone(),
         autonomy_level: managed.lock().autonomy_level,
@@ -290,6 +297,7 @@ struct ManagedSession {
     id: String,
     title: String,
     adapter_id: String,
+    project_id: Option<String>,
     model: Option<String>,
     prompt: String,
     created_at: Timestamp,
@@ -308,10 +316,12 @@ struct SessionState {
 }
 
 impl ManagedSession {
+    #[allow(clippy::too_many_arguments)] // 세션 하나를 만드는 데 필요한 값을 그대로 받는 내부 생성자
     fn new(
         id: String,
         title: String,
         adapter_id: String,
+        project_id: Option<String>,
         model: Option<String>,
         prompt: String,
         autonomy_level: AutonomyLevel,
@@ -322,6 +332,7 @@ impl ManagedSession {
             id,
             title,
             adapter_id,
+            project_id,
             model,
             prompt,
             created_at: now,
@@ -351,6 +362,7 @@ impl ManagedSession {
             id: self.id.clone(),
             title: self.title.clone(),
             adapter_id: self.adapter_id.clone(),
+            project_id: self.project_id.clone(),
             model: self.model.clone(),
             prompt: self.prompt.clone(),
             status: state.status,

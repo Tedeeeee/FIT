@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 use super::adapter::{AgentAdapter, CliAgentAdapter, DemoHarnessAdapter, TerminalAgentAdapter};
 use super::hooks::HookRegistry;
+use super::projects::ProjectRegistry;
 use super::terminal::TerminalRegistry;
 use super::worktree::WorktreeManager;
 use super::worktree_service::WorktreeService;
@@ -207,6 +208,8 @@ pub struct TerminalSetup {
     pub worktrees: Arc<WorktreeService>,
     /// CLI hook 수신처. 서버를 연 뒤 `set_base_url`로 주소를 알려 줘야 hook이 켜진다.
     pub hooks: Arc<HookRegistry>,
+    /// 세션을 띄울 수 있는 프로젝트(저장소) 목록. 기본은 워크스페이스 저장소.
+    pub projects: Arc<ProjectRegistry>,
 }
 
 impl FitConfig {
@@ -240,6 +243,12 @@ impl FitConfig {
             worktrees.worktrees_dir().display()
         );
         worktrees.prune()?;
+        let data_dir = fit_data_dir()?;
+        let projects = ProjectRegistry::new(
+            worktrees.clone(),
+            data_dir.join("worktrees"),
+            Some(data_dir.join("projects.json")),
+        );
         let claude = &self.cli.claude;
         let hooks = HookRegistry::new(fit_data_dir()?.join("hooks"));
         let mut adapter = TerminalAgentAdapter::claude(
@@ -248,7 +257,8 @@ impl FitConfig {
             blank_to_none(&claude.default_model),
             worktrees.clone(),
             terminals.clone(),
-        );
+        )
+        .with_projects(projects.clone());
         match std::env::current_exe() {
             Ok(fit_exe) => adapter = adapter.with_hooks(hooks.clone(), fit_exe),
             Err(e) => tracing::warn!("fit 실행 파일 경로를 몰라 hook 없이 실행합니다: {e}"),
@@ -256,8 +266,9 @@ impl FitConfig {
         let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(adapter)];
         Ok(Some(TerminalSetup {
             adapters,
-            worktrees: WorktreeService::new(worktrees, terminals),
+            worktrees: WorktreeService::new(projects.clone(), terminals),
             hooks,
+            projects,
         }))
     }
 }

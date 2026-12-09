@@ -21,6 +21,7 @@ use tokio::sync::broadcast;
 use super::adapter::AgentAdapter;
 use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
 use super::model::{AutonomyLevel, NotificationLevel, SessionSnapshot};
+use super::projects::{Project, ProjectError, ProjectRegistry};
 use super::session_manager::{NewSession, SessionBroadcaster, SessionError, SessionManager};
 use super::terminal::{Terminal, TerminalEvent, TerminalRegistry};
 use super::worktree_service::{WorktreeError, WorktreeService};
@@ -41,6 +42,7 @@ pub struct AppState {
     terminals: Arc<TerminalRegistry>,
     worktrees: Option<Arc<WorktreeService>>,
     hooks: Option<Arc<HookRegistry>>,
+    projects: Option<Arc<ProjectRegistry>>,
 }
 
 /// 어댑터와 이벤트 영구 기록기로 SessionManager와 WebSocket 브로드캐스트를 묶어 라우터를 만든다.
@@ -67,7 +69,7 @@ pub fn build_app_with_worktrees(
     terminals: Arc<TerminalRegistry>,
     worktrees: Option<Arc<WorktreeService>>,
 ) -> Router {
-    build_app_full(adapters, persistence, terminals, worktrees, None)
+    build_app_full(adapters, persistence, terminals, worktrees, None, None)
 }
 
 /// CLI hook 수신처까지 연결한다 (`POST /api/hooks/{id}`). None이면 그 API는 404를 돌려준다.
@@ -77,6 +79,7 @@ pub fn build_app_full(
     terminals: Arc<TerminalRegistry>,
     worktrees: Option<Arc<WorktreeService>>,
     hooks: Option<Arc<HookRegistry>>,
+    projects: Option<Arc<ProjectRegistry>>,
 ) -> Router {
     let (events, _) = broadcast::channel::<String>(BROADCAST_BUFFER);
     let sender = events.clone();
@@ -98,6 +101,7 @@ pub fn build_app_full(
         terminals,
         worktrees,
         hooks,
+        projects,
     })
 }
 
@@ -114,6 +118,8 @@ pub fn router(state: AppState) -> Router {
         .route("/ws/sessions", get(session_socket))
         .route("/ws/terminals/{id}", get(terminal_socket))
         .route("/api/hooks/{id}", post(receive_hook))
+        .route("/api/projects", get(list_projects).post(add_project))
+        .route("/api/projects/{id}", axum::routing::delete(remove_project))
         .route("/api/worktrees", get(list_worktrees))
         .route("/api/worktrees/{id}", get(get_worktree))
         .route("/api/worktrees/{id}/diff", get(worktree_diff))
@@ -245,11 +251,109 @@ async fn create_session(
     State(state): State<AppState>,
     body: Result<Json<NewSession>, JsonRejection>,
 ) -> Result<(StatusCode, Json<SessionSnapshot>), ApiError> {
-    let Json(request) = body?;
+    let Json(mut request) = body?;
+    if let Some(projects) = &state.projects {
+        match request.project_id.as_deref().map(str::trim) {
+            Some(id) if !id.is_empty() => {
+                projects
+                    .get(Some(id))
+                    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.message().to_string()))?;
+            }
+            _ => {
+                let terminal =
+                    state.manager.list_adapters().iter().any(|a| {
+                        a.terminal && Some(a.id.as_str()) == request.adapter_id.as_deref()
+                    });
+                if terminal {
+                    request.project_id = Some(projects.default_id().to_string());
+                }
+            }
+        }
+    }
     Ok((
         StatusCode::CREATED,
         Json(state.manager.start_session(request)?),
     ))
+}
+
+impl From<ProjectError> for ApiError {
+    fn from(error: ProjectError) -> Self {
+        let status = match error {
+            ProjectError::NotFound(_) => StatusCode::NOT_FOUND,
+            ProjectError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            ProjectError::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self(status, error.message().to_string())
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectList {
+    default_id: String,
+    projects: Vec<Project>,
+}
+
+#[derive(serde::Deserialize)]
+struct AddProject {
+    path: String,
+}
+
+fn projects_of(state: &AppState) -> Result<Arc<ProjectRegistry>, ApiError> {
+    state.projects.clone().ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "터미널 세션(프로젝트)이 꺼져 있습니다. fit.toml의 [terminal]을 확인하세요."
+                .to_string(),
+        )
+    })
+}
+
+async fn list_projects(State(state): State<AppState>) -> ApiResult<ProjectList> {
+    let projects = projects_of(&state)?;
+    Ok(Json(ProjectList {
+        default_id: projects.default_id().to_string(),
+        projects: projects.list(),
+    }))
+}
+
+/// 저장소 폴더를 프로젝트로 추가한다 (git으로 확인하므로 블로킹 스레드에서).
+async fn add_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<AddProject>, JsonRejection>,
+) -> Result<(StatusCode, Json<Project>), Response> {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return Err(forbidden);
+    }
+    let projects = projects_of(&state).map_err(IntoResponse::into_response)?;
+    let Json(request) = body.map_err(|e| ApiError::from(e).into_response())?;
+    let path = std::path::PathBuf::from(request.path.trim().trim_matches('"'));
+    let project = tokio::task::spawn_blocking(move || projects.add(&path))
+        .await
+        .map_err(|e| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("프로젝트 추가 중 오류: {e}"),
+            )
+            .into_response()
+        })?
+        .map_err(|e| ApiError::from(e).into_response())?;
+    Ok((StatusCode::CREATED, Json(project)))
+}
+
+async fn remove_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
+    }
+    match projects_of(&state).and_then(|p| p.remove(&id).map_err(ApiError::from)) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
 }
 
 async fn mark_read(

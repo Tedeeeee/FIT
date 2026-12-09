@@ -124,6 +124,7 @@ fn manager(adapters: Vec<Arc<dyn AgentAdapter>>) -> SessionManager {
 fn request(adapter_id: &str, model: Option<&str>, title: Option<&str>, prompt: &str) -> NewSession {
     NewSession {
         adapter_id: Some(adapter_id.to_string()),
+        project_id: None,
         model: model.map(str::to_string),
         title: title.map(str::to_string),
         prompt: Some(prompt.to_string()),

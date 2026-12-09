@@ -119,6 +119,13 @@ CLI 내장 도구는 FIT 보안 훅을 거치지 않으므로 **겹겹이 막는
 - 세션 ID는 영문·숫자·`-`·`_`만 허용해 경로·브랜치 탈출을 막는다.
 - 기준 커밋·기준 브랜치(보통 `main`)는 브랜치 설정(`branch.fit/<ID>.fitbase`, `.fitbasebranch`)에 적어 둬서 FIT를 다시 켜도 다시 연다.
 
+**프로젝트** (`control::projects`)
+- 기본 프로젝트는 `fit.toml`의 워크스페이스 저장소. 화면에서 다른 git 저장소 폴더를 추가할 수 있고, 목록은 `%LOCALAPPDATA%\FIT\projects.json`에 저장한다 (기본 프로젝트는 저장 안 함).
+- 프로젝트 ID는 저장소 폴더 이름(겹치면 `-2`). 같은 저장소를 하위 폴더로 다시 추가해도 하나만 남는다. git 저장소가 아니면 거절.
+- 세션 생성 시 `projectId`를 주면 그 저장소에서 worktree를 만든다 (없는 ID면 400, 안 주면 기본 프로젝트). 작업 폴더: `<FIT 데이터>\worktrees\<프로젝트 ID>\<세션ID>`.
+- 목록에서 빼도 저장소·작업 폴더·브랜치는 그대로. 기본 프로젝트는 뺄 수 없다.
+- API: `GET /api/projects` → `{defaultId, projects:[{id,name,path}]}`, `POST /api/projects {path}`, `DELETE /api/projects/{id}`.
+
 **정리** (`control::worktree_service`, Hide·Orca와 같은 방식: 세션이 끝나도 바로 지우지 않는다)
 - 목록은 `fit/*` **브랜치** 기준이다. 세션 기록이 없는 것(FIT를 다시 켠 경우)과, 폴더는 정리되고 브랜치만 남은 것도 보인다.
 - 사람이 정리: 화면의 `작업 폴더` 탭이나 터미널 세션 상단 줄에서 `변경 보기` · `남기기` · `버리기`(확인 창).
@@ -228,6 +235,7 @@ src/
     worktree.rs           세션별 Git Worktree (6-1절)
     worktree_service.rs   작업 폴더 목록·남기기·버리기·자동 정리 (6-1절)
     hooks.rs              CLI hook으로 터미널 세션 상태 읽기 (6-2절)
+    projects.rs           프로젝트(세션을 띄울 저장소) 목록 (6-1절)
     terminal.rs           PTY 터미널 · 터미널 보관소 (6-2절)
     adapter/terminal.rs   터미널 세션 어댑터 (claude-terminal)
 ui/index.html             웹 관제실 화면 (바이너리에 내장)
