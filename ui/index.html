@@ -260,10 +260,14 @@
     .sec .add:hover { background: var(--hover); color: var(--text); }
     .sec .add .svg { width: 14px; height: 14px; }
     .proj { margin-bottom: 2px; }
-    .proj-h { display: flex; align-items: center; gap: 7px; width: 100%; height: 32px; padding: 0 4px 0 6px; border-radius: 7px; cursor: pointer; user-select: none; }
+    .proj-h { display: flex; align-items: center; gap: 6px; width: 100%; height: 32px; padding: 0 4px 0 2px; border-radius: 7px; cursor: pointer; user-select: none; }
     .proj-h:hover { background: var(--hover); }
-    .proj-h .chev { width: 12px; height: 12px; color: var(--t3); transition: transform 0.12s; }
-    .proj-h.closed .chev { transform: rotate(-90deg); }
+    .proj-h.cur { background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-2); }
+    /* 접기·펼치기는 왼쪽 화살표만. 줄의 나머지를 누르면 그 프로젝트에서 새 일을 시작한다. */
+    .proj-h .tw { width: 20px; height: 24px; flex-shrink: 0; border-radius: 5px; display: grid; place-items: center; color: var(--t3); }
+    .proj-h .tw:hover { background: var(--hover); color: var(--text); }
+    .proj-h .tw .svg { width: 12px; height: 12px; transition: transform 0.12s; }
+    .proj-h.closed .tw .svg { transform: rotate(-90deg); }
     .proj-h .fold { width: 15px; height: 15px; color: var(--t3); }
     .proj-h.cur .fold { color: var(--acc); }
     .proj-h .nm { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -445,6 +449,10 @@
     .composer textarea::placeholder, .c-more input::placeholder { color: var(--t3); }
     .c-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px 12px 14px; flex-wrap: wrap; }
     .c-row .c-hint { margin-left: auto; display: flex; align-items: center; }
+    /* 어느 프로젝트에서 시작하는지 (바꾸는 곳은 사이드바) */
+    .proj-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px 0 8px; border-radius: 7px; border: 1px solid var(--line); color: var(--t3); font-size: 12.5px; white-space: nowrap; cursor: default; }
+    .proj-chip .svg { width: 14px; height: 14px; color: var(--acc); }
+    .proj-chip b { color: var(--text); font-weight: 650; }
     .c-more { padding: 12px 18px 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
     .c-more[hidden] { display: none; }
     .c-more input { height: 32px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--panel); padding: 0 10px; outline: none; }
@@ -711,7 +719,7 @@
     <div id="composer" class="composer" aria-label="새 세션">
       <textarea id="promptInput" rows="2" placeholder="에이전트에게 맡길 일을 적어 주세요"></textarea>
       <div class="c-row">
-        <select id="projectSelect" title="프로젝트 (어느 저장소에서 작업할지)"></select>
+        <span id="projectChip" class="proj-chip" title="어느 프로젝트(저장소)에서 시작하는지. 바꾸려면 왼쪽 목록에서 프로젝트를 누르세요."></span>
         <select id="adapterSelect" title="에이전트"></select>
         <select id="modelSelect" title="모델"></select>
         <button id="moreBtn" type="button" class="btn sm ghost"></button>
@@ -998,30 +1006,45 @@
         }
       } catch (_) { /* 서버 재시작 중이면 다음에 다시 */ }
       if (!projectById(ui.projectId)) ui.projectId = projects.defaultId;
-      renderProjectOptions();
+      renderProjectChip();
       render();
     }
 
-    // 새 세션 입력칸의 프로젝트 칸. 터미널 세션이 아닌 에이전트(체험·headless)는 프로젝트를 쓰지 않아 숨긴다.
-    function renderProjectOptions() {
-      const select = C.project;
-      select.replaceChildren();
-      projects.list.forEach(p => {
-        const o = el('option', null, p.name);
-        o.value = p.id;
-        select.appendChild(o);
-      });
+    // 새 세션 입력칸의 "○○에서" 표시. 프로젝트는 사이드바에서 고른다.
+    // 터미널 세션이 아닌 에이전트(체험·headless)는 프로젝트를 쓰지 않아 숨긴다.
+    function projectChip(chip) {
       const current = currentProject();
-      if (current) setSelectValue(select, current.id);
-      const terminal = adapterById.get(C.adapter.value)?.terminal;
-      select.closest('.dd').hidden = !projects.list.length || !terminal;
+      chip.replaceChildren();
+      if (current) chip.append(icon('folders'), el('b', null, current.name), '에서');
+      return current;
+    }
+    function renderProjectChip() {
+      const current = projectChip(C.projectChip);
+      C.projectChip.hidden = !current || !adapterById.get(C.adapter.value)?.terminal;
     }
 
     function selectProject(id) {
       ui.projectId = id;
       writePref('fit.project', id);
-      renderProjectOptions();
+      renderProjectChip();
       render();
+    }
+
+    // 사이드바에서 프로젝트를 누르면: 그 프로젝트를 고르고 펼친 뒤, 바로 맡길 일을 쓸 수 있게 입력칸으로 간다.
+    // 새 흐름을 쓰는 중이면 그 화면에 남아 프로젝트만 바꾼다 (쓰던 목표는 그대로).
+    function chooseProject(id) {
+      if (ui.collapsed.delete(id)) writePref('fit.collapsed', JSON.stringify([...ui.collapsed]));
+      if (ui.view === 'flow-new') {
+        ui.projectId = id;
+        writePref('fit.project', id);
+        renderProjectChip();
+        nf.ver++;
+        render();
+        document.querySelector('.nf textarea')?.focus();
+        return;
+      }
+      selectProject(id);
+      openComposer();
     }
 
     async function removeProject(p) {
@@ -1281,7 +1304,7 @@
         const created = await postJson('/api/sessions', 'POST', {
           adapterId: C.adapter.value,
           // 터미널 세션만 프로젝트(저장소)를 쓴다. 비우면 서버가 기본 프로젝트로 채운다.
-          projectId: adapterById.get(C.adapter.value)?.terminal ? (C.project.value || undefined) : undefined,
+          projectId: adapterById.get(C.adapter.value)?.terminal ? (currentProject()?.id || undefined) : undefined,
           model: C.model.value,
           title: C.title.value.trim(),
           prompt,
@@ -1520,29 +1543,31 @@
       const current = currentProject()?.id === p.id;
       const head = el('div', `proj-h${open ? '' : ' closed'}${current ? ' cur' : ''}`);
       head.setAttribute('role', 'button');
-      head.setAttribute('aria-expanded', String(open));
       head.tabIndex = 0;
-      head.title = p.path;
+      head.title = `${p.path}\n누르면 이 프로젝트에서 새 일을 시작해요`;
       const toggle = () => {
         if (open) ui.collapsed.add(p.id); else ui.collapsed.delete(p.id);
         writePref('fit.collapsed', JSON.stringify([...ui.collapsed]));
         renderSidebar();
       };
-      head.onclick = toggle;
-      head.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
-      const chev = icon('down');
-      chev.classList.add('chev');
+      // 줄을 누르면 이 프로젝트에서 시작, 왼쪽 화살표는 접기·펼치기 (키보드: Enter 시작, ←/→ 접기·펼치기)
+      head.onclick = () => chooseProject(p.id);
+      head.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); chooseProject(p.id); }
+        else if ((e.key === 'ArrowLeft' && open) || (e.key === 'ArrowRight' && !open)) { e.preventDefault(); toggle(); }
+      };
+      const tw = button('tw', null, toggle, 'down');
+      tw.setAttribute('aria-label', open ? `${p.name} 접기` : `${p.name} 펼치기`);
+      tw.setAttribute('aria-expanded', String(open));
+      tw.title = open ? '접기' : '펼치기';
       const fold = icon('folders');
       fold.classList.add('fold');
-      head.append(chev, fold, el('span', 'nm', p.name));
+      head.append(tw, fold, el('span', 'nm', p.name));
       if (p.id === projects.defaultId) head.appendChild(el('span', 'tag', '기본'));
       const needs = items.filter(s => s.status === 'NEEDS_REVIEW').length + gateFlows().filter(f => f.projectId === p.id).length;
       const working = items.filter(s => s.status === 'WORKING').length;
       const cnt = el('span', `cnt${needs ? ' acc' : ''}`, needs ? String(needs) : working ? `${working} 작업 중` : items.length ? String(items.length) : '');
       if (needs) cnt.title = `내 차례 ${needs}건`;
-      const start = button('new', null, () => { selectProject(p.id); openComposer(); }, 'plus');
-      start.title = `${p.name}에서 새 세션`;
-      start.setAttribute('aria-label', `${p.name}에서 새 세션`);
       head.appendChild(cnt);
       if (p.id !== projects.defaultId) {
         const rm = button('new rm', null, () => removeProject(p), 'x');
@@ -1550,7 +1575,6 @@
         rm.setAttribute('aria-label', `${p.name} 목록에서 빼기`);
         head.appendChild(rm);
       }
-      head.appendChild(start);
       node.appendChild(head);
       if (open) {
         const body = el('div', 'proj-body');
@@ -2262,7 +2286,7 @@
     // 흐름 화면을 마지막으로 그린 기준. 같으면 다시 그리지 않아 쓰던 글·스크롤이 남는다.
     let flowKey = null;
     // 새 흐름 입력 (화면을 떠났다 와도 남는다)
-    const nf = { ver: 0, goal: '', projectId: null, planner: null, planReviewer: undefined, resultReviewer: undefined, worker: null };
+    const nf = { ver: 0, goal: '', planner: null, planReviewer: undefined, resultReviewer: undefined, worker: null };
 
     const FLOW_STAGE = {
       PLANNING: ['계획 세우는 중', 'work'], PLAN_REVIEW: ['계획 검토 중', 'work'], GATE1: ['계획 승인 차례', 'acc'],
@@ -2511,7 +2535,7 @@
     function sessionsSig(ids) { return (ids || []).map(id => { const s = sessions.get(id); return s ? s.status + s.updatedAt : '-'; }).join(); }
     function flowViewKey(f) {
       if (ui.view === 'flows') return `list:${[...flows.values()].map(x => x.id + x.stage + x.updatedAt).join()}:${sessionsSig([...flows.values()].flatMap(x => x.sessions || []))}`;
-      if (ui.view === 'flow-new') return `new:${nf.ver}:${projects.list.length}:${adapterById.size}`;
+      if (ui.view === 'flow-new') return `new:${nf.ver}:${currentProject()?.id}:${projects.list.length}:${adapterById.size}`;
       return `flow:${f.id}:${f.stage}:${f.updatedAt}:${flowDrafts.get(f.id)?.ver || 0}:${sessionsSig(f.sessions)}`;
     }
     function renderFlowMain() {
@@ -3036,7 +3060,6 @@
       if (nf.planReviewer === undefined) nf.planReviewer = flowDefaults.planReviewer ?? null;
       if (nf.resultReviewer === undefined) nf.resultReviewer = flowDefaults.resultReviewer ?? null;
       if (!nf.worker) nf.worker = workerDefault();
-      if (!projectById(nf.projectId)) nf.projectId = currentProject()?.id || null;
     }
 
     function newFlowPage() {
@@ -3055,12 +3078,10 @@
       ta.oninput = () => { nf.goal = ta.value; };
       ta.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); startFlow(); } };
       const row = el('div', 'c-row');
-      const ps = el('select');
-      ps.title = '프로젝트';
-      projects.list.forEach(p => ps.appendChild(opt(p.id, p.name)));
-      ps.value = nf.projectId || '';
-      ps.onchange = () => { nf.projectId = ps.value; };
-      row.append(enhanceSelect(ps), el('span', 'c-hint muted', '이 저장소의 지금 HEAD에서 모든 작업 폴더를 만들어요'));
+      const chip = el('span', 'proj-chip');
+      chip.title = '어느 프로젝트(저장소)에서 할지. 바꾸려면 왼쪽 목록에서 프로젝트를 누르세요.';
+      projectChip(chip);
+      row.append(chip, el('span', 'c-hint muted', '이 저장소의 지금 HEAD에서 모든 작업 폴더를 만들어요'));
       comp.append(ta, row);
       box.appendChild(comp);
 
@@ -3104,7 +3125,7 @@
       if (!goal) { toast('목표를 먼저 적어 주세요.', true); return; }
       try {
         const f = await postJson('/api/flows', 'POST', {
-          goal, projectId: nf.projectId, planner: nf.planner, planReviewer: nf.planReviewer, resultReviewer: nf.resultReviewer
+          goal, projectId: currentProject()?.id, planner: nf.planner, planReviewer: nf.planReviewer, resultReviewer: nf.resultReviewer
         });
         writePref('fit.flowWorker', JSON.stringify(nf.worker));
         flows.set(f.id, f);
@@ -3252,9 +3273,8 @@
         autonomy: $('autonomySelect'), notif: $('notifSelect'), title: $('titleInput'), more: $('composerMore'),
         moreBtn: $('moreBtn'), error: $('composerError'), start: $('startBtn'), presets: $('presetRow')
       });
-      C.project = $('projectSelect');
-      [C.project, C.adapter, C.model, C.autonomy, C.notif].forEach(enhanceSelect);
-      C.project.onchange = () => selectProject(C.project.value);
+      C.projectChip = $('projectChip');
+      [C.adapter, C.model, C.autonomy, C.notif].forEach(enhanceSelect);
       const nb = $('newBtn');
       nb.append(icon('plus'), '새 세션', el('span', 'kbd', 'Ctrl N'));
       nb.onclick = openComposer;
@@ -3448,7 +3468,7 @@
       // 모델을 고를 수 없는 에이전트(체험 하네스)는 모델 칸을 숨긴다.
       select.closest('.dd').hidden = models.length === 0;
       C.presets.hidden = !adapterById.has('fit-demo');
-      renderProjectOptions();
+      renderProjectChip();
     }
 
     // "새 세션"·Ctrl N: 홈으로 가서 맡길 일 칸에 바로 커서를 둔다.
