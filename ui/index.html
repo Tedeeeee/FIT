@@ -74,8 +74,32 @@
     .tb-name { font-weight: 800; font-size: 13px; letter-spacing: 0.06em; }
     .tb-slash { color: var(--line-2); font-size: 15px; }
     .tb-slash:has(+ .tb-repo[hidden]) { display: none; }
-    .tb-repo { display: inline-flex; align-items: center; gap: 6px; color: var(--t2); font-size: 12.5px; white-space: nowrap; }
+    .tb-repo { display: inline-flex; align-items: center; gap: 6px; color: var(--t2); font-size: 12.5px; white-space: nowrap; height: 26px; padding: 0 8px; margin-left: -4px; border-radius: 6px; }
+    .tb-repo:hover, .tb-repo[aria-expanded="true"] { background: var(--hover); color: var(--text); }
     .tb-repo .svg { width: 13px; height: 13px; color: var(--t3); }
+    .tb-repo .svg:last-child { width: 12px; height: 12px; }
+
+    /* 프로젝트 메뉴 (제목줄 저장소 칩을 누르면) */
+    .pop { position: fixed; z-index: 80; width: 340px; padding: 6px; background: #24221F; border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); animation: dd-in 0.1s ease-out; }
+    .pop-h { padding: 6px 8px 6px; color: var(--t3); font-size: 11.5px; font-weight: 600; }
+    .pop-item { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 1px 8px; align-items: center; width: 100%; padding: 7px 8px; border-radius: 8px; text-align: left; }
+    .pop-item:hover { background: var(--hover); }
+    .pop-item .ck { color: var(--acc); visibility: hidden; }
+    .pop-item.on .ck { visibility: visible; }
+    .pop-item .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pop-item .pt { grid-column: 2 / 4; font-family: var(--mono); font-size: 11px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pop-item .tag { font-size: 10.5px; color: var(--t3); border: 1px solid var(--line-2); border-radius: 5px; padding: 0 5px; }
+    .pop-item .rm { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--t3); }
+    .pop-item .rm:hover { background: var(--fail-bg); color: var(--fail); }
+    .pop-item .rm .svg { width: 13px; height: 13px; }
+    .pop-add { border-top: 1px solid var(--line); margin-top: 6px; padding: 10px 6px 4px; display: flex; flex-direction: column; gap: 8px; }
+    .pop-add .lb { color: var(--t3); font-size: 11.5px; font-weight: 600; }
+    .pop-add .r { display: flex; gap: 6px; }
+    .pop-add input { flex: 1; min-width: 0; height: 30px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--panel); padding: 0 10px; outline: none; font-family: var(--mono); font-size: 12px; }
+    .pop-add input:focus { border-color: var(--acc-line); }
+    .pop-add input::placeholder { color: var(--t3); font-family: var(--sans); }
+    .pop-add .err { color: var(--fail); font-size: 12px; }
+    .proj { color: var(--t2); }
     .tb-win { margin-left: auto; display: flex; height: 100%; }
     .tb-win button { width: 46px; height: 100%; display: grid; place-items: center; color: var(--t2); transition: background 0.1s; }
     .tb-win button:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
@@ -93,7 +117,6 @@
     .sb-usage .lbl { color: var(--t3); }
     .u-prov { display: inline-flex; align-items: center; gap: 8px; }
     .u-prov + .u-prov { padding-left: 12px; border-left: 1px solid var(--line); }
-    .u-prov .ag { width: 15px; height: 15px; border-radius: 4px; font-size: 8.5px; }
     .u-prov.off { opacity: 0.6; }
     .u-group { display: inline-flex; align-items: center; gap: 6px; }
     .u-group .gn { color: var(--t3); }
@@ -166,12 +189,13 @@
     .dd-item.act { background: var(--hover); color: var(--text); }
 
     /* ---------- 에이전트 표시 + 상태 점 ---------- */
-    .ag { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-size: 10px; font-weight: 800; position: relative; flex-shrink: 0; }
-    .ag.cl { background: #3A2419; color: #F0A07A; }
-    .ag.cx { background: #2A2A2A; color: #E8E8E8; }
-    .ag.an { background: #1E2640; color: #9DB2FF; }
-    .ag.demo { background: #262420; color: var(--t2); }
-    .ag.big { width: 36px; height: 36px; border-radius: 10px; font-size: 15px; }
+    /* 에이전트 표시: 어두운 바탕 위에 CLI 아이콘 (Claude 불꽃 · Codex 꽃 · Antigravity 아치 · 체험은 FIT 마크) */
+    .ag { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; position: relative; flex-shrink: 0; background: #1F1D1A; box-shadow: inset 0 0 0 1px var(--line); }
+    .ag > svg { display: block; }
+    .ag.cl { background: #2A1D17; }
+    .ag.an { background: #1B1F2C; }
+    .ag.big { width: 36px; height: 36px; border-radius: 10px; }
+    .u-ico { display: block; flex-shrink: 0; }
     .ag .st { position: absolute; right: -3px; bottom: -3px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--side); }
     .st.acc { background: var(--acc); }
     .st.fail { background: var(--fail); }
@@ -411,7 +435,7 @@
       </svg>
       <span class="tb-name">FIT</span>
       <span class="tb-slash">/</span>
-      <span id="repoChip" class="tb-repo" hidden></span>
+      <button id="repoChip" type="button" class="tb-repo" title="프로젝트 바꾸기·추가" hidden></button>
     </div>
     <div id="winControls" class="tb-win" hidden>
       <button type="button" data-win="minimize" aria-label="최소화"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg></button>
@@ -443,6 +467,7 @@
     <div id="composer" class="composer" aria-label="새 세션">
       <textarea id="promptInput" rows="2" placeholder="에이전트에게 맡길 일을 적어 주세요"></textarea>
       <div class="c-row">
+        <select id="projectSelect" title="프로젝트 (어느 저장소에서 작업할지)"></select>
         <select id="adapterSelect" title="에이전트"></select>
         <select id="modelSelect" title="모델"></select>
         <button id="moreBtn" type="button" class="btn sm ghost"></button>
@@ -493,7 +518,7 @@
     const worktrees = new Map();
     // 세션별 변경 내용(diff). 탭을 열 때 불러오고, 작업 폴더 상태가 바뀌면 버린다.
     const diffCache = new Map();
-    const ui = { view: 'home', selectedId: null, tabBySession: new Map(), pastOpen: readPref('fit.pastOpen') === '1' };
+    const ui = { view: 'home', selectedId: null, tabBySession: new Map(), pastOpen: readPref('fit.pastOpen') === '1', projectId: readPref('fit.project') };
     // 지금 열려 있는 터미널 화면 (세션 하나만). 다시 그릴 때마다 새로 만들지 않고 그대로 옮겨 붙인다.
     let termView = null;
     // 세션 화면 아래쪽(탭 내용)을 마지막으로 그린 기준. 같으면 다시 그리지 않아 스크롤·선택이 유지된다.
@@ -566,14 +591,48 @@
     function clock(iso) { return iso ? new Date(iso).toTimeString().slice(0, 5) : ''; }
 
     function agentOf(adapterId) {
-      if (adapterId.startsWith('claude')) return { cls: 'cl', letter: 'C' };
-      if (adapterId.startsWith('codex')) return { cls: 'cx', letter: 'X' };
-      if (adapterId.startsWith('agy')) return { cls: 'an', letter: 'A' };
-      return { cls: 'demo', letter: 'F' };
+      if (adapterId.startsWith('claude')) return { cls: 'cl', name: 'Claude' };
+      if (adapterId.startsWith('codex')) return { cls: 'cx', name: 'Codex' };
+      if (adapterId.startsWith('agy')) return { cls: 'an', name: 'Antigravity' };
+      return { cls: 'demo', name: '체험 하네스' };
+    }
+
+    // CLI 아이콘. 로고 파일 없이 SVG로 직접 그린 비슷한 모양이다 (식별용).
+    const AGENT_SVG = {
+      // Claude: 주황 불꽃(방사형 선 12개, 길이를 번갈아)
+      cl: { vb: '0 0 24 24', body: (() => {
+        let d = '';
+        for (let i = 0; i < 12; i++) {
+          const angle = i * Math.PI / 6 + Math.PI / 12;
+          const len = i % 2 ? 6.4 : 9.2;
+          d += `M12 12L${(12 + Math.cos(angle) * len).toFixed(2)} ${(12 + Math.sin(angle) * len).toFixed(2)}`;
+        }
+        return `<path d="${d}" stroke="#D97757" stroke-width="2.4" stroke-linecap="round"/>`;
+      })() },
+      // Codex: 둥근 막대 셋을 60°씩 돌린 꽃 모양
+      cx: { vb: '0 0 24 24', body: '<g fill="none" stroke="#E6E6E6" stroke-width="1.7">'
+        + '<rect x="8.6" y="3.2" width="6.8" height="17.6" rx="3.4"/>'
+        + '<rect x="8.6" y="3.2" width="6.8" height="17.6" rx="3.4" transform="rotate(60 12 12)"/>'
+        + '<rect x="8.6" y="3.2" width="6.8" height="17.6" rx="3.4" transform="rotate(120 12 12)"/></g>' },
+      // Antigravity: 파랑→보라 아치
+      an: { vb: '0 0 24 24', body: '<defs><linearGradient id="fitAgyGrad" x1="0" y1="1" x2="1" y2="0">'
+        + '<stop offset="0" stop-color="#5B9BFF"/><stop offset="1" stop-color="#C08BFF"/></linearGradient></defs>'
+        + '<path d="M4.5 19.5 L10.3 6.4 Q12 3.2 13.7 6.4 L19.5 19.5" fill="none" stroke="url(#fitAgyGrad)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>' },
+      // 체험 하네스: FIT 마크
+      demo: { vb: '0 0 64 64', body: '<circle cx="32" cy="32" r="32" fill="#F28C38"/><g fill="none" stroke="#1D1006" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round">'
+        + '<path d="M41.5 16.5 C38.5 12.5 32.5 13 31 20 L28.5 43 C27.8 50 22.5 52 19 48.5"/><path d="M22.5 29 H39.5"/></g>' }
+    };
+    function agentSvg(cls, size) {
+      const icon = AGENT_SVG[cls] || AGENT_SVG.demo;
+      const span = document.createElement('span');
+      span.innerHTML = `<svg viewBox="${icon.vb}" width="${size}" height="${size}" aria-hidden="true">${icon.body}</svg>`;
+      return span.firstChild;
     }
     function agentBadge(s, big) {
       const a = agentOf(s.adapterId);
-      const badge = el('span', `ag ${a.cls}${big ? ' big' : ''}`, a.letter);
+      const badge = el('span', `ag ${a.cls}${big ? ' big' : ''}`);
+      badge.title = a.name;
+      badge.appendChild(agentSvg(a.cls, big ? 20 : 13));
       const mark = STATUS_MARK[s.status];
       if (mark && !big) badge.appendChild(el('span', `st ${mark}`));
       return badge;
@@ -585,12 +644,18 @@
     }
     function isTerminalSession(s) { return Boolean(adapterById.get(s.adapterId)?.terminal); }
     function lastLog(s) { return s.logs?.length ? s.logs[s.logs.length - 1].summary : ''; }
-    function repoName() {
-      for (const w of worktrees.values()) {
-        const parts = w.path.split(/[\\/]/).filter(Boolean);
-        if (parts.length >= 2) return parts[parts.length - 2];
-      }
-      return null;
+    // ---------- 프로젝트 (여러 저장소) ----------
+    // 서버(/api/projects)가 터미널 세션을 띄울 수 있는 저장소 목록을 준다. 지금 고른 프로젝트는 이 PC에 기억해 둔다.
+    const projects = { defaultId: null, list: [] };
+    function projectById(id) { return projects.list.find(p => p.id === id) || null; }
+    function currentProject() { return projectById(ui.projectId) || projectById(projects.defaultId) || projects.list[0] || null; }
+    function repoName() { return currentProject()?.name || null; }
+    function multiProject() { return projects.list.length > 1; }
+    function projectNameOf(s) { return s.projectId ? (projectById(s.projectId)?.name || s.projectId) : null; }
+    // 프로젝트가 여럿이면 목록 한 줄 설명 앞에 프로젝트 이름을 붙인다.
+    function withProject(s, text) {
+      const name = multiProject() ? projectNameOf(s) : null;
+      return name ? [name, text].filter(Boolean).join(' · ') : text;
     }
     function sortedSessions() {
       return [...sessions.values()].sort((a, b) =>
@@ -626,6 +691,7 @@
     async function init() {
       setupStatic();
       await loadAdapters();
+      await loadProjects();
       await loadSessions();
       await loadWorktrees();
       setInterval(loadWorktrees, 10000);
@@ -656,6 +722,143 @@
       list.forEach(s => sessions.set(s.id, s));
       render();
     }
+
+    async function loadProjects() {
+      try {
+        const res = await fetch('/api/projects');
+        if (res.ok) {
+          const data = await res.json();
+          projects.defaultId = data.defaultId;
+          projects.list = data.projects || [];
+        } else {
+          // 터미널 세션이 꺼져 있으면 프로젝트도 없다.
+          projects.defaultId = null;
+          projects.list = [];
+        }
+      } catch (_) { /* 서버 재시작 중이면 다음에 다시 */ }
+      if (!projectById(ui.projectId)) ui.projectId = projects.defaultId;
+      renderProjectOptions();
+      render();
+    }
+
+    // 새 세션 입력칸의 프로젝트 칸. 터미널 세션이 아닌 에이전트(체험·headless)는 프로젝트를 쓰지 않아 숨긴다.
+    function renderProjectOptions() {
+      const select = C.project;
+      select.replaceChildren();
+      projects.list.forEach(p => {
+        const o = el('option', null, p.name);
+        o.value = p.id;
+        select.appendChild(o);
+      });
+      const current = currentProject();
+      if (current) setSelectValue(select, current.id);
+      const terminal = adapterById.get(C.adapter.value)?.terminal;
+      select.closest('.dd').hidden = !projects.list.length || !terminal;
+    }
+
+    function selectProject(id) {
+      ui.projectId = id;
+      writePref('fit.project', id);
+      renderProjectOptions();
+      render();
+    }
+
+    async function removeProject(p) {
+      closePopover();
+      const ok = await confirmDialog({
+        title: '프로젝트를 목록에서 뺄까요?',
+        body: `${p.name}\n${p.path}\n\n저장소와 이미 만든 작업 폴더는 지우지 않아요. 다시 추가하면 그대로 쓸 수 있어요.`,
+        okLabel: '빼기'
+      });
+      if (!ok) return;
+      try {
+        await postJson(`/api/projects/${encodeURIComponent(p.id)}`, 'DELETE');
+        if (ui.projectId === p.id) ui.projectId = projects.defaultId;
+        toast(`목록에서 뺐어요: ${p.name}`);
+      } catch (e) { toast(e.message, true); }
+      await loadProjects();
+    }
+
+    // 제목줄 저장소 칩을 누르면 뜨는 메뉴: 프로젝트 고르기 · 빼기 · 경로로 추가하기
+    let popOpen = null;
+    function closePopover() {
+      if (!popOpen) return;
+      popOpen.el.remove();
+      popOpen.anchor.setAttribute('aria-expanded', 'false');
+      popOpen = null;
+    }
+
+    function openProjectMenu() {
+      const anchor = $('repoChip');
+      if (popOpen) { closePopover(); return; }
+      const pop = el('div', 'pop');
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', '프로젝트');
+      pop.appendChild(el('div', 'pop-h', '프로젝트 · 새 세션을 시작할 저장소'));
+      const current = currentProject();
+      projects.list.forEach(p => {
+        const item = button(`pop-item${current && p.id === current.id ? ' on' : ''}`, null, () => { selectProject(p.id); closePopover(); });
+        const check = icon('check');
+        check.classList.add('ck');
+        item.append(check, el('span', 'nm', p.name));
+        if (p.id === projects.defaultId) {
+          item.appendChild(el('span', 'tag', '기본'));
+        } else {
+          const rm = button('rm', null, () => removeProject(p), 'x');
+          rm.title = '목록에서 빼기 (저장소와 작업 폴더는 그대로)';
+          rm.setAttribute('aria-label', `${p.name} 목록에서 빼기`);
+          item.appendChild(rm);
+        }
+        item.appendChild(el('span', 'pt', p.path));
+        item.title = p.path;
+        pop.appendChild(item);
+      });
+
+      const add = el('div', 'pop-add');
+      add.appendChild(el('div', 'lb', '저장소 추가'));
+      const row = el('div', 'r');
+      const input = el('input');
+      input.type = 'text';
+      input.spellcheck = false;
+      input.placeholder = 'git 저장소 폴더 경로 (예: C:\\code\\shop)';
+      const err = el('div', 'err');
+      err.hidden = true;
+      const addBtn = button('btn sm acc', '추가', () => submit());
+      const submit = async () => {
+        const path = input.value.trim();
+        if (!path) { err.textContent = '폴더 경로를 적어 주세요.'; err.hidden = false; input.focus(); return; }
+        addBtn.disabled = true;
+        try {
+          const project = await postJson('/api/projects', 'POST', { path });
+          closePopover();
+          await loadProjects();
+          selectProject(project.id);
+          toast(`프로젝트를 추가했어요: ${project.name}. 새 세션은 이 저장소에서 시작해요.`);
+        } catch (e) {
+          err.textContent = e.message;
+          err.hidden = false;
+          addBtn.disabled = false;
+        }
+      };
+      input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } };
+      input.oninput = () => { err.hidden = true; };
+      row.append(input, addBtn);
+      add.append(row, err);
+      pop.appendChild(add);
+
+      document.body.appendChild(pop);
+      const r = anchor.getBoundingClientRect();
+      pop.style.top = `${r.bottom + 6}px`;
+      pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8))}px`;
+      anchor.setAttribute('aria-expanded', 'true');
+      popOpen = { el: pop, anchor };
+      if (projects.list.length <= 1) input.focus();
+    }
+
+    document.addEventListener('mousedown', (e) => {
+      if (popOpen && !popOpen.el.contains(e.target) && !popOpen.anchor.contains(e.target)) closePopover();
+    }, true);
+    window.addEventListener('resize', () => closePopover());
 
     async function loadWorktrees() {
       try {
@@ -719,6 +922,8 @@
       try {
         const created = await postJson('/api/sessions', 'POST', {
           adapterId: C.adapter.value,
+          // 터미널 세션만 프로젝트(저장소)를 쓴다. 비우면 서버가 기본 프로젝트로 채운다.
+          projectId: adapterById.get(C.adapter.value)?.terminal ? (C.project.value || undefined) : undefined,
           model: C.model.value,
           title: C.title.value.trim(),
           prompt,
@@ -754,14 +959,20 @@
 
     async function cancelSession(id) {
       const s = sessions.get(id);
+      const finished = s.status !== 'WORKING' && s.status !== 'NEEDS_REVIEW';
       const ok = await confirmDialog({
-        title: '세션을 멈출까요?',
-        body: isTerminalSession(s)
-          ? '터미널과 그 안의 CLI를 끝내요. 작업 폴더와 지금까지 바꾼 파일은 그대로 남아요.'
-          : '진행 중인 작업을 멈춰요. 멈춘 세션은 다시 이어서 할 수 없어요.',
-        okLabel: '멈추기'
+        title: finished ? '터미널을 끌까요?' : '세션을 멈출까요?',
+        body: finished
+          ? 'claude가 터미널에서 다음 말을 기다리고 있어요. 끄면 터미널만 닫히고, 결과와 작업 폴더·바꾼 파일은 그대로 남아요.'
+          : isTerminalSession(s)
+            ? '터미널과 그 안의 CLI를 끝내요. 작업 폴더와 지금까지 바꾼 파일은 그대로 남아요.'
+            : '진행 중인 작업을 멈춰요. 멈춘 세션은 다시 이어서 할 수 없어요.',
+        okLabel: finished ? '터미널 끄기' : '멈추기'
       });
-      if (ok) sessionAction(id, 'cancel');
+      if (!ok) return;
+      await sessionAction(id, 'cancel');
+      // 터미널이 꺼지면 작업 폴더가 "실행 중"에서 풀리므로 바로 다시 읽는다.
+      loadWorktrees();
     }
 
     async function worktreeAction(id, action) {
@@ -866,7 +1077,7 @@
       const needs = byStatus('NEEDS_REVIEW');
       const repo = repoName();
       $('repoChip').hidden = !repo;
-      if (repo) $('repoChip').replaceChildren(icon('branch'), el('span', null, repo));
+      if (repo) $('repoChip').replaceChildren(icon('branch'), el('span', null, repo), icon('down'));
       renderStatusbar(needs.length);
 
       const nav = $('nav');
@@ -974,7 +1185,9 @@
       providers.forEach(p => {
         const box = el('span', `u-prov${p.status === 'ok' ? '' : ' off'}`);
         const a = agentOf(p.id === 'agy' ? 'agy' : p.id);
-        box.appendChild(el('span', `ag ${a.cls}`, a.letter));
+        const ico = agentSvg(a.cls, 14);
+        ico.classList.add('u-ico');
+        box.appendChild(ico);
         if (!p.groups.length) {
           box.appendChild(el('span', 'gn', '확인 못 함'));
         }
@@ -1009,7 +1222,7 @@
     function sideRow(s, dim) {
       const row = button(`row${s.id === ui.selectedId && ui.view === 'session' ? ' sel' : ''}${dim ? ' dim' : ''}`, null, () => openSession(s.id));
       const line = sessionLine(s);
-      row.append(agentBadge(s), el('span', 't', s.title), el('span', 'tm', ago(s.updatedAt)), el('span', `sb ${line.cls}`, line.text));
+      row.append(agentBadge(s), el('span', 't', s.title), el('span', 'tm', ago(s.updatedAt)), el('span', `sb ${line.cls}`, withProject(s, line.text)));
       row.title = s.title;
       return row;
     }
@@ -1143,7 +1356,7 @@
         items.slice(0, 6).forEach(s => {
           const row = button(`mrow${dim && s.status !== 'UNREAD' ? ' dim' : ''}`, null, () => openSession(s.id));
           const r = s.status === 'WORKING' ? ago(s.createdAt) : ago(s.updatedAt);
-          row.append(agentBadge(s), el('span', 't', s.title), el('span', 'r', r), el('span', 'sb', sessionLine(s).text));
+          row.append(agentBadge(s), el('span', 't', s.title), el('span', 'r', r), el('span', 'sb', withProject(s, sessionLine(s).text)));
           box.appendChild(row);
         });
         right.appendChild(box);
@@ -1226,7 +1439,9 @@
       const saved = ui.tabBySession.get(s.id);
       if (saved && tabs.includes(saved)) return saved;
       if (!isTerminalSession(s)) return 'log';
-      return s.status === 'WORKING' || s.status === 'NEEDS_REVIEW' ? 'terminal' : 'changes';
+      // 일하는 중이거나, 답을 끝냈어도 터미널이 살아 있으면(다음 말을 기다림) 터미널부터 보여 준다.
+      const live = s.status === 'WORKING' || s.status === 'NEEDS_REVIEW' || worktrees.get(s.id)?.running;
+      return live ? 'terminal' : 'changes';
     }
     function tabKey(s, tab) {
       if (tab === 'terminal') return `${s.id}:terminal`;
@@ -1246,6 +1461,8 @@
       const pillCls = { NEEDS_REVIEW: 'acc', FAILED: 'fail', WORKING: 'work', UNREAD: 'unread' }[s.status] || '';
       h1.append(el('span', 'tx', s.title), el('span', `pill ${pillCls}`, STATUS_LABEL[s.status] || s.status));
       const sub = el('div', 'sub');
+      const project = projectNameOf(s);
+      if (project) sub.append(el('span', 'proj', project), '·');
       sub.append(el('span', null, [adapterName(s), modelLabel(s)].filter(Boolean).join(' · ')));
       if (w) sub.append('·', el('span', 'mono', `⎇ ${w.branch}`));
       sub.append('·', el('span', null, `${agoText(s.createdAt)} 시작`));
@@ -1257,7 +1474,12 @@
         acts.appendChild(button('btn', '버리기', () => worktreeAction(s.id, 'discard'), 'trash'));
       }
       if (s.status === 'UNREAD') acts.appendChild(button('btn acc', '읽음 처리', () => sessionAction(s.id, 'read'), 'check'));
-      if (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW') acts.appendChild(button('btn ghost', '멈추기', () => cancelSession(s.id), 'stop'));
+      if (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW') {
+        acts.appendChild(button('btn ghost', '멈추기', () => cancelSession(s.id), 'stop'));
+      } else if (w?.running) {
+        // 응답을 끝내 "안 읽음"이어도 claude는 터미널에서 다음 말을 기다리고 있다.
+        acts.appendChild(button('btn ghost', '터미널 끄기', () => cancelSession(s.id), 'stop'));
+      }
       head.append(agentBadge(s, true), ttlb, acts);
       parts.push(head);
 
@@ -1468,6 +1690,7 @@
         const ic = s ? agentBadge(s) : el('span', 'ic');
         if (!s) ic.appendChild(icon('branch'));
         const meta = el('div', 'meta');
+        if (multiProject() && w.projectName) meta.appendChild(el('span', 'chip', w.projectName));
         meta.appendChild(el('span', 'mono', `⎇ ${w.branch}`));
         if (w.running) meta.appendChild(el('span', 'chip work', '터미널 실행 중'));
         if (!w.exists) meta.appendChild(el('span', 'chip', '폴더 정리됨 · 브랜치만 남음'));
@@ -1610,7 +1833,10 @@
         autonomy: $('autonomySelect'), notif: $('notifSelect'), title: $('titleInput'), more: $('composerMore'),
         moreBtn: $('moreBtn'), error: $('composerError'), start: $('startBtn'), presets: $('presetRow')
       });
-      [C.adapter, C.model, C.autonomy, C.notif].forEach(enhanceSelect);
+      C.project = $('projectSelect');
+      [C.project, C.adapter, C.model, C.autonomy, C.notif].forEach(enhanceSelect);
+      C.project.onchange = () => selectProject(C.project.value);
+      $('repoChip').onclick = (e) => { e.stopPropagation(); openProjectMenu(); };
       const nb = $('newBtn');
       nb.append(icon('plus'), '새 세션', el('span', 'kbd', 'Ctrl N'));
       nb.onclick = openComposer;
@@ -1639,6 +1865,7 @@
         // 드롭다운 목록이 열려 있으면 화살표·Enter·Esc는 목록이 먼저 쓴다.
         if (menuKey(e)) { e.preventDefault(); e.stopPropagation(); return; }
         const inTerminal = document.activeElement?.closest?.('.xterm');
+        if (e.key === 'Escape' && popOpen) { closePopover(); e.preventDefault(); return; }
         if (e.key === 'Escape') {
           const scrims = document.querySelectorAll('.scrim');
           const top = scrims[scrims.length - 1];
@@ -1798,6 +2025,7 @@
       // 모델을 고를 수 없는 에이전트(체험 하네스)는 모델 칸을 숨긴다.
       select.closest('.dd').hidden = models.length === 0;
       C.presets.hidden = !adapterById.has('fit-demo');
+      renderProjectOptions();
     }
 
     // "새 세션"·Ctrl N: 홈으로 가서 맡길 일 칸에 바로 커서를 둔다.
