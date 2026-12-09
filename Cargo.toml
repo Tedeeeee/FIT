@@ -1,0 +1,30 @@
+[package]
+name = "fit"
+version = "0.1.0"
+edition = "2024"
+description = "FIT: 나만의 AI 에이전트 하네스 & 멀티에이전트 관제실"
+publish = false
+
+[dependencies]
+axum = { version = "0.8.9", features = ["ws"] }
+chrono = { version = "0.4.45", features = ["serde"] }
+dunce = "1.0.5"
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "signal"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tower = { version = "0.5.3", features = ["util"] }
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"

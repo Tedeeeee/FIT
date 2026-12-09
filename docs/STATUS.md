@@ -3,7 +3,9 @@
 > 새 PC나 새 세션에서 작업을 이어받을 때 가장 먼저 읽는 인수인계 파일입니다.
 
 ## 현재 위치
-- **현재 단계**: **마일스톤 2 (위층 관제실 MVP) 구현 + 리뷰 반영 + `bootRun` 실동작 확인 완료** → 다음: 마일스톤 3 Gate 1 설계
+- **현재 단계**: **마일스톤 2 완료 + 백엔드 Rust 전환 완료** ([ADR-0002](adr/0002-rust-migration.md)) → 다음: 마일스톤 3 Gate 1 설계
+- **흐름 문서**: 코드를 읽지 않고 동작을 파악하려면 [`docs/flow.md`](flow.md)부터 본다.
+- **빌드·실행**: `cargo test` (77건) · `cargo run --release` (`http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
 - **최종 갱신**: 2026-12-09
 
 ## 완료된 항목
@@ -21,11 +23,14 @@
 - [x] `Needs You` 상태 이름을 `확인 필요`(`NEEDS_REVIEW`)로 변경 (UI 표기 한국어 통일)
 - [x] 세션별 모델 선택: `/api/adapters`가 어댑터별 `models`·`defaultModel`을 내려주고, 세션 생성 시 `model`을 받아 목록 밖 값은 400으로 거절, 스냅샷·UI에 모델 표시. 목록은 `application.properties`(`fit.cli.*-models`, `fit.cli.*-model`)에서 관리 — **전체 68건 통과**, 실제 `claude`(`haiku`)·`agy`(`gemini-4-neon-low`)·`codex`(`gpt-5.6-terra`) 세션이 지정 모델로 실행되는 것을 프로세스 명령줄로 확인
 - [x] `codex` 웹 검색 잠금: `gpt-5.6-terra`가 스스로 `web_search`를 실행하는 것을 실측 → `-c web_search=disabled` 추가 (웹 검색을 직접 시켜도 실행되지 않음 확인)
+- [x] **백엔드 Java → Rust 전환** ([ADR-0002](adr/0002-rust-migration.md)): 같은 동작·메시지·REST/WebSocket API를 유지하고 UI(`ui/index.html`)는 그대로 바이너리에 내장. 설정은 `application.properties` → `fit.toml`, CLI 프로세스 트리 종료는 Windows Job Object. Java 테스트 68건을 한글 이름 Rust 테스트로 옮기고 보강해 **전체 77건 통과**, `cargo clippy` 경고 0
+  - 실서버(18080) 동등성 확인: 체험 하네스 3종(정상·확인 필요·`.env` 차단), 400/404 응답, `claude`(`haiku`)·`agy`(`gemini-4-neon-low`)·`codex`(`gpt-5.6-terra`) 정상 완료, 3개 CLI 동시 취소 후 1초 뒤 확인 시 손자 프로세스까지 7개 모두 종료·`CANCELLED` 유지, 파일 쓰기·셸·읽기·웹 검색 공격 모두 차단(파일 미생성), WebSocket 스냅샷 전송·출처 검사(localhost 101 / 외부 403)·UI 화면 확인
+  - 전환 중 고친 점: WebSocket 종료 시 Close 응답을 보내 정상 종료(1000)되게 함, Origin 헤더가 UTF-8이 아니면 거부, JSONL 시각을 `Z` 형식으로 통일
 
 ## 마일스톤 체크리스트
 
 ### 마일스톤 1: 아래층 작은 하네스 (코어 엔진) — 완료
-- [x] Spring Boot 4.2.0 + Gradle 9.9.3 (Java 25 LTS) 프로젝트 초기화 및 실행 확인
+- [x] Spring Boot 4.2.0 + Gradle 9.9.3 (Java 25 LTS) 프로젝트 초기화 및 실행 확인 (이후 Rust로 전환)
 - [x] 비동기 이벤트 모델(`TurnStarted`, `TurnRetried`, `ToolRequested`, `ToolBlocked`, `ToolExecuted`, `NeedsUserInput`, `TurnCompleted`, `TurnFailed`) 정의
 - [x] 모델/CLI 호출 추상화(`LlmClient` + `StopReason` 4분기 + `MockLlmClient` 테스트)
 - [x] 공통 `Tool` 인터페이스 및 복원력 파이프라인(`ToolRegistry`) 구현
@@ -38,8 +43,8 @@
 - [x] `AgentAdapter` 공통 인터페이스 및 어댑터(`fit-demo` 체험 하네스 · `claude-cli` · `agy-cli` · `codex-cli`)
 - [x] 결정론적 세션 상태 머신(`WORKING` / `NEEDS_REVIEW`(확인 필요) / `UNREAD` / `DONE` / `FAILED` / `CANCELLED`) 및 `SIDEBAR_ORDER` 우선순위 정렬
 - [x] 자율성 수준(`MANUAL`/`ASSISTED`/`AUTO`) & 알림 수준(`ALL`/`ERRORS_AND_APPROVALS`/`NEEDS_REVIEW_ONLY`) 설정
-- [x] REST API(`/api/adapters`, `/api/sessions`) + WebSocket(`/ws/sessions`) + 로컬 웹 관제실 UI(`src/main/resources/static/index.html`)
-- [x] 관제실 단위·통합 테스트 17건 추가 및 전체 53건 통과 (`.\gradlew.bat clean test`)
+- [x] REST API(`/api/adapters`, `/api/sessions`) + WebSocket(`/ws/sessions`) + 로컬 웹 관제실 UI(`ui/index.html`)
+- [x] 관제실 단위·통합 테스트 17건 추가 및 전체 53건 통과 (Java 시절)
 - [x] 리뷰 반영(내장 도구 상시 차단·취소 즉시 종료·`CANCELLED` 유지·localhost 바인딩) 및 회귀 테스트 3건 추가 (전체 56건 통과)
 - [x] `agy` 내장 도구 잠금(`--settings` strict + deny 규칙) 및 도구 실행 감지 2차 방어, 테스트 2건 추가 (전체 58건 통과)
 - [x] `codex-cli` 어댑터 추가(read-only 샌드박스 + 셸 도구 비활성화 + JSONL 파서·도구 실행 감지), 테스트 4건 추가 (전체 62건 통과)
@@ -50,8 +55,8 @@
 > - `agy`는 Claude의 `--tools ""` 같은 끄기 옵션이 없어 `--settings` 잠금(`strict` + deny `command(*)`·`read_file(*)`·`write_file(*)`·`mcp(*)`·`read_url(*)`)으로 막는다. 설정 키는 공식 문서가 아니라 `agy` 바이너리와 실측으로 확인한 것이라 `agy` 업데이트 시 다시 확인해야 한다.
 > - `agy`의 `search_web`, 서브에이전트(`invoke_subagent` 등), `schedule`, `run_workflow`, `swarm`은 deny 규칙 문법을 몰라 막혔는지 확인하지 않았다. 실제로 실행되면 2차 방어(도구 실행 감지)로 세션이 실패 처리된다.
 > - `agy`는 대화 기록 저장을 끄는 옵션을 찾지 못해 FIT 세션이 `agy` 대화 기록에 남는다.
-> - `codex`는 개인 `~/.codex/config.toml`을 무시한다(개인 설정의 `gpt-6.1-sol`은 ChatGPT 계정에서 400 오류). 실행 파일은 npm 설치본이라 기본값이 `codex.cmd`(`fit.cli.codex-executable`)다.
-> - 모델 목록은 고정 목록이다(2026-12-09 기준 실측: `claude` 별칭 4종, `agy models` 결과 중 Orchestrator 3종 제외 17종, `codex` `gpt-5.6-luna`·`gpt-5.6-terra`). CLI 쪽 모델 이름이 바뀌면 `application.properties`를 고쳐야 하며, 없는 모델로 실행하면 CLI 오류로 세션이 `FAILED` 처리된다.
+> - `codex`는 개인 `~/.codex/config.toml`을 무시한다(개인 설정의 `gpt-6.1-sol`은 ChatGPT 계정에서 400 오류). 실행 파일은 npm 설치본이라 기본값이 `codex.cmd`(`fit.toml`의 `[cli.codex] executable`)다.
+> - 모델 목록은 고정 목록이다(2026-12-09 기준 실측: `claude` 별칭 4종, `agy models` 결과 중 Orchestrator 3종 제외 17종, `codex` `gpt-5.6-luna`·`gpt-5.6-terra`). CLI 쪽 모델 이름이 바뀌면 `fit.toml`을 고쳐야 하며, 없는 모델로 실행하면 CLI 오류로 세션이 `FAILED` 처리된다.
 > - `codex`가 막힌 도구 시도는 `--json`이 아니라 stderr에만 남아서, 2차 방어는 실제로 실행된 도구(`command_execution`·`file_change`·`mcp_tool_call`·`web_search`)만 잡는다. 호출 1회 입력이 약 3~4만 토큰으로 무겁다.
 > - 세션 로그 무제한 누적, 실행 중 자율성 변경 미반영은 남아 있다.
 

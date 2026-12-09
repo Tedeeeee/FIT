@@ -1,0 +1,143 @@
+//! 에이전트 루프가 실행 중에 내보내는 도메인 이벤트.
+//! 위층 관제실(UI, 상태 머신, 로그)은 이 이벤트 흐름만 보고 상태를 갱신한다.
+
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value};
+
+pub type Timestamp = DateTime<Utc>;
+/// 도구 호출 인자. JSON 객체 그대로이며 입력 순서를 유지한다.
+pub type ToolArgs = Map<String, Value>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentEvent {
+    TurnStarted {
+        session_id: String,
+        turn_index: u32,
+        timestamp: Timestamp,
+    },
+    TurnRetried {
+        session_id: String,
+        turn_index: u32,
+        next_max_tokens: u32,
+        reason: String,
+        timestamp: Timestamp,
+    },
+    ToolRequested {
+        session_id: String,
+        tool_call_id: String,
+        tool_name: String,
+        arguments: ToolArgs,
+        timestamp: Timestamp,
+    },
+    ToolBlocked {
+        session_id: String,
+        tool_call_id: String,
+        tool_name: String,
+        reason: String,
+        timestamp: Timestamp,
+    },
+    ToolExecuted {
+        session_id: String,
+        tool_call_id: String,
+        tool_name: String,
+        output: String,
+        is_error: bool,
+        duration_ms: u64,
+        timestamp: Timestamp,
+    },
+    NeedsUserInput {
+        session_id: String,
+        reason: String,
+        attempt_count: u32,
+        timestamp: Timestamp,
+    },
+    TurnCompleted {
+        session_id: String,
+        final_message: String,
+        turn_count: u32,
+        timestamp: Timestamp,
+    },
+    TurnFailed {
+        session_id: String,
+        reason: String,
+        timestamp: Timestamp,
+    },
+}
+
+impl AgentEvent {
+    pub fn session_id(&self) -> &str {
+        match self {
+            Self::TurnStarted { session_id, .. }
+            | Self::TurnRetried { session_id, .. }
+            | Self::ToolRequested { session_id, .. }
+            | Self::ToolBlocked { session_id, .. }
+            | Self::ToolExecuted { session_id, .. }
+            | Self::NeedsUserInput { session_id, .. }
+            | Self::TurnCompleted { session_id, .. }
+            | Self::TurnFailed { session_id, .. } => session_id,
+        }
+    }
+
+    pub fn timestamp(&self) -> Timestamp {
+        match self {
+            Self::TurnStarted { timestamp, .. }
+            | Self::TurnRetried { timestamp, .. }
+            | Self::ToolRequested { timestamp, .. }
+            | Self::ToolBlocked { timestamp, .. }
+            | Self::ToolExecuted { timestamp, .. }
+            | Self::NeedsUserInput { timestamp, .. }
+            | Self::TurnCompleted { timestamp, .. }
+            | Self::TurnFailed { timestamp, .. } => *timestamp,
+        }
+    }
+
+    /// 로그·타임라인에 쓰는 이벤트 이름 (Java 버전과 같은 이름을 유지한다).
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::TurnStarted { .. } => "TurnStarted",
+            Self::TurnRetried { .. } => "TurnRetried",
+            Self::ToolRequested { .. } => "ToolRequested",
+            Self::ToolBlocked { .. } => "ToolBlocked",
+            Self::ToolExecuted { .. } => "ToolExecuted",
+            Self::NeedsUserInput { .. } => "NeedsUserInput",
+            Self::TurnCompleted { .. } => "TurnCompleted",
+            Self::TurnFailed { .. } => "TurnFailed",
+        }
+    }
+}
+
+/// 이벤트 구독자. 클로저(`|event| ...`)도 그대로 구독자로 쓸 수 있다.
+pub trait AgentEventListener: Send + Sync {
+    fn on_event(&self, event: &AgentEvent);
+}
+
+impl<F> AgentEventListener for F
+where
+    F: Fn(&AgentEvent) + Send + Sync,
+{
+    fn on_event(&self, event: &AgentEvent) {
+        self(event)
+    }
+}
+
+/// 아무것도 하지 않는 구독자.
+pub fn noop_listener() -> std::sync::Arc<dyn AgentEventListener> {
+    std::sync::Arc::new(|_: &AgentEvent| {})
+}
+
+/// 도구 인자를 사람이 읽는 `{key=value, ...}` 형태로 바꾼다 (문자열은 따옴표 없이).
+pub fn format_args(args: &ToolArgs) -> String {
+    let parts: Vec<String> = args
+        .iter()
+        .map(|(k, v)| format!("{k}={}", value_text(v)))
+        .collect();
+    format!("{{{}}}", parts.join(", "))
+}
+
+/// JSON 값을 따옴표 없는 문자열로 바꾼다. null은 None.
+pub fn value_text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}

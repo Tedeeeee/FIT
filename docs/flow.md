@@ -1,0 +1,147 @@
+# FIT 동작 흐름
+
+> 코드를 읽지 않고도 FIT가 어떻게 움직이는지 기억하고, 하네스 구성을 고민할 때 보는 문서입니다.
+> 세부 로직의 정답은 테스트(`tests/*.rs`, 한글 테스트 이름)가 명세 역할을 합니다.
+
+## 1. 한 줄 요약
+
+**LLM은 머리, FIT는 손발과 관제탑.**
+
+- **아래층 하네스** (`src/harness`): 에이전트 한 명이 일하는 루프. LLM에게 묻고 → 도구를 실행하고 → 훅으로 막거나 통과시키고 → 모든 일을 이벤트로 남긴다.
+- **위층 관제실** (`src/control`): 여러 에이전트 세션을 동시에 띄우고, 이벤트를 보고 상태를 규칙 코드로 정하고, 웹 UI에 실시간으로 보여 준다.
+
+```mermaid
+flowchart LR
+    UI["웹 UI<br/>(ui/index.html)"] -- "REST /api/*" --> WEB["web.rs<br/>(axum)"]
+    WEB --> SM["SessionManager<br/>(세션 SSOT)"]
+    SM -- "세션마다 스레드" --> AD["AgentAdapter<br/>fit-demo · claude · agy · codex"]
+    AD --> LOOP["AgentLoop<br/>(하네스)"]
+    LOOP -- "AgentEvent" --> SM
+    LOOP -- "AgentEvent" --> LOG["JSONL 로그<br/>(logs/세션ID.jsonl)"]
+    SM -- "스냅샷" --> WS["/ws/sessions<br/>(WebSocket)"] --> UI
+```
+
+## 2. 세션 하나의 일생
+
+1. **UI에서 실행** → `POST /api/sessions` (어댑터, 모델, 프롬프트, 자율성, 알림 수준)
+2. **SessionManager가 검증** (규칙 코드, LLM 아님)
+   - 프롬프트가 비었으면 400
+   - 모르는 어댑터면 400
+   - 모델을 비우면 어댑터 기본 모델, 목록에 없는 모델이면 400
+3. **세션 등록 + 스레드 시작**: 상태 `WORKING`, ID는 `sess-xxxxxxxx`. 바로 201 응답을 돌려주고 실행은 뒤에서 계속된다.
+4. **어댑터 실행**: 어댑터가 하네스 `AgentLoop`를 돌린다.
+5. **이벤트가 올 때마다**: JSONL 파일에 기록 → 상태 머신으로 다음 상태 결정 → WebSocket으로 UI에 스냅샷 전송.
+6. **끝나면**: 결과로 최종 상태를 확정한다. 이미 사용자가 취소한 세션은 늦게 온 결과로 덮어쓰지 않는다.
+
+기록·브로드캐스트·어댑터에서 오류나 패닉이 나도 격리해서 서버 전체는 멈추지 않는다. 어댑터가 터지면 세션만 `FAILED` + `AdapterError` 로그가 남는다.
+
+## 3. 세션 상태 머신
+
+| 상태 | 뜻 | 들어오는 조건 |
+| --- | --- | --- |
+| `WORKING` | 작업 중 | 턴 시작·재시도·도구 요청/차단/실행 이벤트 |
+| `NEEDS_REVIEW` | 확인 필요 | 완료 게이트(Stop 훅)가 연속 3회 또는 누적 6회 막음 |
+| `UNREAD` | 안 읽음 (완료됨) | 턴 완료 이벤트 |
+| `DONE` | 완료 | `UNREAD`에서 사용자가 읽음 처리 |
+| `FAILED` | 실패 | 턴 실패 이벤트, 어댑터 오류 |
+| `CANCELLED` | 취소 | 작업 중·확인 필요 상태에서 사용자가 취소 (이후 어떤 이벤트로도 안 바뀜) |
+
+- 사이드바 순서: 확인 필요 → 작업 중 → 실패 → 안 읽음 → 완료 → 취소, 같은 상태끼리는 최근 갱신순.
+- 알림 수준: `ALL`(확인 필요·실패·안 읽음), `ERRORS_AND_APPROVALS`(확인 필요·실패, 기본값), `NEEDS_REVIEW_ONLY`.
+
+## 4. AgentLoop 한 턴 (하네스의 심장)
+
+```mermaid
+flowchart TD
+    S["SessionStart 훅"] -->|차단| F1["FAILED"]
+    S --> T["턴 시작: LLM 호출"]
+    T --> R{"stop reason"}
+    R -->|TOOL_USE| P["PreToolUse 훅<br/>(보안 훅)"]
+    P -->|차단| B["ToolBlocked 이벤트<br/>모델에게 차단 사유 전달"] --> T
+    P -->|통과| X["도구 실행<br/>(ToolRegistry)"] --> PO["PostToolUse 훅"] --> T
+    R -->|END_TURN| G["Stop 훅<br/>(완료 게이트)"]
+    G -->|통과| C["COMPLETED → UNREAD"]
+    G -->|차단, 3회 연속/6회 누적 전| T
+    G -->|차단 한도 초과| N["NEEDS_USER_INPUT → 확인 필요"]
+    R -->|MAX_TOKENS| M["토큰 한도 2배로 재시도<br/>(4096 → 최대 32768, 2회)"] --> T
+    R -->|REFUSAL| F2["FAILED"]
+```
+
+- 턴 한도 20회, 매 단계마다 취소 신호를 확인한다.
+- 훅이 오류·패닉을 내면 안전을 위해 **차단**으로 처리한다 (fail-closed). 도구가 오류·패닉을 내면 오류 결과로 바꿔 모델에게 돌려준다.
+- 훅의 안내 문구(`Allow` + context)는 `[Hook 안내]`로 모델에게 함께 전달된다.
+
+## 5. 보안 경계 (사람이 아니라 코드가 막는 것)
+
+| 장치 | 막는 것 |
+| --- | --- |
+| `WorkspacePathGuard` | 워크스페이스 밖 경로, `..` 탈출, 심볼릭 링크·Windows 8.3 짧은 이름 우회 |
+| `WorkspaceSecurityHook` (PreToolUse) | `.env`·`.git/hooks` 접근, 위험 명령 패턴(`rm -rf`, `Remove-Item -Recurse -Force`, `git push --force`, `git reset --hard`, 명령 안의 `.env`) |
+| 도구 자체 한도 | 출력 길이 자르기, `bash` 30초 타임아웃 |
+
+## 6. 구독 CLI 어댑터 (claude · agy · codex)
+
+추가 API 과금 없이, 이미 로그인된 CLI를 하위 프로세스로 띄워 **텍스트 답변만** 받아 온다.
+
+```mermaid
+sequenceDiagram
+    participant L as AgentLoop
+    participant C as CliLlmClient
+    participant R as CliProcessRunner
+    participant P as CLI 프로세스
+    L->>C: 대화 기록
+    C->>R: 대화를 텍스트 한 덩어리로 직렬화
+    R->>P: 실행 (내장 도구 끄는 옵션 + 모델 인자) + stdin으로 프롬프트
+    P-->>R: stream-json / JSONL 출력
+    R->>R: 파서로 결과·토큰·세션 ID 추출
+    R-->>L: END_TURN 응답 (또는 실패)
+```
+
+CLI 내장 도구는 FIT 보안 훅을 거치지 않으므로 **겹겹이 막는다.**
+
+1. **실행 옵션으로 끄기**
+   - `claude`: `--tools ""`
+   - `agy`: 임시 설정 파일 `--settings` (`toolPermission: strict` + 도구 deny 규칙)
+   - `codex`: `--sandbox read-only`, 셸·커넥터·플러그인 등 기능 끄기, `-c web_search=disabled`
+2. **2차 방어**: 출력에서 내장 도구가 실제로 실행된 흔적이 보이면 세션을 `FAILED`로 처리한다.
+3. **취소**: Windows Job Object(실패 시 `taskkill /T /F`)로 CLI와 그 자식·손자 프로세스까지 한 번에 종료한다.
+
+## 7. 설정 (`fit.toml`)
+
+- `[server]` 주소·포트 (기본 `127.0.0.1:8080`, 외부 노출 없음)
+- `[workspace]` 작업 폴더, 로그 폴더
+- `[cli.claude|agy|codex]` 실행 파일, 모델 목록, 기본 모델, 타임아웃(초)
+- 파일이 없으면 바이너리에 내장된 기본값으로 실행. `fit --config <경로> --port <포트>`로 바꿀 수 있다.
+
+## 8. 하네스 구성을 바꾸고 싶을 때 손대는 곳
+
+| 하고 싶은 것 | 확장 지점 |
+| --- | --- |
+| 에이전트가 쓸 도구 추가 | `Tool` 트레이트 구현 → `ToolRegistry`에 등록 |
+| 정책(차단·안내·완료 조건) 추가 | `Hook` 트레이트 구현 → 4개 시점(`SessionStart`·`PreToolUse`·`PostToolUse`·`Stop`) 중 하나에 연결 |
+| 새 에이전트·CLI 연결 | `AgentAdapter` 트레이트 구현 → `config.rs`의 어댑터 목록에 추가 |
+| 모델 연결 방식 교체 (API 직접 호출 등) | `LlmClient` 트레이트 구현 |
+| 이벤트를 다른 곳에도 남기기 | `AgentEventListener` 구현 |
+
+## 9. 코드 지도
+
+```
+src/
+  main.rs                 실행 파일 (설정 읽기 → 어댑터 조립 → 서버 시작)
+  harness/                아래층 하네스
+    agent_loop.rs         턴 루프 (4절)
+    event.rs  llm.rs      이벤트 / LLM 요청·응답 모양
+    tool/                 Tool, ToolRegistry, 경로 가드, 로컬 도구 4종
+    hook/                 Hook, HookRunner, 보안 훅
+    cli/                  CLI 실행기, stream-json 파서, CliLlmClient
+    process.rs            프로세스 트리 종료 (Job Object)
+    log.rs                JSONL 이벤트 로그
+  control/                위층 관제실
+    session_manager.rs    세션 SSOT (2절)
+    state_machine.rs      상태 규칙 (3절)
+    adapter/              fit-demo, CLI 어댑터
+    config.rs             fit.toml → 어댑터 목록
+    web.rs                REST + WebSocket + 내장 UI
+ui/index.html             웹 관제실 화면 (바이너리에 내장)
+tests/                    동작 명세 테스트 (한글 이름)
+```

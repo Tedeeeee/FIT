@@ -1,0 +1,152 @@
+//! `fit.toml` 설정을 읽어 관제실 어댑터 목록을 조립한다.
+//! - 설정 파일이 없으면 바이너리에 내장된 기본 `fit.toml`을 쓴다.
+//! - 모델 목록은 앞뒤 공백·빈 값·중복을 정리하고 원래 순서를 지킨다.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use super::adapter::{AgentAdapter, CliAgentAdapter, DemoHarnessAdapter};
+use crate::harness::cli::CliVendor;
+
+/// 저장소 루트의 `fit.toml`을 그대로 내장한 기본 설정.
+pub const DEFAULT_CONFIG: &str = include_str!("../../fit.toml");
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FitConfig {
+    pub server: ServerConfig,
+    pub workspace: WorkspaceConfig,
+    pub cli: CliConfigs,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    pub address: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceConfig {
+    pub root: PathBuf,
+    pub log_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CliConfigs {
+    pub claude: CliConfig,
+    pub agy: CliConfig,
+    pub codex: CliConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CliConfig {
+    pub executable: String,
+    pub models: Vec<String>,
+    pub default_model: String,
+    pub timeout_secs: u64,
+}
+
+impl FitConfig {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|e| format!("설정 파일 형식이 올바르지 않습니다: {e}"))
+    }
+
+    pub fn embedded() -> Self {
+        Self::parse(DEFAULT_CONFIG).expect("내장 기본 설정(fit.toml)은 항상 올바라야 합니다")
+    }
+
+    /// 경로를 주면 그 파일을, 안 주면 현재 폴더의 `fit.toml`을 읽고, 그것도 없으면 내장 기본값을 쓴다.
+    pub fn load(path: Option<&Path>) -> Result<(Self, String), String> {
+        let path = match path {
+            Some(path) => path.to_path_buf(),
+            None if Path::new("fit.toml").is_file() => PathBuf::from("fit.toml"),
+            None => return Ok((Self::embedded(), "내장 기본 설정".to_string())),
+        };
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("설정 파일을 읽지 못했습니다 ({}): {e}", path.display()))?;
+        Ok((Self::parse(&text)?, path.display().to_string()))
+    }
+
+    pub fn workspace_root(&self) -> PathBuf {
+        absolute(&self.workspace.root)
+    }
+
+    pub fn log_dir(&self) -> PathBuf {
+        absolute(&self.workspace.log_dir)
+    }
+
+    /// 관제실 어댑터 목록 (이 순서가 UI 어댑터 선택 순서).
+    pub fn build_adapters(&self) -> Vec<Arc<dyn AgentAdapter>> {
+        let workspace = self.workspace_root();
+        let cli = |id: &str,
+                   name: &str,
+                   command: &str,
+                   vendor: CliVendor,
+                   config: &CliConfig|
+         -> Arc<dyn AgentAdapter> {
+            Arc::new(CliAgentAdapter {
+                id: id.to_string(),
+                display_name: format!("{name} (구독 CLI)"),
+                description: format!("로컬에 로그인된 {command} CLI로 실행 (추가 API 과금 없음)"),
+                vendor,
+                executable: config.executable.clone(),
+                models: normalize_models(&config.models),
+                default_model: blank_to_none(&config.default_model),
+                working_dir: workspace.clone(),
+                timeout: Duration::from_secs(config.timeout_secs),
+            })
+        };
+        vec![
+            Arc::new(DemoHarnessAdapter::new(&workspace)),
+            cli(
+                "claude-cli",
+                "Claude Code",
+                "claude",
+                CliVendor::Claude,
+                &self.cli.claude,
+            ),
+            cli(
+                "agy-cli",
+                "Antigravity",
+                "agy",
+                CliVendor::Agy,
+                &self.cli.agy,
+            ),
+            cli(
+                "codex-cli",
+                "Codex",
+                "codex",
+                CliVendor::Codex,
+                &self.cli.codex,
+            ),
+        ]
+    }
+}
+
+/// 앞뒤 공백을 지우고 빈 값·중복을 빼되 처음 나온 순서는 지킨다.
+pub fn normalize_models(models: &[String]) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new();
+    for model in models.iter().map(|m| m.trim()).filter(|m| !m.is_empty()) {
+        if !result.iter().any(|m| m == model) {
+            result.push(model.to_string());
+        }
+    }
+    result
+}
+
+fn blank_to_none(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}

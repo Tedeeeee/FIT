@@ -1,0 +1,65 @@
+//! 세션 상태 전이·정렬·알림 판정 규칙. LLM이 아니라 순수 규칙 코드로 정한다.
+
+use std::cmp::Ordering;
+
+use super::model::{NotificationLevel, SessionSnapshot, SessionStatus};
+use crate::harness::event::AgentEvent;
+
+/// 하네스 이벤트에 따른 다음 상태. 이미 취소된 세션은 늦게 도착한 이벤트로 바뀌지 않는다.
+pub fn transition_on_event(current: SessionStatus, event: &AgentEvent) -> SessionStatus {
+    if current == SessionStatus::Cancelled {
+        return SessionStatus::Cancelled;
+    }
+    match event {
+        AgentEvent::TurnStarted { .. }
+        | AgentEvent::TurnRetried { .. }
+        | AgentEvent::ToolRequested { .. }
+        | AgentEvent::ToolBlocked { .. }
+        | AgentEvent::ToolExecuted { .. } => SessionStatus::Working,
+        AgentEvent::NeedsUserInput { .. } => SessionStatus::NeedsReview,
+        AgentEvent::TurnCompleted { .. } => SessionStatus::Unread,
+        AgentEvent::TurnFailed { .. } => SessionStatus::Failed,
+    }
+}
+
+/// 읽음 처리: 안 읽음(UNREAD)만 완료(DONE)로 바뀐다.
+pub fn mark_read(current: SessionStatus) -> SessionStatus {
+    if current == SessionStatus::Unread {
+        SessionStatus::Done
+    } else {
+        current
+    }
+}
+
+/// 취소: 아직 끝나지 않은 세션(작업 중·확인 필요)만 취소된다.
+pub fn mark_cancelled(current: SessionStatus) -> SessionStatus {
+    if current.is_terminal() {
+        current
+    } else {
+        SessionStatus::Cancelled
+    }
+}
+
+/// 알림 여부. 수준을 지정하지 않으면 "실패·확인 필요만"을 쓴다.
+pub fn should_notify(status: SessionStatus, level: Option<NotificationLevel>) -> bool {
+    match level.unwrap_or(NotificationLevel::ErrorsAndApprovals) {
+        NotificationLevel::All => {
+            matches!(
+                status,
+                SessionStatus::NeedsReview | SessionStatus::Failed | SessionStatus::Unread
+            )
+        }
+        NotificationLevel::ErrorsAndApprovals => {
+            matches!(status, SessionStatus::NeedsReview | SessionStatus::Failed)
+        }
+        NotificationLevel::NeedsReviewOnly => status == SessionStatus::NeedsReview,
+    }
+}
+
+/// 사이드바 정렬: 상태 우선순위(확인 필요 먼저) → 같은 상태면 최근 갱신순.
+pub fn sidebar_order(a: &SessionSnapshot, b: &SessionSnapshot) -> Ordering {
+    a.status
+        .priority()
+        .cmp(&b.status.priority())
+        .then_with(|| b.updated_at.cmp(&a.updated_at))
+}

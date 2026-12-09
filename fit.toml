@@ -1,0 +1,40 @@
+# FIT 관제실 설정. 파일이 없으면 바이너리에 내장된 이 기본값으로 실행한다.
+# 실행 옵션: fit --config <경로> --port <포트>
+
+[server]
+address = "127.0.0.1"
+port = 8080
+
+[workspace]
+# 에이전트가 읽고 쓸 수 있는 작업 폴더와 JSONL 이벤트 로그 폴더 (상대 경로는 실행 위치 기준)
+root = "."
+log_dir = "logs"
+
+# 구독 로그인된 CLI 어댑터.
+# models: 관제실에서 고를 수 있는 모델 목록 (비우면 모델 선택 끔)
+# default_model: 모델을 안 골랐을 때 쓸 값 (비우면 CLI 자체 기본 모델)
+
+[cli.claude]
+executable = "claude"
+models = ["fable", "opus", "sonnet", "haiku"]
+default_model = ""
+timeout_secs = 90
+
+[cli.agy]
+executable = "agy"
+models = [
+  "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh",
+  "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
+  "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high",
+  "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-high",
+  "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high",
+]
+default_model = "gemini-4-hydrogen-low"
+timeout_secs = 90
+
+[cli.codex]
+# npm 설치본이라 Windows에서는 codex.cmd를 실행해야 찾을 수 있다.
+executable = "codex.cmd"
+models = ["gpt-5.6-luna", "gpt-5.6-terra"]
+default_model = ""
+timeout_secs = 90

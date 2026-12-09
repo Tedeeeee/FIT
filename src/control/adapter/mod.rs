@@ -1,0 +1,44 @@
+//! 관제실이 여러 에이전트(FIT 자체 하네스, Claude Code, Antigravity, Codex)를 같은 방식으로 실행하는 공통 어댑터.
+
+mod cli;
+mod demo;
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+pub use cli::CliAgentAdapter;
+pub use demo::DemoHarnessAdapter;
+
+use super::model::AutonomyLevel;
+use crate::harness::agent_loop::AgentLoopResult;
+use crate::harness::event::AgentEventListener;
+
+/// 어댑터 한 번 실행에 필요한 값들.
+pub struct AdapterRun {
+    pub session_id: String,
+    pub prompt: String,
+    /// SessionManager가 검증·확정한 모델 (None이면 어댑터 기본 동작)
+    pub model: Option<String>,
+    pub autonomy_level: AutonomyLevel,
+    pub listener: Arc<dyn AgentEventListener>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// - models()가 비어 있으면 모델 선택을 지원하지 않는 어댑터다.
+/// - default_model()이 None이면 실행 도구(CLI)의 자체 기본 모델을 쓴다.
+/// - 실행 자체를 할 수 없으면 `Err(사유)`를 돌려주고, 관제실은 세션을 실패로 표시한다.
+pub trait AgentAdapter: Send + Sync {
+    fn id(&self) -> &str;
+    fn display_name(&self) -> &str;
+    fn description(&self) -> &str;
+
+    fn models(&self) -> &[String] {
+        &[]
+    }
+
+    fn default_model(&self) -> Option<&str> {
+        None
+    }
+
+    fn execute(&self, run: AdapterRun) -> Result<AgentLoopResult, String>;
+}

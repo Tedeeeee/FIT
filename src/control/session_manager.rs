@@ -1,0 +1,534 @@
+//! 관제실의 단일 진실 공급원(SSOT) 세션 코어.
+//! - 모든 세션 상태를 소유하고 스레드 안전하게 바꾸며, 밖으로는 스냅샷 복사본만 내보낸다.
+//! - 세션마다 별도 스레드에서 어댑터를 실행하고, 이벤트가 올 때마다 상태를 갱신해 브로드캐스트한다.
+//! - 로그 기록·브로드캐스트 오류는 격리해서 세션 실행을 멈추지 않는다.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+use super::adapter::{AdapterRun, AgentAdapter};
+use super::model::{
+    AutonomyLevel, NotificationLevel, SessionLogEntry, SessionSnapshot, SessionStatus,
+};
+use super::state_machine;
+use crate::harness::agent_loop::{AgentLoopResult, LoopStatus};
+use crate::harness::event::{AgentEvent, AgentEventListener, Timestamp, format_args};
+use crate::util::{abbreviate, catch_panic};
+
+const MAX_TITLE_CHARS: usize = 36;
+
+/// 세션 상태가 바뀔 때 최신 스냅샷을 받는 구독자 (WebSocket 등). 클로저도 그대로 쓸 수 있다.
+pub trait SessionBroadcaster: Send + Sync {
+    fn broadcast(&self, snapshot: &SessionSnapshot);
+}
+
+impl<F> SessionBroadcaster for F
+where
+    F: Fn(&SessionSnapshot) + Send + Sync,
+{
+    fn broadcast(&self, snapshot: &SessionSnapshot) {
+        self(snapshot)
+    }
+}
+
+pub fn noop_broadcaster() -> Arc<dyn SessionBroadcaster> {
+    Arc::new(|_: &SessionSnapshot| {})
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionError {
+    /// 잘못된 요청 (HTTP 400)
+    BadRequest(String),
+    /// 없는 세션 (HTTP 404)
+    NotFound(String),
+}
+
+impl fmt::Display for SessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadRequest(message) | Self::NotFound(message) => f.write_str(message),
+        }
+    }
+}
+
+/// 새 세션 요청. REST 요청 본문과 같은 모양이며 비어 있는 값은 기본값으로 채운다.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewSession {
+    pub adapter_id: Option<String>,
+    pub model: Option<String>,
+    pub title: Option<String>,
+    pub prompt: Option<String>,
+    pub autonomy_level: Option<AutonomyLevel>,
+    pub notification_level: Option<NotificationLevel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdapterSummary {
+    pub id: String,
+    pub display_name: String,
+    pub description: String,
+    pub models: Vec<String>,
+    pub default_model: Option<String>,
+}
+
+pub struct SessionManager {
+    adapters: Vec<Arc<dyn AgentAdapter>>,
+    sessions: Mutex<HashMap<String, Arc<ManagedSession>>>,
+    persistence: Arc<dyn AgentEventListener>,
+    broadcaster: Arc<dyn SessionBroadcaster>,
+}
+
+impl SessionManager {
+    pub fn new(
+        adapters: Vec<Arc<dyn AgentAdapter>>,
+        persistence: Arc<dyn AgentEventListener>,
+        broadcaster: Arc<dyn SessionBroadcaster>,
+    ) -> Self {
+        Self {
+            adapters,
+            sessions: Mutex::new(HashMap::new()),
+            persistence,
+            broadcaster,
+        }
+    }
+
+    /// 등록 순서 그대로 (= UI 어댑터 목록 순서).
+    pub fn list_adapters(&self) -> Vec<AdapterSummary> {
+        self.adapters
+            .iter()
+            .map(|a| AdapterSummary {
+                id: a.id().to_string(),
+                display_name: a.display_name().to_string(),
+                description: a.description().to_string(),
+                models: a.models().to_vec(),
+                default_model: a.default_model().map(str::to_string),
+            })
+            .collect()
+    }
+
+    pub fn start_session(&self, request: NewSession) -> Result<SessionSnapshot, SessionError> {
+        let prompt = request.prompt.unwrap_or_default();
+        if prompt.trim().is_empty() {
+            return Err(SessionError::BadRequest(
+                "프롬프트는 비어 있을 수 없습니다.".to_string(),
+            ));
+        }
+        let adapter_id = request.adapter_id.unwrap_or_default();
+        let adapter = self
+            .adapters
+            .iter()
+            .find(|a| a.id() == adapter_id)
+            .cloned()
+            .ok_or_else(|| {
+                SessionError::BadRequest(format!("알 수 없는 어댑터입니다: {adapter_id}"))
+            })?;
+        let model = resolve_model(adapter.as_ref(), request.model.as_deref())?;
+        let id = format!("sess-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let managed = Arc::new(ManagedSession::new(
+            id.clone(),
+            resolve_title(request.title.as_deref(), &prompt),
+            adapter.id().to_string(),
+            model,
+            prompt,
+            request.autonomy_level.unwrap_or(AutonomyLevel::Assisted),
+            request
+                .notification_level
+                .unwrap_or(NotificationLevel::ErrorsAndApprovals),
+        ));
+        self.lock_sessions().insert(id, managed.clone());
+        let initial = managed.snapshot();
+        safe_broadcast(&self.broadcaster, &initial);
+        self.spawn_run(managed, adapter);
+        Ok(initial)
+    }
+
+    pub fn list_sessions(&self, needs_review_only: bool) -> Vec<SessionSnapshot> {
+        let mut list: Vec<SessionSnapshot> = self
+            .lock_sessions()
+            .values()
+            .map(|s| s.snapshot())
+            .filter(|s| !needs_review_only || s.status == SessionStatus::NeedsReview)
+            .collect();
+        list.sort_by(state_machine::sidebar_order);
+        list
+    }
+
+    pub fn get_session(&self, id: &str) -> Result<SessionSnapshot, SessionError> {
+        Ok(self.require(id)?.snapshot())
+    }
+
+    pub fn mark_read(&self, id: &str) -> Result<SessionSnapshot, SessionError> {
+        let updated = self.require(id)?.mark_read();
+        safe_broadcast(&self.broadcaster, &updated);
+        Ok(updated)
+    }
+
+    pub fn cancel_session(&self, id: &str) -> Result<SessionSnapshot, SessionError> {
+        let updated = self.require(id)?.cancel();
+        safe_broadcast(&self.broadcaster, &updated);
+        Ok(updated)
+    }
+
+    pub fn update_preferences(
+        &self,
+        id: &str,
+        autonomy_level: Option<AutonomyLevel>,
+        notification_level: Option<NotificationLevel>,
+    ) -> Result<SessionSnapshot, SessionError> {
+        let updated = self
+            .require(id)?
+            .update_preferences(autonomy_level, notification_level);
+        safe_broadcast(&self.broadcaster, &updated);
+        Ok(updated)
+    }
+
+    fn spawn_run(&self, managed: Arc<ManagedSession>, adapter: Arc<dyn AgentAdapter>) {
+        let persistence = self.persistence.clone();
+        let broadcaster = self.broadcaster.clone();
+        let thread_session = managed.clone();
+        let spawned = thread::Builder::new()
+            .name(format!("fit-{}", managed.id))
+            .spawn(move || run_adapter(thread_session, adapter, persistence, broadcaster));
+        if let Err(e) = spawned {
+            let failed = managed
+                .mark_unexpected_failure(&format!("세션 실행 스레드를 만들지 못했습니다: {e}"));
+            safe_broadcast(&self.broadcaster, &failed);
+        }
+    }
+
+    fn require(&self, id: &str) -> Result<Arc<ManagedSession>, SessionError> {
+        self.lock_sessions()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| SessionError::NotFound(format!("세션을 찾을 수 없습니다: {id}")))
+    }
+
+    fn lock_sessions(&self) -> MutexGuard<'_, HashMap<String, Arc<ManagedSession>>> {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// 세션 스레드 본문: 어댑터를 실행하며 이벤트마다 기록·상태 갱신·브로드캐스트하고, 끝나면 결과를 반영한다.
+fn run_adapter(
+    managed: Arc<ManagedSession>,
+    adapter: Arc<dyn AgentAdapter>,
+    persistence: Arc<dyn AgentEventListener>,
+    broadcaster: Arc<dyn SessionBroadcaster>,
+) {
+    let listener_session = managed.clone();
+    let listener_broadcaster = broadcaster.clone();
+    let listener = move |event: &AgentEvent| {
+        if let Err(detail) = catch_panic(|| persistence.on_event(event)) {
+            tracing::warn!(
+                session_id = event.session_id(),
+                "이벤트 영구 기록 오류를 격리했습니다: {detail}"
+            );
+        }
+        let snapshot = listener_session.on_event(event);
+        safe_broadcast(&listener_broadcaster, &snapshot);
+    };
+    let run = AdapterRun {
+        session_id: managed.id.clone(),
+        prompt: managed.prompt.clone(),
+        model: managed.model.clone(),
+        autonomy_level: managed.lock().autonomy_level,
+        listener: Arc::new(listener),
+        cancel: managed.cancel.clone(),
+    };
+    let final_snapshot = match catch_panic(|| adapter.execute(run)) {
+        Ok(Ok(result)) => managed.reconcile(&result),
+        Ok(Err(reason)) | Err(reason) => managed.mark_unexpected_failure(&reason),
+    };
+    safe_broadcast(&broadcaster, &final_snapshot);
+}
+
+fn safe_broadcast(broadcaster: &Arc<dyn SessionBroadcaster>, snapshot: &SessionSnapshot) {
+    if let Err(detail) = catch_panic(|| broadcaster.broadcast(snapshot)) {
+        tracing::warn!(
+            session_id = snapshot.id,
+            "스냅샷 브로드캐스트 오류를 격리했습니다: {detail}"
+        );
+    }
+}
+
+/// 모델을 비우면 어댑터 기본 모델을 쓰고, 지정하면 어댑터가 공개한 목록 안의 값만 허용한다.
+fn resolve_model(
+    adapter: &dyn AgentAdapter,
+    requested: Option<&str>,
+) -> Result<Option<String>, SessionError> {
+    let Some(model) = requested.map(str::trim).filter(|m| !m.is_empty()) else {
+        return Ok(adapter.default_model().map(str::to_string));
+    };
+    if !adapter.models().iter().any(|m| m == model) {
+        return Err(SessionError::BadRequest(format!(
+            "{}에서 지원하지 않는 모델입니다: {model}",
+            adapter.display_name()
+        )));
+    }
+    Ok(Some(model.to_string()))
+}
+
+fn resolve_title(title: Option<&str>, prompt: &str) -> String {
+    match title.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(title) => title.to_string(),
+        None => abbreviate(prompt, MAX_TITLE_CHARS),
+    }
+}
+
+struct ManagedSession {
+    id: String,
+    title: String,
+    adapter_id: String,
+    model: Option<String>,
+    prompt: String,
+    created_at: Timestamp,
+    cancel: Arc<AtomicBool>,
+    state: Mutex<SessionState>,
+}
+
+struct SessionState {
+    autonomy_level: AutonomyLevel,
+    notification_level: NotificationLevel,
+    status: SessionStatus,
+    attention_reason: Option<String>,
+    final_message: Option<String>,
+    updated_at: Timestamp,
+    logs: Vec<SessionLogEntry>,
+}
+
+impl ManagedSession {
+    fn new(
+        id: String,
+        title: String,
+        adapter_id: String,
+        model: Option<String>,
+        prompt: String,
+        autonomy_level: AutonomyLevel,
+        notification_level: NotificationLevel,
+    ) -> Self {
+        let now = Utc::now();
+        Self {
+            id,
+            title,
+            adapter_id,
+            model,
+            prompt,
+            created_at: now,
+            cancel: Arc::new(AtomicBool::new(false)),
+            state: Mutex::new(SessionState {
+                autonomy_level,
+                notification_level,
+                status: SessionStatus::Working,
+                attention_reason: None,
+                final_message: None,
+                updated_at: now,
+                logs: Vec::new(),
+            }),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, SessionState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn snapshot(&self) -> SessionSnapshot {
+        self.snapshot_of(&self.lock())
+    }
+
+    fn snapshot_of(&self, state: &SessionState) -> SessionSnapshot {
+        SessionSnapshot {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            adapter_id: self.adapter_id.clone(),
+            model: self.model.clone(),
+            prompt: self.prompt.clone(),
+            status: state.status,
+            autonomy_level: state.autonomy_level,
+            notification_level: state.notification_level,
+            attention_reason: state.attention_reason.clone(),
+            final_message: state.final_message.clone(),
+            should_notify: state_machine::should_notify(
+                state.status,
+                Some(state.notification_level),
+            ),
+            created_at: self.created_at,
+            updated_at: state.updated_at,
+            logs: state.logs.clone(),
+        }
+    }
+
+    fn on_event(&self, event: &AgentEvent) -> SessionSnapshot {
+        let mut state = self.lock();
+        state.status = state_machine::transition_on_event(state.status, event);
+        state.updated_at = event.timestamp();
+        state.logs.push(log_entry(event));
+        match event {
+            AgentEvent::NeedsUserInput { reason, .. } | AgentEvent::TurnFailed { reason, .. } => {
+                state.attention_reason = Some(reason.clone());
+            }
+            AgentEvent::TurnCompleted { final_message, .. } => {
+                state.final_message = Some(final_message.clone())
+            }
+            _ => {}
+        }
+        self.snapshot_of(&state)
+    }
+
+    /// 어댑터가 끝난 뒤 결과를 반영한다. 사용자가 이미 취소한 세션은 늦게 온 결과로 덮어쓰지 않는다.
+    fn reconcile(&self, result: &AgentLoopResult) -> SessionSnapshot {
+        let mut state = self.lock();
+        if state.status == SessionStatus::Cancelled {
+            return self.snapshot_of(&state);
+        }
+        state.updated_at = Utc::now();
+        match result.status {
+            LoopStatus::Completed => {
+                if state.status != SessionStatus::Done {
+                    state.status = SessionStatus::Unread;
+                }
+                state.final_message = Some(result.message.clone());
+            }
+            other => {
+                state.status = match other {
+                    LoopStatus::Cancelled => SessionStatus::Cancelled,
+                    LoopStatus::NeedsUserInput => SessionStatus::NeedsReview,
+                    _ => SessionStatus::Failed,
+                };
+                state.attention_reason = Some(result.message.clone());
+            }
+        }
+        self.snapshot_of(&state)
+    }
+
+    fn mark_unexpected_failure(&self, reason: &str) -> SessionSnapshot {
+        let reason = if reason.trim().is_empty() {
+            "알 수 없는 어댑터 오류"
+        } else {
+            reason
+        };
+        let mut state = self.lock();
+        state.updated_at = Utc::now();
+        let at = state.updated_at;
+        state.logs.push(SessionLogEntry {
+            event_type: "AdapterError".into(),
+            summary: reason.into(),
+            is_error: true,
+            timestamp: at,
+        });
+        if state.status != SessionStatus::Cancelled {
+            state.status = SessionStatus::Failed;
+            state.attention_reason = Some(reason.to_string());
+        }
+        self.snapshot_of(&state)
+    }
+
+    fn mark_read(&self) -> SessionSnapshot {
+        let mut state = self.lock();
+        state.status = state_machine::mark_read(state.status);
+        state.updated_at = Utc::now();
+        self.snapshot_of(&state)
+    }
+
+    fn cancel(&self) -> SessionSnapshot {
+        let mut state = self.lock();
+        self.cancel.store(true, Ordering::SeqCst);
+        state.status = state_machine::mark_cancelled(state.status);
+        state.updated_at = Utc::now();
+        let reason = "사용자에 의해 취소 요청됨";
+        state.attention_reason = Some(reason.to_string());
+        let at = state.updated_at;
+        state.logs.push(SessionLogEntry {
+            event_type: "CancelRequested".into(),
+            summary: reason.into(),
+            is_error: false,
+            timestamp: at,
+        });
+        self.snapshot_of(&state)
+    }
+
+    fn update_preferences(
+        &self,
+        autonomy: Option<AutonomyLevel>,
+        notification: Option<NotificationLevel>,
+    ) -> SessionSnapshot {
+        let mut state = self.lock();
+        if let Some(autonomy) = autonomy {
+            state.autonomy_level = autonomy;
+        }
+        if let Some(notification) = notification {
+            state.notification_level = notification;
+        }
+        state.updated_at = Utc::now();
+        self.snapshot_of(&state)
+    }
+}
+
+/// 타임라인 한 줄 요약 (Java 버전과 같은 문구).
+fn log_entry(event: &AgentEvent) -> SessionLogEntry {
+    let (summary, is_error) = match event {
+        AgentEvent::TurnStarted { turn_index, .. } => (format!("턴 #{turn_index} 시작"), false),
+        AgentEvent::TurnRetried {
+            next_max_tokens,
+            reason,
+            ..
+        } => (
+            format!("토큰 한도 상향 재시도 (maxTokens={next_max_tokens}): {reason}"),
+            false,
+        ),
+        AgentEvent::ToolRequested {
+            tool_name,
+            arguments,
+            ..
+        } => (
+            format!("도구 요청: {tool_name} {}", format_args(arguments)),
+            false,
+        ),
+        AgentEvent::ToolBlocked {
+            tool_name, reason, ..
+        } => (format!("보안 훅 차단 ({tool_name}): {reason}"), true),
+        AgentEvent::ToolExecuted {
+            tool_name,
+            duration_ms,
+            output,
+            is_error,
+            ..
+        } => (
+            format!(
+                "도구 실행 ({tool_name}, {duration_ms}ms): {}",
+                abbreviate(output, 140)
+            ),
+            *is_error,
+        ),
+        AgentEvent::NeedsUserInput {
+            attempt_count,
+            reason,
+            ..
+        } => (format!("확인 필요 ({attempt_count}회): {reason}"), true),
+        AgentEvent::TurnCompleted {
+            turn_count,
+            final_message,
+            ..
+        } => (
+            format!(
+                "완료 (총 {turn_count}턴): {}",
+                abbreviate(final_message, 140)
+            ),
+            false,
+        ),
+        AgentEvent::TurnFailed { reason, .. } => (format!("실패: {reason}"), true),
+    };
+    SessionLogEntry {
+        event_type: event.type_name().to_string(),
+        summary,
+        is_error,
+        timestamp: event.timestamp(),
+    }
+}

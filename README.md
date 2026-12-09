@@ -19,12 +19,21 @@
 | **M4** | 멀티 오케스트레이션 | `중앙 관리자(Supervisor) + 워커 + 리뷰어(Critic)`, SQLite Mission DAG 상태 머신(`Gate 1` 승인 → 의존성 실행 → 실패 노드만 재실행 → `Gate 2` 검수) |
 
 ## 기술 스택
-- **Backend Core**: Java 25 (LTS, Virtual Threads), Spring Boot 4.x, Gradle 9.x Wrapper
-- **Storage**: SQLite (세션·로그·메모리 카드·Mission DAG 상태 저장, 추후 FTS5)
+- **Backend Core**: Rust (edition 2024) 단일 실행 파일 — `tokio` + `axum`(REST·WebSocket), `serde`, Windows Job Object 프로세스 트리 제어 ([ADR-0002](docs/adr/0002-rust-migration.md))
+- **Storage**: SQLite (세션·로그·메모리 카드·Mission DAG 상태 저장, 추후 FTS5) — M3부터
 - **Agent Runtime**: 구독 로그인된 로컬 CLI(`claude`, `agy`, `codex`) + 자체 하네스
-- **Web UI (M2~)**: 가벼운 로컬 웹 관제실 UI
+- **Web UI**: 바이너리에 내장된 로컬 웹 관제실 (`ui/index.html`)
+
+## 실행
+```bash
+cargo run --release                 # http://127.0.0.1:8080
+cargo run --release -- --port 18080 # 포트 바꾸기
+cargo test                          # 동작 명세 테스트
+```
+설정은 저장소 루트의 [`fit.toml`](fit.toml)에서 바꾼다 (파일이 없으면 내장 기본값).
 
 ## 문서 안내
+- 동작 흐름 (코드를 읽지 않고 파악): [`docs/flow.md`](docs/flow.md)
 - 에이전트 작업 규칙 및 프로젝트 지도: [`AGENTS.md`](AGENTS.md)
 - 현재 진도 및 다음 작업 인수인계: [`docs/STATUS.md`](docs/STATUS.md)
 - 주요 설계 결정 기록 (ADR): [`docs/adr/`](docs/adr/)

@@ -1,0 +1,8 @@
+//! 위층 관제실: 여러 에이전트 세션을 띄우고, 상태를 규칙 코드로 관리하고, REST·WebSocket으로 웹 UI에 보여 준다.
+
+pub mod adapter;
+pub mod config;
+pub mod model;
+pub mod session_manager;
+pub mod state_machine;
+pub mod web;
