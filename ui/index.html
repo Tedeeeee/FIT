@@ -460,15 +460,6 @@
     .tl-i.ask .k { background: var(--acc); } .tl-i.ask .ty { color: var(--acc); }
 
     /* ---------- 작업 폴더 화면 ---------- */
-    .wt-list { display: flex; flex-direction: column; margin-top: 20px; }
-    .wt { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 14px 4px; border-top: 1px solid var(--line); }
-    .wt:last-child { border-bottom: 1px solid var(--line); }
-    .wt .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .wt .meta { grid-column: 2; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-    .wt .meta .mono { color: var(--t2); font-size: 11.5px; margin-right: 4px; }
-    .wt .path { grid-column: 2; font-family: var(--mono); font-size: 11px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .wt .acts { grid-column: 3; grid-row: 1 / 4; display: flex; gap: 6px; }
-    .wt .ic { grid-row: 1 / 4; align-self: start; color: var(--t3); margin-top: 1px; }
 
     /* ---------- 새 세션 창 · 확인 창 · 알림 ---------- */
     .scrim { position: fixed; inset: 0; background: rgba(5, 5, 4, 0.62); display: grid; place-items: center; z-index: 40; padding: 24px; }
@@ -645,22 +636,6 @@
     .done-card p { color: var(--t2); line-height: 1.6; }
 
     /* 흐름 목록 */
-    .fl-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 26px; }
-    .flc { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 3px 14px; align-items: center; width: 100%; text-align: left; padding: 13px 15px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
-    .flc:hover { background: #1e1d1a; border-color: var(--line-2); }
-    .flc.acc { border-color: var(--acc-line); }
-    .flc .ag.big { grid-row: 1 / 3; }
-    .flc .t { font-weight: 650; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .flc .t span:first-child { overflow: hidden; text-overflow: ellipsis; }
-    .flc .m { color: var(--t3); font-size: 12px; display: flex; gap: 8px; align-items: center; white-space: nowrap; overflow: hidden; }
-    .flc .r { grid-row: 1 / 3; grid-column: 3; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
-    .flc .r .tm { color: var(--t3); font-size: 11.5px; }
-    .dots { display: flex; gap: 3px; }
-    .dots i { width: 14px; height: 4px; border-radius: 2px; background: var(--line-2); }
-    .dots i.done { background: #6f6a62; }
-    .dots i.cur { background: var(--work); }
-    .dots i.cur.gate { background: var(--acc); }
-    .dots i.skip { background: transparent; box-shadow: inset 0 0 0 1px var(--line-2); }
     .fl-empty { padding: 22px; }
     .page-h { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 22px; }
     .page-h .hello { flex: 1; }
@@ -1643,17 +1618,14 @@
 
       const nav = $('nav');
       nav.replaceChildren();
-      const navItem = (view, label, iconName, count, accent, on) => {
-        const b = button(on ?? ui.view === view ? 'on' : '', label, () => go(view), iconName);
+      const navItem = (view, label, iconName, count, accent) => {
+        const b = button(ui.view === view ? 'on' : '', label, () => go(view), iconName);
         if (count) b.appendChild(el('span', `cnt${accent ? ' acc' : ''}`, String(count)));
         nav.appendChild(b);
       };
+      // 맨 위 메뉴는 홈 하나. 오케스트레이션은 프로젝트 아래(돌고 있는 것은 맨 위, 끝난 것은 지난 세션),
+      // 작업 폴더는 홈 세션 줄의 정리하기와 "정리할 폴더"에서 정리한다.
       navItem('home', '홈', 'home', scopedTurn, true);
-      if (flowsAvailable) {
-        const running = [...flows.values()].filter(f => inScope(f) && !isFinished(f)).length;
-        navItem('flows', '오케스트레이션', 'flow', scopedGates || running, scopedGates > 0, isFlowView());
-      }
-      navItem('worktrees', '작업 폴더', 'folders', [...worktrees.values()].filter(inScope).length, false);
 
       // 프로젝트 나무: 프로젝트(저장소)마다 그 안의 세션. 프로젝트가 없는 세션(체험·headless)은 맨 아래 "기타 세션".
       const list = $('sessionList');
@@ -1740,7 +1712,11 @@
       items = items.filter(s => !owned.has(s.id));
       const isPast = (s) => s.status === 'DONE' || s.status === 'CANCELLED';
       items.filter(s => !isPast(s)).forEach(s => box.appendChild(sideRow(s, false, true)));
-      const past = items.filter(isPast);
+      // 지난 세션: 끝난 세션 + 끝난 오케스트레이션 (최근 것부터)
+      const past = [
+        ...items.filter(isPast).map(s => ({ at: s.updatedAt, row: () => sideRow(s, true, true) })),
+        ...[...flows.values()].filter(f => f.projectId === key && isFinished(f)).map(f => ({ at: f.updatedAt, row: () => flowRow(f, true) }))
+      ].sort((a, b) => new Date(b.at) - new Date(a.at));
       if (!past.length) return;
       const opened = ui.pastOpen.has(key);
       const toggle = button('past', `지난 세션 ${past.length}`, () => {
@@ -1750,7 +1726,7 @@
       });
       toggle.appendChild(icon(opened ? 'down' : 'right'));
       box.appendChild(toggle);
-      if (opened) past.forEach(s => box.appendChild(sideRow(s, true, true)));
+      if (opened) past.forEach(x => box.appendChild(x.row()));
     }
 
     // 상태 막대 왼쪽: 세션 요약 (내 차례가 있으면 주황)
@@ -1872,11 +1848,6 @@
       const s = ui.view === 'session' ? sessions.get(ui.selectedId) : null;
       if (ui.view === 'session' && !s) ui.view = 'home';
       if (ui.view !== 'session') closeTerminalView();
-      if (ui.view === 'worktrees') {
-        bodyKey = null;
-        main.replaceChildren(worktreesPage());
-        return;
-      }
       if (ui.view === 'home') {
         bodyKey = null;
         // 입력칸은 옮기지 않고 위아래 내용만 다시 그린다. 그래야 쓰던 글과 커서가 그대로 남는다.
@@ -2004,7 +1975,6 @@
       if (activeFlows.length) {
         const fh = el('div', 'sec-h', '돌고 있는 오케스트레이션 ');
         fh.appendChild(el('span', 'n', String(activeFlows.length)));
-        fh.appendChild(button('btn sm ghost more', '전체 보기', () => go('flows')));
         const fbox = el('div', 'mini');
         activeFlows.slice(0, 4).forEach(f => {
           const line = flowLine(f);
@@ -2034,11 +2004,10 @@
       if (orphans.length) {
         const wh = el('div', 'sec-h', '정리할 폴더 ');
         wh.appendChild(el('span', 'n', String(orphans.length)));
-        wh.appendChild(button('btn sm ghost more', '작업 폴더 보기', () => go('worktrees')));
+        wh.title = '세션 기록 없이 남은 작업 폴더예요 (목록에서 뺀 세션 등). 남기기·버리기로 정리해요.';
         right.appendChild(wh);
         const wbox = el('div', 'mini');
-        orphans.slice(0, 4).forEach(w => wbox.appendChild(orphanRow(w)));
-        if (orphans.length > 4) wbox.appendChild(el('div', 'mini-empty', `나머지 ${orphans.length - 4}개는 작업 폴더 화면에 있어요.`));
+        orphans.forEach(w => wbox.appendChild(orphanRow(w)));
         right.appendChild(wbox);
       }
 
@@ -2107,9 +2076,9 @@
         s && { label: '목록에서 빼기 — 폴더는 남김', icon: 'archive', run: () => removeSession(id) }
       ], `t:${id}`);
     }
-    // 정리할 폴더 한 줄: 세션 기록 없이 남은 작업 폴더
+    // 정리할 폴더 한 줄: 세션 기록 없이 남은 작업 폴더. 폴더가 있으면 줄을 눌러 변경을 본다.
     function orphanRow(w) {
-      const row = clickRow('hrow dim', () => go('worktrees'));
+      const row = w.exists ? clickRow('hrow dim', () => openDiffModal(w.sessionId)) : el('div', 'hrow dim');
       const ic = el('span', 'ag demo');
       ic.appendChild(icon('branch'));
       row.append(ic, el('span', 't mono', w.branch), el('span', 'r', ''), el('span', 'sb', worktreeText(w)));
@@ -2416,59 +2385,6 @@
     }
 
     // ---------- 작업 폴더 화면 ----------
-    function worktreesPage() {
-      const page = el('div', 'page');
-      const hello = el('div', 'hello');
-      hello.append(projectLine(), el('h1', null, '작업 폴더'));
-      hello.appendChild(el('p', null, '세션마다 원본 저장소와 분리된 작업 폴더(git worktree)와 브랜치 fit/<세션ID>가 생겨요. 끝난 작업은 남기기(브랜치에 커밋하고 폴더 정리)나 버리기(폴더와 브랜치 삭제)로 정리하세요. 브랜치가 기준 브랜치에 합쳐지면 폴더는 자동으로 정리돼요.'));
-      page.appendChild(hello);
-      const list = [...worktrees.values()].filter(inScope).sort((a, b) => Number(b.running) - Number(a.running) || b.sessionId.localeCompare(a.sessionId));
-      if (!list.length) {
-        const empty = el('div', 'card empty-card');
-        empty.style.marginTop = '20px';
-        const tx = el('div');
-        tx.append(el('b', null, '남아 있는 작업 폴더가 없어요'), '터미널 세션을 시작하면 세션마다 하나씩 생겨요.');
-        empty.append(icon('folders'), tx);
-        page.appendChild(empty);
-        return page;
-      }
-      const box = el('div', 'wt-list');
-      list.forEach(w => {
-        const s = sessions.get(w.sessionId);
-        const row = el('div', 'wt');
-        const ic = s ? agentBadge(s) : el('span', 'ic');
-        if (!s) ic.appendChild(icon('branch'));
-        const meta = el('div', 'meta');
-        if (multiProject() && w.projectName) meta.appendChild(el('span', 'chip', w.projectName));
-        meta.appendChild(el('span', 'mono', `⎇ ${w.branch}`));
-        if (w.running) meta.appendChild(el('span', 'chip work', '터미널 실행 중'));
-        if (!w.exists) meta.appendChild(el('span', 'chip', '폴더 정리됨 · 브랜치만 남음'));
-        if (w.dirty) meta.appendChild(el('span', 'chip acc', '커밋 안 한 변경 있음'));
-        if (w.commitsAhead > 0) meta.appendChild(el('span', 'chip', `커밋 ${w.commitsAhead}개`));
-        if (w.merged) meta.appendChild(el('span', 'chip ok', `${w.baseBranch}에 합쳐짐`));
-        if (w.exists && !w.dirty && w.commitsAhead === 0) meta.appendChild(el('span', 'chip', '변경 없음'));
-        const path = el('div', 'path', w.exists ? w.path : '폴더는 정리됐고 브랜치만 남아 있어요. 필요 없으면 버리기로 브랜치까지 지우세요.');
-        path.title = w.path;
-        const acts = el('div', 'acts');
-        const busy = w.running ? '터미널이 끝난 뒤에 할 수 있어요' : '';
-        const see = button('btn sm ghost', '변경 보기', () => (s ? openSession(w.sessionId, 'changes') : openDiffModal(w.sessionId)), 'diff');
-        see.disabled = !w.exists;
-        const keep = button('btn sm', '남기기', () => worktreeAction(w.sessionId, 'keep'), 'keep');
-        keep.disabled = w.running || !w.exists;
-        keep.title = busy || (w.exists ? '변경을 브랜치에 커밋하고 폴더만 정리해요. 합치기(merge)는 직접 해요.' : '폴더가 이미 정리됐어요');
-        const discard = button('btn sm danger', '버리기', () => worktreeAction(w.sessionId, 'discard'), 'trash');
-        discard.disabled = w.running;
-        discard.title = busy || '폴더와 브랜치를 모두 지워요. 원본 저장소는 그대로예요.';
-        acts.append(see, keep, discard);
-        const title = el('span', 't', s ? s.title : w.branch);
-        if (s) { title.style.cursor = 'pointer'; title.onclick = () => openSession(w.sessionId); }
-        row.append(ic, title, acts, meta, path);
-        box.appendChild(row);
-      });
-      page.appendChild(box);
-      return page;
-    }
-
     function openDiffModal(id, title) {
       const back = el('div', 'scrim');
       const modal = el('div', 'diff-modal');
@@ -2710,21 +2626,6 @@
       return box;
     }
 
-    // 흐름 목록의 작은 진행 막대
-    function flowDots(f) {
-      const box = el('span', 'dots');
-      const idx = stageIndex(f);
-      const finished = f.stage === 'MERGED' || f.stage === 'DISCARDED';
-      FLOW_STEPS.forEach((st, i) => {
-        let cls = '';
-        if (st.optional && !f[st.optional]) cls = 'skip';
-        else if (finished || i < idx) cls = 'done';
-        else if (i === idx && f.stage !== 'CANCELLED') cls = `cur${st.gate ? ' gate' : ''}`;
-        box.appendChild(el('i', cls));
-      });
-      return box;
-    }
-
     // ---------- 화면 이동 ----------
     function openFlow(id) {
       ui.view = 'flow';
@@ -2747,7 +2648,7 @@
       ui.beforeNewFlow = null;
       if (back?.view === 'session' && sessions.has(back.selectedId)) { openSession(back.selectedId); return; }
       if (back?.view === 'flow' && flows.has(back.flowId)) { openFlow(back.flowId); return; }
-      go(back && ['home', 'flows', 'worktrees'].includes(back.view) ? back.view : 'home');
+      go('home');
     }
     function bumpFlow(f) {
       const d = flowDrafts.get(f.id);
@@ -2756,10 +2657,9 @@
     }
 
     // ---------- 메인: 흐름 화면들 ----------
-    function isFlowView() { return ui.view === 'flows' || ui.view === 'flow' || ui.view === 'flow-new'; }
+    function isFlowView() { return ui.view === 'flow' || ui.view === 'flow-new'; }
     function sessionsSig(ids) { return (ids || []).map(id => { const s = sessions.get(id); return s ? s.status + s.updatedAt : '-'; }).join(); }
     function flowViewKey(f) {
-      if (ui.view === 'flows') return `list:${[...flows.values()].map(x => x.id + x.stage + x.updatedAt).join()}:${sessionsSig([...flows.values()].flatMap(x => x.sessions || []))}`;
       if (ui.view === 'flow-new') return `new:${nf.ver}:${currentProject()?.id}:${projects.list.length}:${adapterById.size}`;
       return `flow:${f.id}:${f.stage}:${f.updatedAt}:${flowDrafts.get(f.id)?.ver || 0}:${sessionsSig(f.sessions)}`;
     }
@@ -2770,7 +2670,8 @@
       let f = null;
       if (ui.view === 'flow') {
         f = flows.get(ui.flowId);
-        if (!f) ui.view = 'flows';
+        // 없어진 흐름이면 홈으로
+        if (!f) { go('home'); return; }
       }
       const key = flowViewKey(f);
       const cur = main.firstElementChild;
@@ -2780,56 +2681,11 @@
       const scroller = cur?.dataset.flowScreen === screen ? cur.querySelector('.fl-scroll') || (cur.classList.contains('page') ? cur : null) : null;
       const top = scroller?.scrollTop;
       flowKey = key;
-      const node = ui.view === 'flows' ? flowsPage() : ui.view === 'flow-new' ? newFlowPage() : flowPage(f);
+      const node = ui.view === 'flow-new' ? newFlowPage() : flowPage(f);
       node.dataset.flowKey = key;
       node.dataset.flowScreen = screen;
       main.replaceChildren(node);
       if (top) (node.querySelector('.fl-scroll') || node).scrollTop = top;
-    }
-
-    // ----- 흐름 목록 -----
-    function flowsPage() {
-      const page = el('div', 'page');
-      const head = el('div', 'page-h');
-      const hello = el('div', 'hello');
-      hello.append(projectLine('멀티 에이전트 오케스트레이션'), el('h1', null, '목표 하나를 여러 AI가 나눠서 해요.'),
-        el('p', null, '계획 담당이 작업을 나누면 작업자들이 각자 작업 폴더에서 동시에 일해요. 계획 승인과 합치기는 사람이 정해요.'));
-      head.append(hello, button('btn acc', '새 오케스트레이션', () => openNewFlow(''), 'plus'));
-      page.appendChild(head);
-      const all = [...flows.values()].filter(inScope).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
-      if (!all.length) {
-        const empty = el('div', 'card empty-card');
-        const tx = el('div');
-        tx.append(el('b', null, '아직 오케스트레이션이 없어요'), '큰 일은 새 오케스트레이션으로 여러 AI에게 나눠 맡겨 보세요. 작은 일은 새 세션 하나로 충분해요.');
-        empty.append(icon('flow'), tx);
-        page.appendChild(empty);
-        return page;
-      }
-      [['내 차례', all.filter(isGate)], ['진행 중', all.filter(f => !isGate(f) && !isFinished(f))], ['끝남', all.filter(isFinished)]]
-        .forEach(([title, list]) => {
-          if (!list.length) return;
-          const h = el('div', 'sec-h', `${title} `);
-          h.appendChild(el('span', 'n', String(list.length)));
-          const box = el('div', 'fl-list');
-          list.forEach(f => box.appendChild(flowCard(f)));
-          page.append(h, box);
-        });
-      return page;
-    }
-    function flowCard(f) {
-      const c = button(`flc${isGate(f) ? ' acc' : ''}`, null, () => openFlow(f.id));
-      const t = el('div', 't');
-      t.append(el('span', null, f.goal), stagePill(f));
-      const r = el('div', 'r');
-      r.append(flowDots(f), el('span', 'tm', agoText(f.updatedAt)));
-      const m = el('div', 'm');
-      const line = flowLine(f);
-      m.append(projectById(f.projectId)?.name || f.projectId, '·');
-      const ags = el('span', 'ags');
-      [f.planner, ...(f.tasks || []).map(x => x.agent)].filter(Boolean).slice(0, 5).forEach(a => ags.appendChild(choiceIcon(a)));
-      m.append(ags, '·', el('span', line.cls === 'acc' ? 'c-acc' : '', line.text));
-      c.append(flowBadge(f, true), t, r, m);
-      return c;
     }
 
     // ----- 흐름 하나 -----
@@ -3367,8 +3223,8 @@
     }
 
 
-    function flowRow(f) {
-      const row = button(`row flow${ui.view === 'flow' && ui.flowId === f.id ? ' sel' : ''}`, null, () => openFlow(f.id));
+    function flowRow(f, dim) {
+      const row = button(`row flow${ui.view === 'flow' && ui.flowId === f.id ? ' sel' : ''}${dim ? ' dim' : ''}`, null, () => openFlow(f.id));
       const line = flowLine(f);
       row.append(flowBadge(f), el('span', 't', f.goal), el('span', 'tm', ago(f.updatedAt)), el('span', `sb ${line.cls}`, line.text));
       row.title = `오케스트레이션 · ${f.goal}`;
