@@ -233,6 +233,32 @@
     .row.dim .t { color: var(--t2); }
     .s-empty { color: var(--t3); font-size: 12px; padding: 14px 8px; line-height: 1.6; }
 
+    /* 프로젝트 나무 */
+    .sec { display: flex; align-items: center; gap: 6px; padding: 14px 6px 4px; font-size: 11.5px; font-weight: 600; color: var(--t3); }
+    .sec .add { margin-left: auto; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--t3); }
+    .sec .add:hover { background: var(--hover); color: var(--text); }
+    .sec .add .svg { width: 14px; height: 14px; }
+    .proj { margin-bottom: 2px; }
+    .proj-h { display: flex; align-items: center; gap: 7px; width: 100%; height: 32px; padding: 0 4px 0 6px; border-radius: 7px; cursor: pointer; user-select: none; }
+    .proj-h:hover { background: var(--hover); }
+    .proj-h .chev { width: 12px; height: 12px; color: var(--t3); transition: transform 0.12s; }
+    .proj-h.closed .chev { transform: rotate(-90deg); }
+    .proj-h .fold { width: 15px; height: 15px; color: var(--t3); }
+    .proj-h.cur .fold { color: var(--acc); }
+    .proj-h .nm { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .proj-h .tag { font-size: 10.5px; color: var(--t3); border: 1px solid var(--line-2); border-radius: 5px; padding: 0 5px; flex-shrink: 0; }
+    .proj-h .cnt { margin-left: auto; font-size: 11px; color: var(--t3); white-space: nowrap; flex-shrink: 0; }
+    .proj-h .cnt.acc { color: #1d1006; background: var(--acc); border-radius: 999px; padding: 0 6px; font-weight: 700; }
+    .proj-h .new { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--t3); flex-shrink: 0; opacity: 0; }
+    .proj-h:hover .new, .proj-h:focus-within .new { opacity: 1; }
+    .proj-h .new:hover { background: var(--raised); color: var(--text); }
+    .proj-h .new .svg { width: 14px; height: 14px; }
+    .proj-body { padding-left: 14px; margin-left: 11px; border-left: 1px solid var(--line); }
+    .proj-empty { color: var(--t3); font-size: 12px; padding: 4px 8px 8px; }
+    .past { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 6px; border-radius: 6px; color: var(--t3); font-size: 11.5px; font-weight: 600; text-align: left; }
+    .past:hover { background: var(--hover); color: var(--t2); }
+    .past .svg { width: 12px; height: 12px; margin-left: auto; }
+
     /* ---------- 메인 공통 ---------- */
     #main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
     .page { flex: 1; overflow-y: auto; padding: 30px 36px 40px; }
@@ -518,7 +544,12 @@
     const worktrees = new Map();
     // 세션별 변경 내용(diff). 탭을 열 때 불러오고, 작업 폴더 상태가 바뀌면 버린다.
     const diffCache = new Map();
-    const ui = { view: 'home', selectedId: null, tabBySession: new Map(), pastOpen: readPref('fit.pastOpen') === '1', projectId: readPref('fit.project') };
+    const ui = {
+      view: 'home', selectedId: null, tabBySession: new Map(), projectId: readPref('fit.project'),
+      // 사이드바에서 접어 둔 프로젝트, 펼쳐 둔 "지난 세션" (이 PC에 기억)
+      collapsed: new Set(readJsonPref('fit.collapsed')),
+      pastOpen: new Set(readJsonPref('fit.pastOpenKeys'))
+    };
     // 지금 열려 있는 터미널 화면 (세션 하나만). 다시 그릴 때마다 새로 만들지 않고 그대로 옮겨 붙인다.
     let termView = null;
     // 세션 화면 아래쪽(탭 내용)을 마지막으로 그린 기준. 같으면 다시 그리지 않아 스크롤·선택이 유지된다.
@@ -577,6 +608,9 @@
       return span.firstChild;
     }
     function readPref(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
+    function readJsonPref(key) {
+      try { const v = JSON.parse(readPref(key) || '[]'); return Array.isArray(v) ? v : []; } catch (_) { return []; }
+    }
     function writePref(key, value) { try { localStorage.setItem(key, value); } catch (_) { /* 저장 못 해도 화면은 그대로 */ } }
 
     function ago(iso) {
@@ -788,9 +822,14 @@
       popOpen = null;
     }
 
-    function openProjectMenu() {
-      const anchor = $('repoChip');
-      if (popOpen) { closePopover(); return; }
+    // anchorEl: 메뉴를 띄울 기준 (제목줄 칩, 또는 사이드바 "프로젝트" 옆 +). 같은 곳을 다시 누르면 닫는다.
+    function openProjectMenu(anchorEl) {
+      const anchor = anchorEl || $('repoChip');
+      if (popOpen) {
+        const same = popOpen.anchor === anchor;
+        closePopover();
+        if (same) return;
+      }
       const pop = el('div', 'pop');
       pop.setAttribute('role', 'dialog');
       pop.setAttribute('aria-label', '프로젝트');
@@ -852,7 +891,8 @@
       pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8))}px`;
       anchor.setAttribute('aria-expanded', 'true');
       popOpen = { el: pop, anchor };
-      if (projects.list.length <= 1) input.focus();
+      // 사이드바 +로 열었거나 프로젝트가 하나뿐이면 바로 경로를 쓸 수 있게
+      if (anchorEl || projects.list.length <= 1) input.focus();
     }
 
     document.addEventListener('mousedown', (e) => {
@@ -1090,33 +1130,85 @@
       navItem('home', '홈', 'home', needs.length, true);
       navItem('worktrees', '작업 폴더', 'folders', worktrees.size, false);
 
+      // 프로젝트 나무: 프로젝트(저장소)마다 그 안의 세션. 프로젝트가 없는 세션(체험·headless)은 맨 아래 "기타 세션".
       const list = $('sessionList');
       list.replaceChildren();
-      if (!sessions.size) {
-        list.appendChild(el('div', 's-empty', '아직 세션이 없어요. 새 세션을 시작하면 여기에 "내 차례 · 작업 중 · 안 읽음" 순으로 모여요.'));
-        return;
-      }
-      const group = (title, items, cls) => {
-        if (!items.length) return;
-        list.appendChild(el('div', `gh${cls ? ' ' + cls : ''}`, `${title} ${items.length}`));
-        items.forEach(s => list.appendChild(sideRow(s)));
-      };
-      group('내 차례', needs, 'acc');
-      group('작업 중', byStatus('WORKING'));
-      group('안 읽음', byStatus('UNREAD'));
-      group('실패', byStatus('FAILED'), 'fail');
-
-      const past = byStatus('DONE', 'CANCELLED');
-      if (past.length) {
-        const head = button('gh', `지난 세션 ${past.length}`, () => {
-          ui.pastOpen = !ui.pastOpen;
-          writePref('fit.pastOpen', ui.pastOpen ? '1' : '0');
-          renderSidebar();
-        });
-        head.appendChild(icon(ui.pastOpen ? 'down' : 'right'));
+      const all = sortedSessions();
+      if (projects.list.length) {
+        const head = el('div', 'sec', '프로젝트');
+        const add = button('add', null, (e) => openProjectMenu(e.currentTarget), 'plus');
+        add.title = '저장소 추가';
+        add.setAttribute('aria-label', '저장소 추가');
+        head.appendChild(add);
         list.appendChild(head);
-        if (ui.pastOpen) past.forEach(s => list.appendChild(sideRow(s, true)));
+        projects.list.forEach(p => list.appendChild(projectNode(p, all.filter(s => s.projectId === p.id))));
       }
+      const others = all.filter(s => !s.projectId || !projectById(s.projectId));
+      if (others.length) {
+        list.appendChild(el('div', 'sec', projects.list.length ? '기타 세션' : '세션'));
+        appendSessions(list, others, '__other');
+      }
+      if (!all.length && !projects.list.length) {
+        list.appendChild(el('div', 's-empty', '아직 세션이 없어요. 새 세션을 시작하면 여기에 모여요.'));
+      }
+    }
+
+    // 프로젝트 한 줄 + (펼쳐져 있으면) 그 안의 세션들
+    function projectNode(p, items) {
+      const node = el('div', 'proj');
+      const open = !ui.collapsed.has(p.id);
+      const current = currentProject()?.id === p.id;
+      const head = el('div', `proj-h${open ? '' : ' closed'}${current ? ' cur' : ''}`);
+      head.setAttribute('role', 'button');
+      head.setAttribute('aria-expanded', String(open));
+      head.tabIndex = 0;
+      head.title = p.path;
+      const toggle = () => {
+        if (open) ui.collapsed.add(p.id); else ui.collapsed.delete(p.id);
+        writePref('fit.collapsed', JSON.stringify([...ui.collapsed]));
+        renderSidebar();
+      };
+      head.onclick = toggle;
+      head.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+      const chev = icon('down');
+      chev.classList.add('chev');
+      const fold = icon('folders');
+      fold.classList.add('fold');
+      head.append(chev, fold, el('span', 'nm', p.name));
+      if (p.id === projects.defaultId) head.appendChild(el('span', 'tag', '기본'));
+      const needs = items.filter(s => s.status === 'NEEDS_REVIEW').length;
+      const working = items.filter(s => s.status === 'WORKING').length;
+      const cnt = el('span', `cnt${needs ? ' acc' : ''}`, needs ? String(needs) : working ? `${working} 작업 중` : items.length ? String(items.length) : '');
+      if (needs) cnt.title = `내 차례 ${needs}건`;
+      const start = button('new', null, () => { selectProject(p.id); openComposer(); }, 'plus');
+      start.title = `${p.name}에서 새 세션`;
+      start.setAttribute('aria-label', `${p.name}에서 새 세션`);
+      head.append(cnt, start);
+      node.appendChild(head);
+      if (open) {
+        const body = el('div', 'proj-body');
+        if (!items.length) body.appendChild(el('div', 'proj-empty', '아직 세션이 없어요'));
+        appendSessions(body, items, p.id);
+        node.appendChild(body);
+      }
+      return node;
+    }
+
+    // 세션 줄들: 진행 중인 것(내 차례·작업 중·실패·안 읽음)은 그대로, 끝난 것(완료·취소)은 "지난 세션"으로 접는다.
+    function appendSessions(box, items, key) {
+      const isPast = (s) => s.status === 'DONE' || s.status === 'CANCELLED';
+      items.filter(s => !isPast(s)).forEach(s => box.appendChild(sideRow(s, false, true)));
+      const past = items.filter(isPast);
+      if (!past.length) return;
+      const opened = ui.pastOpen.has(key);
+      const toggle = button('past', `지난 세션 ${past.length}`, () => {
+        if (opened) ui.pastOpen.delete(key); else ui.pastOpen.add(key);
+        writePref('fit.pastOpenKeys', JSON.stringify([...ui.pastOpen]));
+        renderSidebar();
+      });
+      toggle.appendChild(icon(opened ? 'down' : 'right'));
+      box.appendChild(toggle);
+      if (opened) past.forEach(s => box.appendChild(sideRow(s, true, true)));
     }
 
     // 상태 막대 왼쪽: 세션 요약 (내 차례가 있으면 주황)
@@ -1219,10 +1311,11 @@
       setInterval(renderUsage, 60 * 1000);
     }
 
-    function sideRow(s, dim) {
+    // inProject: 프로젝트 나무 안의 줄이면 설명 앞에 프로젝트 이름을 붙이지 않는다.
+    function sideRow(s, dim, inProject) {
       const row = button(`row${s.id === ui.selectedId && ui.view === 'session' ? ' sel' : ''}${dim ? ' dim' : ''}`, null, () => openSession(s.id));
       const line = sessionLine(s);
-      row.append(agentBadge(s), el('span', 't', s.title), el('span', 'tm', ago(s.updatedAt)), el('span', `sb ${line.cls}`, withProject(s, line.text)));
+      row.append(agentBadge(s), el('span', 't', s.title), el('span', 'tm', ago(s.updatedAt)), el('span', `sb ${line.cls}`, inProject ? line.text : withProject(s, line.text)));
       row.title = s.title;
       return row;
     }
