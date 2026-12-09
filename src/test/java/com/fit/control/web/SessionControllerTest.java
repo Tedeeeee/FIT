@@ -25,7 +25,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * 관제실 REST API(SessionController) 및 정적 웹 UI 서빙 통합 테스트.
- * 어댑터 조회, 세션 생성→상태 전이→Needs You 필터→읽음/설정 변경/취소, 그리고 400/404 오류 응답을 검증한다.
+ * 어댑터 조회, 세션 생성→상태 전이→확인 필요 필터→읽음/설정 변경/취소, 그리고 400/404 오류 응답을 검증한다.
  */
 @SpringBootTest
 @DisplayName("관제실 REST API(SessionController) 통합 테스트")
@@ -62,9 +62,9 @@ class SessionControllerTest {
     }
 
     @Test
-    @DisplayName("세션 생성 후 Needs You 필터 조회, 읽음 처리, 자율성·알림 설정 변경, 취소 흐름이 REST API로 동작한다")
+    @DisplayName("세션 생성 후 확인 필요 필터 조회, 읽음 처리, 자율성·알림 설정 변경, 취소 흐름이 REST API로 동작한다")
     void executesFullSessionLifecycleOverRestApi() throws Exception {
-        // 1. Needs You 세션 생성
+        // 1. 확인 필요 세션 생성
         String needsBody = """
                 {
                   "adapterId": "fit-demo",
@@ -82,16 +82,16 @@ class SessionControllerTest {
                 .andReturn();
         String needsId = objectMapper.readTree(needsCreate.getResponse().getContentAsString()).get("id").asString();
 
-        JsonNode needsSnapshot = pollUntilStatus(needsId, "NEEDS_YOU");
+        JsonNode needsSnapshot = pollUntilStatus(needsId, "NEEDS_REVIEW");
         assertThat(needsSnapshot.get("shouldNotify").asBoolean()).isTrue();
 
-        // needsYouOnly=true 필터에 해당 세션이 포함되는지 확인
-        mockMvc.perform(get("/api/sessions").param("needsYouOnly", "true"))
+        // needsReviewOnly=true 필터에 해당 세션이 포함되는지 확인
+        mockMvc.perform(get("/api/sessions").param("needsReviewOnly", "true"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[?(@.id == '" + needsId + "')].status")
-                        .value(org.hamcrest.Matchers.hasItem("NEEDS_YOU")));
+                        .value(org.hamcrest.Matchers.hasItem("NEEDS_REVIEW")));
 
-        // 2. 취소 API로 NEEDS_YOU 세션 취소
+        // 2. 취소 API로 NEEDS_REVIEW 세션 취소
         mockMvc.perform(post("/api/sessions/{id}/cancel", needsId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CANCELLED"));

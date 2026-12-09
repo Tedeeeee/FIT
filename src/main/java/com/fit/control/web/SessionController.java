@@ -38,9 +38,9 @@ public class SessionController {
 
     @GetMapping("/sessions")
     public List<SessionSnapshot> listSessions(
-            @RequestParam(name = "needsYouOnly", defaultValue = "false") boolean needsYouOnly
+            @RequestParam(name = "needsReviewOnly", defaultValue = "false") boolean needsReviewOnly
     ) {
-        return sessionManager.listSessions(needsYouOnly);
+        return sessionManager.listSessions(needsReviewOnly);
     }
 
     @GetMapping("/sessions/{id}")

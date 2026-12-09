@@ -30,8 +30,8 @@ import lombok.RequiredArgsConstructor;
 
 /**
  * 추가 API/CLI 호출 없이 FIT 아래층 하네스(AgentLoop + 로컬 도구 + 보안 훅 + 완료 게이트)의
- * 실제 동작과 Needs You 에스컬레이션을 즉시 체험할 수 있는 내장 어댑터.
- * - 프롬프트에 "막힘" 또는 "승인"이 포함되면 Stop 완료 게이트 3회 차단 → Needs You 시나리오를 실행한다.
+ * 실제 동작과 확인 필요(NEEDS_REVIEW) 에스컬레이션을 즉시 체험할 수 있는 내장 어댑터.
+ * - 프롬프트에 "막힘" 또는 "승인"이 포함되면 Stop 완료 게이트 3회 차단 → 확인 필요 시나리오를 실행한다.
  * - 프롬프트에 ".env"가 포함되면 WorkspaceSecurityHook 차단 시나리오를 실행한다.
  * - 그 외에는 워크스페이스 파일 조회 후 정상 완료 시나리오를 실행한다.
  */
@@ -52,7 +52,7 @@ public class DemoHarnessAdapter implements AgentAdapter {
 
     @Override
     public String description() {
-        return "FIT 코어 루프·보안 훅·완료 게이트 즉시 체험 (키워드: '승인'/'막힘' → Needs You, '.env' → 보안 차단)";
+        return "FIT 코어 루프·보안 훅·완료 게이트 즉시 체험 (키워드: '승인'/'막힘' → 확인 필요, '.env' → 보안 차단)";
     }
 
     @Override
@@ -71,16 +71,16 @@ public class DemoHarnessAdapter implements AgentAdapter {
         List<Hook> hooks = new ArrayList<>();
         hooks.add(new WorkspaceSecurityHook(guard));
 
-        boolean triggerNeedsYou = autonomyLevel == AutonomyLevel.MANUAL
+        boolean triggerNeedsReview = autonomyLevel == AutonomyLevel.MANUAL
                 || prompt.contains("승인")
                 || prompt.contains("막힘");
         boolean triggerEnvBlock = prompt.contains(".env");
 
-        if (triggerNeedsYou) {
+        if (triggerNeedsReview) {
             hooks.add(failingStopGate());
         }
 
-        Queue<LlmResponse> script = buildScript(prompt, triggerNeedsYou, triggerEnvBlock);
+        Queue<LlmResponse> script = buildScript(prompt, triggerNeedsReview, triggerEnvBlock);
         LlmClient scriptedClient = (LlmRequest req) -> {
             sleepBriefly(cancelSignal);
             LlmResponse next = script.poll();
@@ -93,8 +93,8 @@ public class DemoHarnessAdapter implements AgentAdapter {
         return loop.run(sessionId, "FIT Demo System Prompt", prompt, cancelSignal);
     }
 
-    private Queue<LlmResponse> buildScript(String prompt, boolean triggerNeedsYou, boolean triggerEnvBlock) {
-        if (triggerNeedsYou) {
+    private Queue<LlmResponse> buildScript(String prompt, boolean triggerNeedsReview, boolean triggerEnvBlock) {
+        if (triggerNeedsReview) {
             return new ArrayDeque<>(List.of(
                     LlmResponse.endTurn("초안 작업을 마쳤습니다."),
                     LlmResponse.endTurn("테스트 재확인 후 다시 완료를 시도합니다."),

@@ -2,10 +2,10 @@ package com.fit.control.model;
 
 /**
  * FIT 위층 관제실의 세션 상태 모델.
- * 우선순위(priority)가 낮을수록 사이드바 상단에 노출된다 (Needs You 최우선).
+ * 우선순위(priority)가 낮을수록 사이드바 상단에 노출된다 (확인 필요 최우선).
  */
 public enum SessionStatus {
-    NEEDS_YOU(0),
+    NEEDS_REVIEW(0),
     WORKING(1),
     FAILED(2),
     UNREAD(3),

@@ -97,10 +97,10 @@ public class SessionManager {
         return initial;
     }
 
-    public List<SessionSnapshot> listSessions(boolean needsYouOnly) {
+    public List<SessionSnapshot> listSessions(boolean needsReviewOnly) {
         return sessions.values().stream()
                 .map(s -> s.toSnapshot(stateMachine))
-                .filter(s -> !needsYouOnly || s.status() == SessionStatus.NEEDS_YOU)
+                .filter(s -> !needsReviewOnly || s.status() == SessionStatus.NEEDS_REVIEW)
                 .sorted(SessionStateMachine.SIDEBAR_ORDER)
                 .toList();
     }
@@ -251,7 +251,7 @@ public class SessionManager {
                     this.attentionReason = result.message();
                 }
                 case NEEDS_USER_INPUT -> {
-                    this.status = SessionStatus.NEEDS_YOU;
+                    this.status = SessionStatus.NEEDS_REVIEW;
                     this.attentionReason = result.message();
                 }
                 case FAILED -> {
@@ -335,7 +335,7 @@ public class SessionManager {
                         e.isError(), e.timestamp()
                 );
                 case AgentEvent.NeedsUserInput e -> new SessionLogEntry(
-                        "NeedsUserInput", "사람 확인 필요 (" + e.attemptCount() + "회): " + e.reason(), true, e.timestamp()
+                        "NeedsUserInput", "확인 필요 (" + e.attemptCount() + "회): " + e.reason(), true, e.timestamp()
                 );
                 case AgentEvent.TurnCompleted e -> new SessionLogEntry(
                         "TurnCompleted", "완료 (총 " + e.turnCount() + "턴): " + abbreviate(e.finalMessage()), false, e.timestamp()

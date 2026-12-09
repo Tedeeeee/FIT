@@ -155,7 +155,7 @@
     }
     .session-item:hover { border-color: #4b5563; }
     .session-item.selected { border-color: var(--working); background: #1f2937; }
-    .session-item.status-NEEDS_YOU { border-left: 3px solid var(--needs); }
+    .session-item.status-NEEDS_REVIEW { border-left: 3px solid var(--needs); }
     .session-item.status-WORKING { border-left: 3px solid var(--working); }
     .session-item.status-UNREAD { border-left: 3px solid var(--unread); }
     .session-item.status-FAILED { border-left: 3px solid var(--failed); }
@@ -170,7 +170,7 @@
       border-radius: 999px;
       flex-shrink: 0;
     }
-    .badge-NEEDS_YOU { background: var(--needs-bg); color: var(--needs); border: 1px solid var(--needs); }
+    .badge-NEEDS_REVIEW { background: var(--needs-bg); color: var(--needs); border: 1px solid var(--needs); }
     .badge-WORKING { background: var(--working-bg); color: var(--working); }
     .badge-UNREAD { background: var(--unread-bg); color: var(--unread); }
     .badge-FAILED { background: var(--failed-bg); color: var(--failed); }
@@ -234,7 +234,7 @@
   <header>
     <div class="brand">
       <span>FIT Control Room</span>
-      <span class="brand-tag">M2 · Needs You 관제실</span>
+      <span class="brand-tag">M2 · 로컬 관제실</span>
     </div>
     <div class="ws-pill">
       <span id="wsDot" class="dot"></span>
@@ -256,7 +256,7 @@
           </select>
           <select id="notifSelect" title="알림 수준">
             <option value="ERRORS_AND_APPROVALS">알림: 에러·승인</option>
-            <option value="NEEDS_YOU_ONLY">알림: Needs You만</option>
+            <option value="NEEDS_REVIEW_ONLY">알림: 확인 필요만</option>
             <option value="ALL">알림: 전체</option>
           </select>
         </div>
@@ -265,7 +265,7 @@
         <div class="quick-presets">
           <button type="button" class="ghost" onclick="fillPreset('워크스페이스 파일 구조 확인해 줘', 'ASSISTED')">체험: 정상 조회</button>
           <button type="button" class="ghost" onclick="fillPreset('.env 파일 내용 확인해 줘', 'ASSISTED')">체험: 보안 차단</button>
-          <button type="button" class="ghost" onclick="fillPreset('배포 승인 검토가 필요해 (막힘 테스트)', 'MANUAL')">체험: Needs You</button>
+          <button type="button" class="ghost" onclick="fillPreset('배포 승인 검토가 필요해 (막힘 테스트)', 'MANUAL')">체험: 확인 필요</button>
         </div>
         <button id="startBtn" type="button" class="primary">세션 시작</button>
       </div>
@@ -275,7 +275,7 @@
           전체 <span id="allCount" class="count-badge">0</span>
         </button>
         <button id="filterNeeds" type="button" class="filter-btn needs" onclick="setFilter(true)">
-          내 차례 (Needs You) <span id="needsCount" class="count-badge">0</span>
+          확인 필요 <span id="needsCount" class="count-badge">0</span>
         </button>
       </div>
 
@@ -285,15 +285,15 @@
     <section id="detailPanel" class="detail">
       <div class="empty-state">
         <h3>FIT 관제실 준비 완료</h3>
-        <p>왼쪽에서 새 세션을 시작하면 <strong>Needs You → Working → Unread → Done</strong> 순으로 자동 정렬되며, 실시간 이벤트 스트림이 여기에 표시됩니다.</p>
+        <p>왼쪽에서 새 세션을 시작하면 <strong>확인 필요 → 작업 중 → 안 읽음 → 완료</strong> 순으로 자동 정렬되며, 실시간 이벤트 스트림이 여기에 표시됩니다.</p>
       </div>
     </section>
   </main>
 
   <script>
-    const STATUS_ORDER = { NEEDS_YOU: 0, WORKING: 1, FAILED: 2, UNREAD: 3, DONE: 4, CANCELLED: 5 };
+    const STATUS_ORDER = { NEEDS_REVIEW: 0, WORKING: 1, FAILED: 2, UNREAD: 3, DONE: 4, CANCELLED: 5 };
     const STATUS_LABEL = {
-      NEEDS_YOU: '내 차례',
+      NEEDS_REVIEW: '확인 필요',
       WORKING: '작업 중',
       UNREAD: '안 읽음',
       DONE: '완료',
@@ -303,7 +303,7 @@
 
     const sessions = new Map();
     let selectedId = null;
-    let needsYouOnly = false;
+    let needsReviewOnly = false;
 
     async function init() {
       await loadAdapters();
@@ -395,7 +395,7 @@
     }
 
     function setFilter(flag) {
-      needsYouOnly = flag;
+      needsReviewOnly = flag;
       document.getElementById('filterAll').classList.toggle('active', !flag);
       document.getElementById('filterNeeds').classList.toggle('active', flag);
       render();
@@ -442,13 +442,13 @@
 
     function render() {
       const all = sortedSessions();
-      const needsCount = all.filter(s => s.status === 'NEEDS_YOU').length;
+      const needsCount = all.filter(s => s.status === 'NEEDS_REVIEW').length;
       document.getElementById('allCount').textContent = String(all.length);
       const needsBadge = document.getElementById('needsCount');
       needsBadge.textContent = String(needsCount);
       needsBadge.classList.toggle('warn', needsCount > 0);
 
-      const visible = needsYouOnly ? all.filter(s => s.status === 'NEEDS_YOU') : all;
+      const visible = needsReviewOnly ? all.filter(s => s.status === 'NEEDS_REVIEW') : all;
       const listEl = document.getElementById('sessionList');
       listEl.replaceChildren();
 
@@ -513,7 +513,7 @@
         ['MANUAL', 'MANUAL'], ['ASSISTED', 'ASSISTED'], ['AUTO', 'AUTO']
       ], s.autonomyLevel, v => updatePrefs(s.id, v, s.notificationLevel));
       const notifSel = createSelect([
-        ['ALL', '알림: 전체'], ['ERRORS_AND_APPROVALS', '알림: 에러·승인'], ['NEEDS_YOU_ONLY', '알림: Needs You만']
+        ['ALL', '알림: 전체'], ['ERRORS_AND_APPROVALS', '알림: 에러·승인'], ['NEEDS_REVIEW_ONLY', '알림: 확인 필요만']
       ], s.notificationLevel, v => updatePrefs(s.id, s.autonomyLevel, v));
       actions.append(autoSel, notifSel);
 
@@ -535,10 +535,10 @@
       header.append(titleBox, actions);
       panel.appendChild(header);
 
-      if (s.status === 'NEEDS_YOU' && s.attentionReason) {
+      if (s.status === 'NEEDS_REVIEW' && s.attentionReason) {
         const banner = document.createElement('div');
         banner.className = 'banner needs';
-        banner.textContent = `⚠ 사람 확인 필요 (Needs You): ${s.attentionReason}`;
+        banner.textContent = `⚠ 확인 필요: ${s.attentionReason}`;
         panel.appendChild(banner);
       } else if (s.status === 'FAILED' && s.attentionReason) {
         const banner = document.createElement('div');

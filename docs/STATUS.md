@@ -26,15 +26,15 @@
 - [x] 비동기 이벤트 모델(`TurnStarted`, `TurnRetried`, `ToolRequested`, `ToolBlocked`, `ToolExecuted`, `NeedsUserInput`, `TurnCompleted`, `TurnFailed`) 정의
 - [x] 모델/CLI 호출 추상화(`LlmClient` + `StopReason` 4분기 + `MockLlmClient` 테스트)
 - [x] 공통 `Tool` 인터페이스 및 복원력 파이프라인(`ToolRegistry`) 구현
-- [x] 최소 4개 훅 엔진(`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) + 연속/누적 차단 상한 시 `Needs You` 에스컬레이션
+- [x] 최소 4개 훅 엔진(`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) + 연속/누적 차단 상한 시 `확인 필요` 에스컬레이션
 - [x] 실제 로컬 도구(`read_file`, `write_file`, `list_files`, `bash`) + 워크스페이스 경계 검증(`WorkspacePathGuard`, `WorkspaceSecurityHook`)
 - [x] 구독 CLI 연동 어댑터(`CliStreamParser`, `CliProcessRunner`, `CliLlmClient` — `claude` / `agy` stdin + `stream-json` 텍스트 위임)
 - [x] 전수 로깅(`JsonlEventLogger`) + 실제 파일·대용량 출력·한글·8.3 경로·타임아웃 통합 테스트 (총 36건 통과)
 
-### 마일스톤 2: 위층 관제실 MVP (로컬 웹 UI + `Needs You`) — 완료
+### 마일스톤 2: 위층 관제실 MVP (로컬 웹 UI + `확인 필요` 상태) — 완료
 - [x] `AgentAdapter` 공통 인터페이스 및 어댑터(`fit-demo` 체험 하네스 · `claude-cli` · `agy-cli` · `codex-cli`)
-- [x] 결정론적 세션 상태 머신(`WORKING` / `NEEDS_YOU` / `UNREAD` / `DONE` / `FAILED` / `CANCELLED`) 및 `SIDEBAR_ORDER` 우선순위 정렬
-- [x] 자율성 수준(`MANUAL`/`ASSISTED`/`AUTO`) & 알림 수준(`ALL`/`ERRORS_AND_APPROVALS`/`NEEDS_YOU_ONLY`) 설정
+- [x] 결정론적 세션 상태 머신(`WORKING` / `NEEDS_REVIEW`(확인 필요) / `UNREAD` / `DONE` / `FAILED` / `CANCELLED`) 및 `SIDEBAR_ORDER` 우선순위 정렬
+- [x] 자율성 수준(`MANUAL`/`ASSISTED`/`AUTO`) & 알림 수준(`ALL`/`ERRORS_AND_APPROVALS`/`NEEDS_REVIEW_ONLY`) 설정
 - [x] REST API(`/api/adapters`, `/api/sessions`) + WebSocket(`/ws/sessions`) + 로컬 웹 관제실 UI(`src/main/resources/static/index.html`)
 - [x] 관제실 단위·통합 테스트 17건 추가 및 전체 53건 통과 (`.\gradlew.bat clean test`)
 - [x] 리뷰 반영(내장 도구 상시 차단·취소 즉시 종료·`CANCELLED` 유지·localhost 바인딩) 및 회귀 테스트 3건 추가 (전체 56건 통과)

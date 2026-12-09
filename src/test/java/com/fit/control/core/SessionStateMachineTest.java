@@ -45,7 +45,7 @@ class SessionStateMachineTest {
                 .isEqualTo(SessionStatus.WORKING);
         assertThat(stateMachine.transitionOnEvent(
                 SessionStatus.WORKING, new AgentEvent.NeedsUserInput("s1", "승인 필요", 3, now)))
-                .isEqualTo(SessionStatus.NEEDS_YOU);
+                .isEqualTo(SessionStatus.NEEDS_REVIEW);
         assertThat(stateMachine.transitionOnEvent(
                 SessionStatus.WORKING, new AgentEvent.TurnCompleted("s1", "완료", 2, now)))
                 .isEqualTo(SessionStatus.UNREAD);
@@ -75,7 +75,7 @@ class SessionStateMachineTest {
     void markReadOnlyTransitionsUnreadToDone() {
         assertThat(stateMachine.markRead(SessionStatus.UNREAD)).isEqualTo(SessionStatus.DONE);
         assertThat(stateMachine.markRead(SessionStatus.WORKING)).isEqualTo(SessionStatus.WORKING);
-        assertThat(stateMachine.markRead(SessionStatus.NEEDS_YOU)).isEqualTo(SessionStatus.NEEDS_YOU);
+        assertThat(stateMachine.markRead(SessionStatus.NEEDS_REVIEW)).isEqualTo(SessionStatus.NEEDS_REVIEW);
         assertThat(stateMachine.markRead(SessionStatus.FAILED)).isEqualTo(SessionStatus.FAILED);
         assertThat(stateMachine.markRead(SessionStatus.DONE)).isEqualTo(SessionStatus.DONE);
         assertThat(stateMachine.markRead(SessionStatus.CANCELLED)).isEqualTo(SessionStatus.CANCELLED);
@@ -85,7 +85,7 @@ class SessionStateMachineTest {
     @DisplayName("취소 처리(markCancelled)는 진행 중·확인 필요 세션만 CANCELLED로 바꾸고 종료 상태는 보존한다")
     void markCancelledOnlyCancelsNonTerminalSessions() {
         assertThat(stateMachine.markCancelled(SessionStatus.WORKING)).isEqualTo(SessionStatus.CANCELLED);
-        assertThat(stateMachine.markCancelled(SessionStatus.NEEDS_YOU)).isEqualTo(SessionStatus.CANCELLED);
+        assertThat(stateMachine.markCancelled(SessionStatus.NEEDS_REVIEW)).isEqualTo(SessionStatus.CANCELLED);
 
         assertThat(stateMachine.markCancelled(SessionStatus.UNREAD)).isEqualTo(SessionStatus.UNREAD);
         assertThat(stateMachine.markCancelled(SessionStatus.DONE)).isEqualTo(SessionStatus.DONE);
@@ -94,8 +94,8 @@ class SessionStateMachineTest {
     }
 
     @Test
-    @DisplayName("사이드바 정렬은 NEEDS_YOU를 최상단에 두고 같은 상태 안에서는 최근 갱신순으로 정렬한다")
-    void sidebarOrderPrioritizesNeedsYouThenUpdatedAtDescending() {
+    @DisplayName("사이드바 정렬은 NEEDS_REVIEW(확인 필요)를 최상단에 두고 같은 상태 안에서는 최근 갱신순으로 정렬한다")
+    void sidebarOrderPrioritizesNeedsReviewThenUpdatedAtDescending() {
         Instant t1 = Instant.parse("2026-01-01T00:00:01Z");
         Instant t2 = Instant.parse("2026-01-01T00:00:02Z");
         Instant t3 = Instant.parse("2026-01-01T00:00:03Z");
@@ -104,8 +104,8 @@ class SessionStateMachineTest {
         SessionSnapshot unread = snapshot("unread", SessionStatus.UNREAD, t3);
         SessionSnapshot failed = snapshot("failed", SessionStatus.FAILED, t1);
         SessionSnapshot working = snapshot("working", SessionStatus.WORKING, t2);
-        SessionSnapshot needsOlder = snapshot("needs-old", SessionStatus.NEEDS_YOU, t1);
-        SessionSnapshot needsNewer = snapshot("needs-new", SessionStatus.NEEDS_YOU, t2);
+        SessionSnapshot needsOlder = snapshot("needs-old", SessionStatus.NEEDS_REVIEW, t1);
+        SessionSnapshot needsNewer = snapshot("needs-new", SessionStatus.NEEDS_REVIEW, t2);
         SessionSnapshot cancelled = snapshot("cancelled", SessionStatus.CANCELLED, t3);
 
         List<String> orderedIds = Stream.of(done, cancelled, unread, working, needsOlder, failed, needsNewer)
@@ -119,26 +119,26 @@ class SessionStateMachineTest {
     }
 
     @Test
-    @DisplayName("알림 수준(ALL / ERRORS_AND_APPROVALS / NEEDS_YOU_ONLY)별로 정확하게 알림 대상을 판정한다")
+    @DisplayName("알림 수준(ALL / ERRORS_AND_APPROVALS / NEEDS_REVIEW_ONLY)별로 정확하게 알림 대상을 판정한다")
     void shouldNotifyRespectsNotificationLevel() {
-        // ALL: NEEDS_YOU, FAILED, UNREAD 모두 알림
-        assertThat(stateMachine.shouldNotify(SessionStatus.NEEDS_YOU, NotificationLevel.ALL)).isTrue();
+        // ALL: NEEDS_REVIEW, FAILED, UNREAD 모두 알림
+        assertThat(stateMachine.shouldNotify(SessionStatus.NEEDS_REVIEW, NotificationLevel.ALL)).isTrue();
         assertThat(stateMachine.shouldNotify(SessionStatus.FAILED, NotificationLevel.ALL)).isTrue();
         assertThat(stateMachine.shouldNotify(SessionStatus.UNREAD, NotificationLevel.ALL)).isTrue();
         assertThat(stateMachine.shouldNotify(SessionStatus.WORKING, NotificationLevel.ALL)).isFalse();
         assertThat(stateMachine.shouldNotify(SessionStatus.DONE, NotificationLevel.ALL)).isFalse();
 
-        // ERRORS_AND_APPROVALS (및 null 기본값): NEEDS_YOU, FAILED만 알림
-        assertThat(stateMachine.shouldNotify(SessionStatus.NEEDS_YOU, NotificationLevel.ERRORS_AND_APPROVALS)).isTrue();
+        // ERRORS_AND_APPROVALS (및 null 기본값): NEEDS_REVIEW, FAILED만 알림
+        assertThat(stateMachine.shouldNotify(SessionStatus.NEEDS_REVIEW, NotificationLevel.ERRORS_AND_APPROVALS)).isTrue();
         assertThat(stateMachine.shouldNotify(SessionStatus.FAILED, NotificationLevel.ERRORS_AND_APPROVALS)).isTrue();
         assertThat(stateMachine.shouldNotify(SessionStatus.UNREAD, NotificationLevel.ERRORS_AND_APPROVALS)).isFalse();
-        assertThat(stateMachine.shouldNotify(SessionStatus.NEEDS_YOU, null)).isTrue();
+        assertThat(stateMachine.shouldNotify(SessionStatus.NEEDS_REVIEW, null)).isTrue();
         assertThat(stateMachine.shouldNotify(SessionStatus.UNREAD, null)).isFalse();
 
-        // NEEDS_YOU_ONLY: NEEDS_YOU만 알림
-        assertThat(stateMachine.shouldNotify(SessionStatus.NEEDS_YOU, NotificationLevel.NEEDS_YOU_ONLY)).isTrue();
-        assertThat(stateMachine.shouldNotify(SessionStatus.FAILED, NotificationLevel.NEEDS_YOU_ONLY)).isFalse();
-        assertThat(stateMachine.shouldNotify(SessionStatus.UNREAD, NotificationLevel.NEEDS_YOU_ONLY)).isFalse();
+        // NEEDS_REVIEW_ONLY: NEEDS_REVIEW만 알림
+        assertThat(stateMachine.shouldNotify(SessionStatus.NEEDS_REVIEW, NotificationLevel.NEEDS_REVIEW_ONLY)).isTrue();
+        assertThat(stateMachine.shouldNotify(SessionStatus.FAILED, NotificationLevel.NEEDS_REVIEW_ONLY)).isFalse();
+        assertThat(stateMachine.shouldNotify(SessionStatus.UNREAD, NotificationLevel.NEEDS_REVIEW_ONLY)).isFalse();
     }
 
     private SessionSnapshot snapshot(String id, SessionStatus status, Instant updatedAt) {

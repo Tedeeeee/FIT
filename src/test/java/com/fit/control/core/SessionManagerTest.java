@@ -30,7 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * 위층 관제실 SSOT 코어(SessionManager)의 비동기 실행·상태 관리·격리 단위 테스트.
- * Virtual Thread 병렬 실행, DemoHarnessAdapter 통합(정상/Needs You/보안 차단), 취소, 예외 격리, 설정 갱신을 검증한다.
+ * Virtual Thread 병렬 실행, DemoHarnessAdapter 통합(정상/확인 필요/보안 차단), 취소, 예외 격리, 설정 갱신을 검증한다.
  */
 @DisplayName("관제실 세션 코어(SessionManager) 단위 테스트")
 class SessionManagerTest {
@@ -38,8 +38,8 @@ class SessionManagerTest {
     private final SessionStateMachine stateMachine = new SessionStateMachine();
 
     @Test
-    @DisplayName("여러 세션이 Virtual Thread에서 병렬로 실행되며 Needs You 필터와 우선순위 정렬이 정확히 동작한다")
-    void runsMultipleSessionsConcurrentlyOnVirtualThreadsAndFiltersNeedsYou() throws Exception {
+    @DisplayName("여러 세션이 Virtual Thread에서 병렬로 실행되며 확인 필요 필터와 우선순위 정렬이 정확히 동작한다")
+    void runsMultipleSessionsConcurrentlyOnVirtualThreadsAndFiltersNeedsReview() throws Exception {
         AtomicBoolean ranOnVirtualThread = new AtomicBoolean(false);
         CountDownLatch twoStarted = new CountDownLatch(2);
 
@@ -59,27 +59,27 @@ class SessionManagerTest {
         SessionManager manager = new SessionManager(List.of(stubAdapter), stateMachine, null, null);
         SessionSnapshot normal = manager.startSession(
                 "stub", "일반 작업", "파일 목록 확인", AutonomyLevel.AUTO, NotificationLevel.ERRORS_AND_APPROVALS);
-        SessionSnapshot needsYou = manager.startSession(
+        SessionSnapshot needsReview = manager.startSession(
                 "stub", "승인 대기 작업", "승인 요청 테스트", AutonomyLevel.ASSISTED, NotificationLevel.ERRORS_AND_APPROVALS);
 
         assertThat(twoStarted.await(5, TimeUnit.SECONDS)).isTrue();
         awaitSession(manager, normal.id(), s -> s.status() == SessionStatus.UNREAD);
-        awaitSession(manager, needsYou.id(), s -> s.status() == SessionStatus.NEEDS_YOU);
+        awaitSession(manager, needsReview.id(), s -> s.status() == SessionStatus.NEEDS_REVIEW);
 
         assertThat(ranOnVirtualThread.get()).isTrue();
 
         List<SessionSnapshot> all = manager.listSessions(false);
-        assertThat(all).extracting(SessionSnapshot::id).containsExactly(needsYou.id(), normal.id());
+        assertThat(all).extracting(SessionSnapshot::id).containsExactly(needsReview.id(), normal.id());
 
-        List<SessionSnapshot> onlyNeedsYou = manager.listSessions(true);
-        assertThat(onlyNeedsYou).hasSize(1);
-        assertThat(onlyNeedsYou.getFirst().id()).isEqualTo(needsYou.id());
-        assertThat(onlyNeedsYou.getFirst().attentionReason()).isEqualTo("배포 승인 필요");
-        assertThat(onlyNeedsYou.getFirst().shouldNotify()).isTrue();
+        List<SessionSnapshot> onlyNeedsReview = manager.listSessions(true);
+        assertThat(onlyNeedsReview).hasSize(1);
+        assertThat(onlyNeedsReview.getFirst().id()).isEqualTo(needsReview.id());
+        assertThat(onlyNeedsReview.getFirst().attentionReason()).isEqualTo("배포 승인 필요");
+        assertThat(onlyNeedsReview.getFirst().shouldNotify()).isTrue();
     }
 
     @Test
-    @DisplayName("DemoHarnessAdapter로 정상 완료·읽음(UNREAD→DONE)·Needs You·.env 보안 차단 시나리오가 모두 동작한다")
+    @DisplayName("DemoHarnessAdapter로 정상 완료·읽음(UNREAD→DONE)·확인 필요·.env 보안 차단 시나리오가 모두 동작한다")
     void integratesWithDemoHarnessAdapterAcrossAllScenarios(@TempDir Path tempDir) throws Exception {
         Files.writeString(tempDir.resolve("README.md"), "# demo");
         Files.writeString(tempDir.resolve(".env"), "SECRET=1234");
@@ -102,10 +102,10 @@ class SessionManagerTest {
         assertThat(read.status()).isEqualTo(SessionStatus.DONE);
         assertThat(read.shouldNotify()).isFalse();
 
-        // 2. 승인/막힘 키워드 -> Stop 게이트 3회 차단 -> NEEDS_YOU
+        // 2. 승인/막힘 키워드 -> Stop 게이트 3회 차단 -> NEEDS_REVIEW
         SessionSnapshot blocked = manager.startSession(
-                "fit-demo", "승인 필요", "배포 전 승인 확인", AutonomyLevel.ASSISTED, NotificationLevel.NEEDS_YOU_ONLY);
-        SessionSnapshot needs = awaitSession(manager, blocked.id(), s -> s.status() == SessionStatus.NEEDS_YOU);
+                "fit-demo", "승인 필요", "배포 전 승인 확인", AutonomyLevel.ASSISTED, NotificationLevel.NEEDS_REVIEW_ONLY);
+        SessionSnapshot needs = awaitSession(manager, blocked.id(), s -> s.status() == SessionStatus.NEEDS_REVIEW);
         assertThat(needs.attentionReason()).contains("사람 승인");
         assertThat(needs.shouldNotify()).isTrue();
 
