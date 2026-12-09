@@ -160,7 +160,8 @@ sequenceDiagram
 - `[workspace]` 작업 폴더, 로그 폴더
 - `[cli.claude|agy|codex]` 실행 파일, 모델 목록, 기본 모델, 타임아웃(초)
 - `[terminal]` `worktree_dir`: 세션별 worktree를 만들 폴더 (저장소 밖). 비우면(기본) FIT 데이터 폴더 `%LOCALAPPDATA%\FIT\worktrees\<저장소 이름>`. 이 절을 지우면 터미널 세션 어댑터를 만들지 않는다. 워크스페이스가 git 저장소가 아니면 경고만 남기고 터미널 세션 없이 시작한다.
-- 파일이 없으면 바이너리에 내장된 기본값으로 실행. `fit --config <경로> --port <포트>`로 바꿀 수 있다.
+- 찾는 순서: `--config <경로>` → 현재 폴더의 `fit.toml` → 실행 파일 폴더부터 위로 올라가며 `fit.toml` (`target\release\fit.exe`를 바로 실행해도 저장소 루트 설정을 찾는다) → 바이너리에 내장된 기본값. `--port <포트>`로 포트만 바꿀 수 있다.
+- 설정 안의 상대 경로(`root`, `log_dir`, `worktree_dir`)는 **설정 파일이 있는 폴더 기준**이다.
 
 ## 8. 하네스 구성을 바꾸고 싶을 때 손대는 곳
 

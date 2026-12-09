@@ -1,5 +1,7 @@
 //! `fit.toml` 설정을 읽어 관제실 어댑터 목록을 조립한다.
-//! - 설정 파일이 없으면 바이너리에 내장된 기본 `fit.toml`을 쓴다.
+//! - 설정 파일 찾는 순서: `--config` 경로 → 현재 폴더 `fit.toml` → 실행 파일 폴더부터 위로 올라가며 `fit.toml`
+//!   (`target\release\fit.exe`를 바로 실행해도 저장소 루트 설정을 찾는다) → 바이너리에 내장된 기본값.
+//! - 설정 안의 상대 경로(`root`, `log_dir`, `worktree_dir`)는 실행 위치가 아니라 **설정 파일이 있는 폴더** 기준이다.
 //! - 모델 목록은 앞뒤 공백·빈 값·중복을 정리하고 원래 순서를 지킨다.
 //! - `[terminal]` 절이 있으면 터미널 세션 어댑터(M3)를 함께 만든다. 없으면 기존 어댑터만 쓴다.
 
@@ -27,6 +29,9 @@ pub struct FitConfig {
     pub cli: CliConfigs,
     #[serde(default)]
     pub terminal: Option<TerminalConfig>,
+    /// 상대 경로의 기준 폴더 (읽은 설정 파일의 폴더). None이면 현재 폴더.
+    #[serde(skip)]
+    pub base_dir: Option<PathBuf>,
 }
 
 /// 터미널 세션 설정 (M3).
@@ -104,24 +109,47 @@ impl FitConfig {
         Self::parse(DEFAULT_CONFIG).expect("내장 기본 설정(fit.toml)은 항상 올바라야 합니다")
     }
 
-    /// 경로를 주면 그 파일을, 안 주면 현재 폴더의 `fit.toml`을 읽고, 그것도 없으면 내장 기본값을 쓴다.
+    /// 경로를 주면 그 파일을, 안 주면 [`find_config`]로 찾은 `fit.toml`을 읽고, 그것도 없으면 내장 기본값을 쓴다.
     pub fn load(path: Option<&Path>) -> Result<(Self, String), String> {
-        let path = match path {
-            Some(path) => path.to_path_buf(),
-            None if Path::new("fit.toml").is_file() => PathBuf::from("fit.toml"),
-            None => return Ok((Self::embedded(), "내장 기본 설정".to_string())),
+        let found = match path {
+            Some(path) => Some(path.to_path_buf()),
+            None => find_config(
+                Path::new("."),
+                std::env::current_exe()
+                    .ok()
+                    .as_deref()
+                    .and_then(Path::parent),
+            ),
+        };
+        let Some(path) = found else {
+            return Ok((Self::embedded(), "내장 기본 설정".to_string()));
         };
         let text = fs::read_to_string(&path)
             .map_err(|e| format!("설정 파일을 읽지 못했습니다 ({}): {e}", path.display()))?;
-        Ok((Self::parse(&text)?, path.display().to_string()))
+        let mut config = Self::parse(&text)?;
+        config.base_dir = Some(
+            absolute(&path)
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default(),
+        );
+        Ok((config, path.display().to_string()))
+    }
+
+    /// 설정 안의 경로를 절대 경로로 (상대 경로는 설정 파일 폴더 기준).
+    pub fn resolve(&self, path: &Path) -> PathBuf {
+        match &self.base_dir {
+            Some(base) if path.is_relative() => absolute(&base.join(path)),
+            _ => absolute(path),
+        }
     }
 
     pub fn workspace_root(&self) -> PathBuf {
-        absolute(&self.workspace.root)
+        self.resolve(&self.workspace.root)
     }
 
     pub fn log_dir(&self) -> PathBuf {
-        absolute(&self.workspace.log_dir)
+        self.resolve(&self.workspace.log_dir)
     }
 
     /// 관제실 어댑터 목록 (이 순서가 UI 어댑터 선택 순서).
@@ -199,10 +227,11 @@ impl FitConfig {
             return Ok(None);
         };
         let workspace = self.workspace_root();
-        let worktrees = Arc::new(WorktreeManager::new(
-            &workspace,
-            &terminal.resolve_worktree_dir(&workspace)?,
-        )?);
+        let worktree_dir = match terminal.worktree_dir.trim() {
+            "" => terminal.resolve_worktree_dir(&workspace)?,
+            configured => self.resolve(Path::new(configured)),
+        };
+        let worktrees = Arc::new(WorktreeManager::new(&workspace, &worktree_dir)?);
         tracing::info!(
             "세션 worktree 폴더: {}",
             worktrees.worktrees_dir().display()
@@ -221,6 +250,22 @@ impl FitConfig {
             worktrees: WorktreeService::new(worktrees, terminals),
         }))
     }
+}
+
+/// `fit.toml` 찾기: `cwd`에 있으면 그것, 없으면 `exe_dir`부터 위 폴더로 올라가며 처음 나오는 것.
+pub fn find_config(cwd: &Path, exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let here = cwd.join("fit.toml");
+    if here.is_file() {
+        return Some(if cwd == Path::new(".") {
+            PathBuf::from("fit.toml")
+        } else {
+            here
+        });
+    }
+    exe_dir?
+        .ancestors()
+        .map(|dir| dir.join("fit.toml"))
+        .find(|candidate| candidate.is_file())
 }
 
 /// 앞뒤 공백을 지우고 빈 값·중복을 빼되 처음 나온 순서는 지킨다.

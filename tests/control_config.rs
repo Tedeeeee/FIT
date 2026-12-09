@@ -153,3 +153,32 @@ fn 경로를_주지_않으면_현재_폴더의_fit_toml을_읽는다() {
     assert_eq!(source, "fit.toml");
     assert_eq!(config.server.port, FitConfig::embedded().server.port);
 }
+
+#[test]
+fn 현재_폴더에_없으면_실행_파일_폴더부터_위로_올라가며_fit_toml을_찾는다() {
+    let root = tempfile::tempdir().unwrap();
+    let exe_dir = root.path().join("target").join("release");
+    std::fs::create_dir_all(&exe_dir).unwrap();
+    std::fs::write(root.path().join("fit.toml"), MINIMAL).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+
+    let found = fit::control::config::find_config(elsewhere.path(), Some(&exe_dir));
+
+    assert_eq!(found, Some(root.path().join("fit.toml")));
+    assert_eq!(
+        fit::control::config::find_config(elsewhere.path(), None),
+        None
+    );
+}
+
+#[test]
+fn 설정_안의_상대_경로는_설정_파일_폴더_기준이다() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fit.toml");
+    std::fs::write(&path, MINIMAL).unwrap();
+
+    let (config, _) = FitConfig::load(Some(&path)).unwrap();
+
+    let expected = std::path::absolute(dir.path().join(&config.workspace.root)).unwrap();
+    assert_eq!(config.workspace_root(), expected);
+}

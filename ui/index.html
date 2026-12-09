@@ -387,6 +387,9 @@
         opt.title = a.description;
         select.appendChild(opt);
       });
+      // 기본은 진짜 CLI 터미널 세션. 체험용(fit-demo)은 직접 골랐을 때만.
+      const preferred = adapters.find(a => a.terminal) || adapters.find(a => a.id !== 'fit-demo');
+      if (preferred) select.value = preferred.id;
       renderModelOptions();
     }
 
