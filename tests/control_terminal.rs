@@ -251,6 +251,8 @@ fn start(manager: &SessionManager, adapter_id: &str) -> SessionSnapshot {
             autonomy_level: None,
             notification_level: None,
             workspace: Some(WorkspaceKind::Worktree),
+            worktree: None,
+            folder: None,
         })
         .unwrap()
 }

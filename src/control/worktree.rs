@@ -30,6 +30,17 @@ pub struct Worktree {
     pub base_branch: Option<String>,
 }
 
+/// 이름을 붙인 워크트리 (여러 세션이 같이 쓴다).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedWorktree {
+    /// 브랜치 이름 (사용자가 붙인 이름 그대로)
+    pub branch: String,
+    pub path: PathBuf,
+    /// FIT 워크트리 폴더 안에 있어 FIT가 정리할 수 있는지 (밖에서 따로 만든 것은 false)
+    pub managed: bool,
+}
+
 /// worktree 한 개의 지금 상태.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeStatus {
@@ -179,6 +190,161 @@ impl WorktreeManager {
             branch,
             base_commit,
             base_branch,
+        })
+    }
+
+    /// 폴더의 지금 커밋과 브랜치 (`head`와 같지만 저장소 폴더가 아닌 워크트리에서).
+    pub fn head_of(&self, dir: &Path) -> Result<(String, Option<String>), String> {
+        if !self.git {
+            return Ok((String::new(), None));
+        }
+        let commit = git(dir, &["rev-parse", "HEAD"])
+            .map_err(|e| format!("폴더의 현재 커밋을 찾지 못했습니다: {e}"))?
+            .trim()
+            .to_string();
+        let branch = git(dir, &["symbolic-ref", "--short", "-q", "HEAD"])
+            .ok()
+            .map(|b| b.trim().to_string())
+            .filter(|b| !b.is_empty());
+        Ok((commit, branch))
+    }
+
+    /// 사람이 이름을 붙여 만든(또는 따로 만든) 워크트리 목록. 저장소 폴더 자신과 FIT 세션·오케스트레이션용
+    /// (`fit/…` 브랜치)은 뺀다. 여러 세션이 같이 쓰는 곳이다.
+    pub fn named_worktrees(&self) -> Result<Vec<NamedWorktree>, String> {
+        if !self.git {
+            return Ok(Vec::new());
+        }
+        let output = git(&self.repo_root, &["worktree", "list", "--porcelain"])
+            .map_err(|e| format!("워크트리 목록을 읽지 못했습니다: {e}"))?;
+        let mut found = Vec::new();
+        for block in output.split("\n\n") {
+            let mut path = None;
+            let mut branch = None;
+            let mut prunable = false;
+            for line in block.lines() {
+                if let Some(p) = line.strip_prefix("worktree ") {
+                    path = Some(PathBuf::from(p.trim()));
+                } else if let Some(b) = line.strip_prefix("branch ") {
+                    branch = Some(b.trim().trim_start_matches("refs/heads/").to_string());
+                } else if line.starts_with("prunable") {
+                    prunable = true;
+                }
+            }
+            let (Some(path), Some(branch)) = (path, branch) else {
+                continue;
+            };
+            let path = dunce::canonicalize(&path).unwrap_or(path);
+            if prunable || path == self.repo_root || branch.starts_with(BRANCH_PREFIX) {
+                continue;
+            }
+            found.push(NamedWorktree {
+                managed: path.starts_with(&self.worktrees_dir),
+                branch,
+                path,
+            });
+        }
+        Ok(found)
+    }
+
+    /// 이름을 붙인 워크트리를 만든다. 브랜치 이름은 `name` 그대로(사용자 결정: `fit/`을 붙이지 않는다).
+    /// - 그 브랜치가 이미 있으면 그 브랜치를 연다. 없으면 `start`(비우면 지금 HEAD)에서 새로 만든다.
+    /// - `fit/`으로 시작하는 이름은 FIT 세션용이라 받지 않는다.
+    pub fn create_named(&self, name: &str, start: Option<&str>) -> Result<NamedWorktree, String> {
+        if !self.git {
+            return Err(NOT_GIT.to_string());
+        }
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("워크트리 이름을 적어 주세요.".to_string());
+        }
+        if name.starts_with(BRANCH_PREFIX) {
+            return Err(format!(
+                "'{BRANCH_PREFIX}'으로 시작하는 이름은 FIT 세션용이라 쓸 수 없어요."
+            ));
+        }
+        git(&self.repo_root, &["check-ref-format", "--branch", name])
+            .map_err(|_| format!("브랜치 이름으로 쓸 수 없어요: {name}"))?;
+        if self.named_worktrees()?.iter().any(|w| w.branch == name)
+            || git(&self.repo_root, &["symbolic-ref", "--short", "-q", "HEAD"])
+                .is_ok_and(|b| b.trim() == name)
+        {
+            return Err(format!("이미 열려 있는 브랜치예요: {name}"));
+        }
+        let _creating = CREATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let folder: String = name
+            .chars()
+            .map(|c| if c == '/' || c == '\\' { '-' } else { c })
+            .collect();
+        let mut path = self.worktrees_dir.join(&folder);
+        let mut n = 2;
+        while path.exists() {
+            path = self.worktrees_dir.join(format!("{folder}-{n}"));
+            n += 1;
+        }
+        fs::create_dir_all(&self.worktrees_dir)
+            .map_err(|e| format!("워크트리 폴더를 만들지 못했습니다: {e}"))?;
+        let path_text = path.to_string_lossy().into_owned();
+        if self.branch_exists(name)? {
+            git(&self.repo_root, &["worktree", "add", &path_text, name])
+        } else {
+            let start = start
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("HEAD");
+            git(
+                &self.repo_root,
+                &["worktree", "add", "-b", name, &path_text, start],
+            )
+        }
+        .map_err(|e| format!("워크트리를 만들지 못했습니다: {e}"))?;
+        Ok(NamedWorktree {
+            branch: name.to_string(),
+            path: dunce::canonicalize(&path).unwrap_or(path),
+            managed: true,
+        })
+    }
+
+    /// 이름을 붙인 워크트리 폴더를 지운다. 커밋 안 한 변경이 있으면 거절한다.
+    /// `delete_branch`면 브랜치도 지우는데, 합치지 않은 커밋이 있으면 브랜치는 남기고 그렇다고 알린다.
+    pub fn remove_named(&self, branch: &str, delete_branch: bool) -> Result<String, String> {
+        let worktree = self
+            .named_worktrees()?
+            .into_iter()
+            .find(|w| w.branch == branch)
+            .ok_or_else(|| format!("워크트리를 찾을 수 없어요: {branch}"))?;
+        if !worktree.managed {
+            return Err(format!(
+                "FIT가 만들지 않은 워크트리라 지우지 않아요: {}",
+                worktree.path.display()
+            ));
+        }
+        let dirty = git(
+            &worktree.path,
+            &with_fit_files_hidden(&["status", "--porcelain"]),
+        )?;
+        if !dirty.trim().is_empty() {
+            return Err(format!(
+                "커밋 안 한 변경이 있어 워크트리를 정리하지 않았어요: {branch}"
+            ));
+        }
+        let path_text = worktree.path.to_string_lossy().into_owned();
+        git(
+            &self.repo_root,
+            &["worktree", "remove", "--force", &path_text],
+        )
+        .map_err(|e| format!("워크트리 폴더를 지우지 못했어요: {e}"))?;
+        self.prune()?;
+        if !delete_branch {
+            return Ok(format!(
+                "워크트리를 정리했어요. 브랜치 {branch}는 남겼어요."
+            ));
+        }
+        Ok(match git(&self.repo_root, &["branch", "-d", branch]) {
+            Ok(_) => format!("워크트리와 브랜치 {branch}를 정리했어요."),
+            Err(_) => format!(
+                "워크트리는 정리했지만 브랜치 {branch}에 합치지 않은 커밋이 있어 브랜치는 남겼어요."
+            ),
         })
     }
 
@@ -613,12 +779,10 @@ pub fn changes_since(dir: &Path, base_commit: &str) -> Result<(Vec<ChangedFile>,
     }
     let env = [("GIT_INDEX_FILE", temp.as_os_str())];
     let result = (|| {
-        git_env(
-            dir,
-            &with_fit_files_hidden(&["add", "-A", "--intent-to-add"]),
-            &env,
-        )
-        .map_err(|e| format!("새 파일을 확인하지 못했습니다: {e}"))?;
+        // FIT 파일을 여기서 pathspec으로 빼면, 그 파일이 무시 목록(.git/info/exclude)에 있을 때 git이
+        // "무시된 파일을 지정했다"며 실패한다. 무시된 파일은 어차피 안 더해지고, 아래 diff에서 뺀다.
+        git_env(dir, &["add", "-A", "--intent-to-add", "--", "."], &env)
+            .map_err(|e| format!("새 파일을 확인하지 못했습니다: {e}"))?;
         let names = git_env(
             dir,
             &with_fit_files_hidden(&["diff", "--name-status", "--no-renames", base_commit]),

@@ -534,11 +534,21 @@ impl AgentAdapter for TerminalAgentAdapter {
         let (worktree, mut spec) = match (run.workspace, run.resume) {
             (WorkspaceKind::Original, resume) => {
                 // 원본 폴더에서 바로: 작업 폴더를 만들지 않고 저장소 폴더·지금 브랜치 그대로.
-                // git이 아닌 폴더면 커밋·브랜치가 없다 (branch는 빈 글).
-                let (commit, branch) = manager.head()?;
+                // 저장소 폴더, 또는 이름 붙인 워크트리(세션 정보의 폴더). git이 아닌 폴더면 커밋·브랜치가 없다 (branch는 빈 글).
+                let path = run
+                    .workspace_path
+                    .clone()
+                    .unwrap_or_else(|| manager.repo_root().to_path_buf());
+                if !path.is_dir() {
+                    return Err(format!(
+                        "워크트리가 정리돼서 이 폴더에서 이어 갈 수 없습니다: {}",
+                        path.display()
+                    ));
+                }
+                let (commit, branch) = manager.head_of(&path)?;
                 let worktree = Worktree {
                     session_id: run.session_id.clone(),
-                    path: manager.repo_root().to_path_buf(),
+                    path,
                     branch: match (&branch, manager.is_git()) {
                         (Some(b), _) => b.clone(),
                         (None, true) => "HEAD".to_string(),
@@ -612,6 +622,11 @@ impl AgentAdapter for TerminalAgentAdapter {
             WorkspaceKind::Original if worktree.branch.is_empty() => {
                 format!("폴더: {}", worktree.path.display())
             }
+            WorkspaceKind::Original if worktree.path != manager.repo_root() => format!(
+                "워크트리: {} (브랜치 {})",
+                worktree.path.display(),
+                worktree.branch
+            ),
             WorkspaceKind::Original => format!(
                 "원본 폴더: {} (브랜치 {})",
                 worktree.path.display(),

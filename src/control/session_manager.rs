@@ -77,6 +77,12 @@ pub struct NewSession {
     /// 원본 폴더에서 바로(`ORIGINAL`) / 세션 전용 작업 폴더(`WORKTREE`).
     /// 비우면 시작점(`baseRef`)을 준 요청(오케스트레이션)은 작업 폴더, 그 밖은 원본.
     pub workspace: Option<WorkspaceKind>,
+    /// 이름을 붙인 워크트리(브랜치 이름)에서 돌린다. 그 워크트리를 여러 세션이 같이 쓴다.
+    /// 서버(web)가 프로젝트의 워크트리 목록에서 찾아 `folder`를 채운다.
+    pub worktree: Option<String>,
+    /// 세션이 일할 기존 폴더 (서버가 채운다, 요청으로는 받지 않는다). 있으면 `ORIGINAL`처럼 그 폴더에서 바로.
+    #[serde(skip)]
+    pub folder: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -172,6 +178,13 @@ impl SessionManager {
         } else {
             WorkspaceKind::Original
         });
+        if let Some(folder) = &request.folder {
+            // 이름 붙인 워크트리: 새로 만들지 않고 그 폴더에서 바로 (원본과 같은 방식).
+            session.workspace = WorkspaceKind::Original;
+            let text = folder.to_string_lossy().into_owned();
+            session.lock().workspace_path = Some(text.clone());
+            session.folder = Some(text);
+        }
         if session.workspace == WorkspaceKind::Original && adapter.is_terminal() {
             let busy: Vec<String> = self
                 .lock_sessions()
@@ -180,6 +193,7 @@ impl SessionManager {
                     other.workspace == WorkspaceKind::Original
                         && other.project_id == session.project_id
                         && other.running.load(Ordering::SeqCst)
+                        && other.folder == session.folder
                 })
                 .map(|other| other.title.clone())
                 .collect();
@@ -187,7 +201,7 @@ impl SessionManager {
                 session.note(
                     "SharedOriginal",
                     &format!(
-                        "같은 원본 폴더에서 이미 돌고 있는 세션이 있어요 ({}). 같은 파일을 고치면 서로 덮어쓸 수 있어요.",
+                        "같은 폴더에서 이미 돌고 있는 세션이 있어요 ({}). 같은 파일을 고치면 서로 덮어쓸 수 있어요.",
                         busy.join(", ")
                     ),
                 );
@@ -503,6 +517,8 @@ struct ManagedSession {
     project_id: Option<String>,
     base_ref: Option<String>,
     workspace: WorkspaceKind,
+    /// 이름 붙인 워크트리에서 도는 세션이면 그 폴더. None이면 저장소 폴더(원본) 또는 세션 전용 워크트리.
+    folder: Option<String>,
     model: Option<String>,
     prompt: String,
     created_at: Timestamp,
@@ -546,6 +562,7 @@ impl ManagedSession {
             project_id,
             base_ref: None,
             workspace: WorkspaceKind::Worktree,
+            folder: None,
             model,
             prompt,
             created_at: now,
@@ -593,6 +610,7 @@ impl ManagedSession {
             project_id: saved.project_id,
             base_ref: None,
             workspace: saved.workspace,
+            folder: None,
             model: saved.model,
             prompt: saved.prompt,
             created_at: saved.created_at,

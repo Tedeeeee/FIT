@@ -347,6 +347,8 @@ fn hook을_따라_작업_중_확인_필요_안_읽음_완료가_차례로_바뀐
             autonomy_level: None,
             notification_level: None,
             workspace: None,
+            worktree: None,
+            folder: None,
         })
         .unwrap()
         .id;

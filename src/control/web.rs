@@ -171,6 +171,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/discover", get(discover_projects))
         .route("/api/projects/create", post(create_project))
         .route("/api/projects/{id}", axum::routing::delete(remove_project))
+        .route("/api/projects/{id}/worktrees", post(create_named_worktree))
+        .route(
+            "/api/projects/{id}/worktrees/remove",
+            post(remove_named_worktree),
+        )
         .route("/api/worktrees", get(list_worktrees))
         .route("/api/worktrees/{id}", get(get_worktree))
         .route("/api/worktrees/{id}/diff", get(worktree_diff))
@@ -439,6 +444,26 @@ async fn create_session(
                 let (_, manager) = projects
                     .get(Some(id))
                     .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.message().to_string()))?;
+                request.folder = None;
+                if let Some(name) = request
+                    .worktree
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                {
+                    let found = manager
+                        .named_worktrees()
+                        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+                        .into_iter()
+                        .find(|w| w.branch == name)
+                        .ok_or_else(|| {
+                            ApiError(
+                                StatusCode::BAD_REQUEST,
+                                format!("워크트리를 찾을 수 없어요: {name}"),
+                            )
+                        })?;
+                    request.folder = Some(found.path);
+                }
                 let wants_worktree = match request.workspace {
                     Some(kind) => kind == WorkspaceKind::Worktree,
                     None => request
@@ -595,6 +620,100 @@ async fn remove_project(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewNamedWorktree {
+    name: String,
+    /// 새 브랜치의 시작점 (브랜치·커밋). 비우면 저장소의 지금 HEAD. 이미 있는 브랜치면 쓰지 않는다.
+    base: Option<String>,
+}
+
+/// 이름을 붙인 워크트리 만들기. 브랜치 이름은 적은 그대로(이미 있는 브랜치면 그 브랜치를 연다).
+async fn create_named_worktree(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<NewNamedWorktree>, JsonRejection>,
+) -> Result<(StatusCode, Json<crate::control::worktree::NamedWorktree>), Response> {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return Err(forbidden);
+    }
+    let Json(request) = body.map_err(|e| ApiError::from(e).into_response())?;
+    let projects = projects_of(&state).map_err(IntoResponse::into_response)?;
+    let (_, manager) = projects
+        .get(Some(&id))
+        .map_err(|e| ApiError::from(e).into_response())?;
+    let created = tokio::task::spawn_blocking(move || {
+        manager.create_named(&request.name, request.base.as_deref())
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response())?
+    .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e).into_response())?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveNamedWorktree {
+    branch: String,
+    #[serde(default)]
+    delete_branch: bool,
+}
+
+/// 이름을 붙인 워크트리 정리. 그 폴더에서 돌고 있는 세션이 있거나 커밋 안 한 변경이 있으면 거절한다.
+async fn remove_named_worktree(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<RemoveNamedWorktree>, JsonRejection>,
+) -> Result<Json<serde_json::Value>, Response> {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return Err(forbidden);
+    }
+    let Json(request) = body.map_err(|e| ApiError::from(e).into_response())?;
+    let projects = projects_of(&state).map_err(IntoResponse::into_response)?;
+    let (_, manager) = projects
+        .get(Some(&id))
+        .map_err(|e| ApiError::from(e).into_response())?;
+    let target = manager
+        .named_worktrees()
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e).into_response())?
+        .into_iter()
+        .find(|w| w.branch == request.branch)
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("워크트리를 찾을 수 없어요: {}", request.branch),
+            )
+            .into_response()
+        })?;
+    let path = target.path.to_string_lossy().into_owned();
+    let busy: Vec<String> = state
+        .manager
+        .list_sessions(false)
+        .into_iter()
+        .filter(|s| s.running && s.workspace_path.as_deref() == Some(path.as_str()))
+        .map(|s| s.title)
+        .collect();
+    if !busy.is_empty() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!(
+                "이 워크트리에서 돌고 있는 세션이 있어 정리하지 않았어요 ({}).",
+                busy.join(", ")
+            ),
+        )
+        .into_response());
+    }
+    let message = tokio::task::spawn_blocking(move || {
+        manager.remove_named(&request.branch, request.delete_branch)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response())?
+    .map_err(|e| ApiError(StatusCode::CONFLICT, e).into_response())?;
+    Ok(Json(serde_json::json!({ "message": message })))
 }
 
 async fn mark_read(

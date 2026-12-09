@@ -290,6 +290,11 @@ fn 원본_세션의_바뀐_것은_사람의_스테이징을_건드리지_않고_
             .trim()
             .is_empty()
     );
+
+    // 실제로는 hook 파일이 로컬 무시 목록에 있다. 그래도 바뀐 것을 읽을 수 있어야 한다.
+    exclude_locally(&repo.repo, AGY_HOOKS_FILE).unwrap();
+    let ignored = WorktreeService::original_diff(&repo.repo, &base).unwrap();
+    assert_eq!(ignored.files.len(), 2, "{:?}", ignored.files);
 }
 
 #[test]
@@ -402,4 +407,143 @@ fn git이_아닌_폴더에서도_단일_세션은_그_폴더에서_돌고_브랜
             .is_some_and(|r| r.contains("git 저장소가 아닌 폴더")),
         "{failed:?}"
     );
+}
+
+#[test]
+fn 이름_붙인_워크트리는_적은_이름_그대로_브랜치가_되고_목록에_나온다() {
+    let repo = repo();
+    let manager = WorktreeManager::new(&repo.repo, &repo.worktrees).unwrap();
+
+    let made = manager.create_named("login-기능", None).unwrap();
+
+    assert_eq!(made.branch, "login-기능");
+    assert!(made.managed);
+    assert!(
+        made.path
+            .starts_with(dunce::canonicalize(&repo.worktrees).unwrap())
+    );
+    assert_eq!(
+        git(&made.path, &["symbolic-ref", "--short", "HEAD"]).trim(),
+        "login-기능",
+        "fit/을 붙이지 않는다"
+    );
+    let listed = manager.named_worktrees().unwrap();
+    assert_eq!(listed, vec![made.clone()]);
+
+    let nested = manager.create_named("feature/a", None).unwrap();
+    assert!(nested.path.ends_with("feature-a"), "{:?}", nested.path);
+
+    assert!(
+        manager.create_named("login-기능", None).is_err(),
+        "이미 열린 브랜치"
+    );
+    assert!(
+        manager.create_named("main", None).is_err(),
+        "저장소에서 열린 브랜치"
+    );
+    assert!(
+        manager.create_named("fit/x", None).is_err(),
+        "FIT 세션용 이름"
+    );
+    assert!(
+        manager.create_named("bad..name", None).is_err(),
+        "브랜치 이름 규칙"
+    );
+    assert!(manager.create_named("  ", None).is_err());
+
+    git(&repo.repo, &["branch", "old-work"]);
+    let opened = manager.create_named("old-work", None).unwrap();
+    assert_eq!(
+        git(&opened.path, &["symbolic-ref", "--short", "HEAD"]).trim(),
+        "old-work",
+        "이미 있는 브랜치는 그 브랜치를 연다"
+    );
+
+    // FIT 세션 워크트리(fit/…)는 이름 붙인 목록에 안 나온다.
+    manager.create("sess-hidden1").unwrap();
+    assert_eq!(manager.named_worktrees().unwrap().len(), 3);
+}
+
+#[test]
+fn 이름_붙인_워크트리에서_세션_여러_개가_같은_폴더를_쓴다() {
+    let repo = repo();
+    let worktrees = WorktreeManager::new(&repo.repo, &repo.worktrees).unwrap();
+    let shared = worktrees.create_named("shared-work", None).unwrap();
+    let terminals = TerminalRegistry::new();
+    let command = if cfg!(windows) {
+        "ping -n 3 127.0.0.1 >nul & cd"
+    } else {
+        "sleep 2; pwd"
+    };
+    let manager = SessionManager::new(
+        vec![adapter(&repo, terminals.clone(), command)],
+        noop_listener(),
+        noop_broadcaster(),
+    );
+    let in_shared = || NewSession {
+        adapter_id: Some("test-terminal".into()),
+        prompt: Some("같이 쓰기".into()),
+        worktree: Some("shared-work".into()),
+        folder: Some(shared.path.clone()),
+        ..NewSession::default()
+    };
+
+    let first = manager.start_session(in_shared()).unwrap();
+    let second = manager.start_session(in_shared()).unwrap();
+    let in_root = start(&manager, None, None);
+
+    assert!(
+        second.logs.iter().any(|l| l.event_type == "SharedOriginal"),
+        "같은 워크트리 경고: {:?}",
+        second.logs
+    );
+    assert!(
+        !in_root
+            .logs
+            .iter()
+            .any(|l| l.event_type == "SharedOriginal"),
+        "저장소 폴더는 다른 폴더라 경고 없음"
+    );
+    for id in [&first.id, &second.id] {
+        let done = wait_until(&manager, id, |s| {
+            s.status == SessionStatus::Unread && !s.running
+        });
+        assert_eq!(done.workspace, WorkspaceKind::Original);
+        assert_eq!(done.branch.as_deref(), Some("shared-work"));
+        assert_eq!(
+            done.workspace_path.as_deref().map(PathBuf::from),
+            Some(shared.path.clone())
+        );
+    }
+    wait_until(&manager, &in_root.id, |s| !s.running);
+    assert_eq!(
+        worktrees.list().unwrap().len(),
+        0,
+        "세션 전용 워크트리를 만들지 않는다"
+    );
+}
+
+#[test]
+fn 이름_붙인_워크트리_정리는_변경이_있으면_거절하고_합치지_않은_브랜치는_남긴다() {
+    let repo = repo();
+    let manager = WorktreeManager::new(&repo.repo, &repo.worktrees).unwrap();
+    let made = manager.create_named("cleanup", None).unwrap();
+
+    fs::write(made.path.join("new.txt"), "x").unwrap();
+    let refused = manager.remove_named("cleanup", true).unwrap_err();
+    assert!(refused.contains("커밋 안 한 변경"), "{refused}");
+    assert!(made.path.exists());
+
+    git(&made.path, &["add", "-A"]);
+    git(&made.path, &["commit", "-q", "-m", "작업"]);
+    let message = manager.remove_named("cleanup", true).unwrap();
+    assert!(message.contains("합치지 않은 커밋"), "{message}");
+    assert!(!made.path.exists());
+    git(&repo.repo, &["rev-parse", "--verify", "cleanup"]);
+
+    let plain = manager.create_named("merged", None).unwrap();
+    let message = manager.remove_named("merged", true).unwrap();
+    assert!(message.contains("브랜치 merged를 정리"), "{message}");
+    assert!(!plain.path.exists());
+    assert!(manager.named_worktrees().unwrap().is_empty());
 }

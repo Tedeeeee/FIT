@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
-use super::worktree::WorktreeManager;
+use super::worktree::{NamedWorktree, WorktreeManager};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +31,9 @@ pub struct Project {
     /// 지금 체크아웃된 브랜치 (목록을 줄 때마다 새로 읽는다). git이 아니거나 브랜치가 아니면 None.
     #[serde(default)]
     pub branch: Option<String>,
+    /// 이름을 붙인 워크트리들 (목록을 줄 때마다 새로 읽는다). 세션 여러 개가 같이 쓴다.
+    #[serde(default)]
+    pub worktrees: Vec<NamedWorktree>,
 }
 
 /// 찾은 저장소 (아직 프로젝트 목록에 없음)
@@ -129,6 +132,10 @@ impl ProjectRegistry {
                 let mut project = e.project.clone();
                 project.git = e.manager.is_git();
                 project.branch = e.manager.head().ok().and_then(|(_, branch)| branch);
+                project.worktrees = e.manager.named_worktrees().unwrap_or_else(|err| {
+                    tracing::warn!("워크트리 목록을 읽지 못했습니다 ({}): {err}", project.id);
+                    Vec::new()
+                });
                 project
             })
             .collect()
@@ -481,5 +488,6 @@ fn project_for(repo_root: &Path, taken: &[String]) -> Project {
         path: repo_root.to_path_buf(),
         git: false,
         branch: None,
+        worktrees: Vec::new(),
     }
 }
