@@ -9,8 +9,11 @@ use std::path::PathBuf;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop};
-use tao::window::WindowBuilder;
+use tao::window::{Theme, WindowBuilder};
 use wry::{WebContext, WebViewBuilder};
+
+/// 화면 바탕색(`ui/index.html`의 `--bg`). 창이 뜰 때 흰 화면이 번쩍이지 않게 창과 WebView에도 칠한다.
+const BACKGROUND: (u8, u8, u8, u8) = (15, 14, 13, 255);
 
 pub fn run(url: &str) -> Result<(), String> {
     let event_loop = EventLoop::new();
@@ -18,12 +21,16 @@ pub fn run(url: &str) -> Result<(), String> {
         .with_title("FIT 관제실")
         .with_inner_size(LogicalSize::new(1440.0, 920.0))
         .with_min_inner_size(LogicalSize::new(900.0, 600.0))
+        // 화면이 어두운 테마라 창 제목줄도 어둡게 맞춘다 (Windows는 시스템 다크 제목줄).
+        .with_theme(Some(Theme::Dark))
+        .with_background_color(BACKGROUND)
         .build(&event_loop)
         .map_err(|e| format!("창을 만들지 못했습니다: {e}"))?;
 
     let mut context = WebContext::new(webview_data_dir());
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_url(url)
+        .with_background_color(BACKGROUND)
         .with_focused(true)
         .build(&window)
         .map_err(|e| {

@@ -154,7 +154,21 @@
     .hello h1 { margin-top: 8px; font-size: 26px; line-height: 1.38; font-weight: 700; letter-spacing: -0.02em; }
     .hello h1 em { font-style: normal; color: var(--acc); }
     .hello p { margin-top: 6px; color: var(--t2); font-size: 13.5px; }
-    .hello .btn { margin-top: 16px; }
+    .quick { display: block; width: 100%; text-align: left; margin-top: 20px; background: var(--raised); border: 1px solid var(--line-2); border-radius: 14px; padding: 16px 18px 12px; }
+    .quick:hover { border-color: #4a463f; }
+    .quick .q-in { color: var(--t3); font-size: 15px; min-height: 44px; }
+    .quick .q-f { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--t2); font-size: 12px; }
+    .quick .q-f .kbd { margin-left: auto; }
+    .quick .q-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--panel); }
+    .quick .q-chip .ag { width: 16px; height: 16px; border-radius: 4px; font-size: 9px; }
+    .quick .q-chip .svg { width: 13px; height: 13px; color: var(--t3); }
+    .guide { padding: 6px 18px; }
+    .step { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 12px; padding: 13px 0; border-top: 1px solid var(--line); }
+    .step:first-child { border-top: none; }
+    .step .no { width: 24px; height: 24px; border-radius: 7px; background: var(--raised); border: 1px solid var(--line-2); display: grid; place-items: center; font-size: 12px; font-weight: 700; color: var(--t2); }
+    .step b { display: block; font-weight: 650; margin-bottom: 2px; }
+    .step p { color: var(--t2); line-height: 1.6; }
+    .step code { font-family: var(--mono); font-size: 12px; color: var(--text); background: rgba(255, 255, 255, 0.06); padding: 0 5px; border-radius: 4px; }
     .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 24px; }
     .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; }
     .stat .l { color: var(--t3); font-size: 12px; font-weight: 500; display: flex; align-items: center; gap: 6px; }
@@ -874,9 +888,7 @@
         p.textContent = unread.length ? `안 읽은 결과가 ${unread.length}개 있어요.` : '새 세션을 시작하거나 끝난 작업 폴더를 정리해 보세요.';
       }
       hello.append(h1, p);
-      if (!all.length) hello.appendChild(button('btn acc', '새 세션 시작', openComposer, 'plus'));
-      page.appendChild(hello);
-      if (!all.length) return page;
+      page.append(hello, quickStart());
 
       // 숫자 카드
       const oldest = working.reduce((o, s) => (!o || new Date(s.createdAt) < new Date(o.createdAt) ? s : o), null);
@@ -899,14 +911,16 @@
       page.appendChild(stats);
 
       const grid = el('div', 'hgrid');
-      // 왼쪽: 결정할 것
-      const left = el('div');
+      // 왼쪽: 결정할 것 (세션이 하나도 없으면 FIT가 일하는 순서를 대신 보여 준다)
+      const left = all.length ? el('div') : guideSection();
       const decide = [...needs, ...failed.slice(0, 3)];
       const head = el('div', 'sec-h', '결정할 것 ');
       head.appendChild(el('span', 'n', String(decide.length)));
-      left.appendChild(head);
+      if (all.length) left.appendChild(head);
       const queue = el('div', 'queue');
-      if (!decide.length) {
+      if (!all.length) {
+        // 안내만 보여 준다
+      } else if (!decide.length) {
         const empty = el('div', 'card empty-card');
         const tx = el('div');
         tx.append(el('b', null, '지금은 결정할 게 없어요'), '에이전트가 질문하거나 멈추면 여기에 카드로 올라와요.');
@@ -914,7 +928,7 @@
         queue.appendChild(empty);
       }
       decide.forEach(s => queue.appendChild(decisionCard(s)));
-      left.appendChild(queue);
+      if (all.length) left.appendChild(queue);
 
       // 오른쪽: 돌고 있는 세션 · 끝난 세션
       const right = el('div');
@@ -935,9 +949,69 @@
       miniSection('돌고 있는 세션', working, '지금 돌고 있는 세션이 없어요.');
       miniSection('끝난 세션', finished, '아직 끝난 세션이 없어요.', true);
 
+      // 남아 있는 작업 폴더 (FIT를 다시 켜서 세션 기록이 없는 것도 여기서 보인다)
+      const wts = [...worktrees.values()].sort((a, b) => Number(b.running) - Number(a.running) || b.sessionId.localeCompare(a.sessionId));
+      const wh = el('div', 'sec-h', '남아 있는 작업 폴더 ');
+      wh.appendChild(el('span', 'n', String(wts.length)));
+      if (wts.length > 4) wh.appendChild(button('btn sm ghost more', '전체 보기', () => go('worktrees')));
+      right.appendChild(wh);
+      const wbox = el('div', 'mini');
+      if (!wts.length) wbox.appendChild(el('div', 'mini-empty', '남아 있는 작업 폴더가 없어요.'));
+      wts.slice(0, 4).forEach(w => {
+        const s = sessions.get(w.sessionId);
+        const row = button('mrow', null, () => (s ? openSession(w.sessionId, 'changes') : go('worktrees')));
+        const ic = s ? agentBadge(s) : el('span', 'ag demo');
+        if (!s) ic.appendChild(icon('branch'));
+        row.append(ic, el('span', 't', s ? s.title : w.branch), el('span', 'r', ''), el('span', 'sb', worktreeText(w)));
+        wbox.appendChild(row);
+      });
+      right.appendChild(wbox);
+
       grid.append(left, right);
       page.appendChild(grid);
       return page;
+    }
+
+    // 홈 위쪽의 "맡길 일" 칸. 누르면 새 세션 창이 열린다.
+    function quickStart() {
+      const adapter = adapterById.get($('adapterSelect').value);
+      const box = button('quick', null, openComposer);
+      box.appendChild(el('div', 'q-in', '에이전트에게 맡길 일을 적어 주세요…'));
+      const f = el('div', 'q-f');
+      if (adapter) {
+        const chip = el('span', 'q-chip');
+        chip.append(agentBadge({ adapterId: adapter.id, status: '' }), adapter.displayName);
+        f.appendChild(chip);
+        if (adapter.terminal) {
+          const wt = el('span', 'q-chip');
+          wt.append(icon('branch'), '새 작업 폴더');
+          f.appendChild(wt);
+        }
+      }
+      f.appendChild(el('span', 'kbd', 'Ctrl N'));
+      box.appendChild(f);
+      return box;
+    }
+
+    // 세션이 하나도 없을 때 "결정할 것" 자리에 보여 주는 안내
+    function guideSection() {
+      const wrap = el('div');
+      wrap.appendChild(el('div', 'sec-h', 'FIT는 이렇게 일해요'));
+      const card = el('div', 'card guide');
+      const step = (no, title, html) => {
+        const row = el('div', 'step');
+        const text = el('div');
+        const p = el('p');
+        html.forEach(part => p.append(Array.isArray(part) ? el('code', null, part[0]) : part));
+        text.append(el('b', null, title), p);
+        row.append(el('span', 'no', String(no)), text);
+        card.appendChild(row);
+      };
+      step(1, '새 세션을 시작해요', ['맡길 일을 적으면 저장소 옆에 따로 작업 폴더(worktree)와 브랜치 ', ['fit/<세션ID>'], '를 만들고, 그 안에서 CLI를 진짜 터미널로 띄워요.']);
+      step(2, '에이전트가 알아서 일해요', ['에이전트는 그 작업 폴더 안에서 자기 도구로 일해요. 원본 저장소는 그대로예요. 사람의 확인이 필요하면 "내 차례"로 올라와요.']);
+      step(3, '남기거나 버려요', ['끝나면 변경 사항 탭에서 바뀐 파일과 diff를 보고, 남기기(브랜치에 커밋)나 버리기(폴더와 브랜치 삭제)를 골라요.']);
+      wrap.appendChild(card);
+      return wrap;
     }
 
     function decisionCard(s) {
