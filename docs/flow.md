@@ -194,7 +194,8 @@ sequenceDiagram
 ```
 src/
   main.rs                 실행 파일 (설정 읽기 → 어댑터 조립 → 서버 시작 → 창 열기)
-  desktop.rs              FIT 창 (tao + wry)
+  desktop.rs              FIT 창 (tao + wry), 창·작업 표시줄 아이콘
+  brand.rs                FIT 마크(주황 동그라미 + ƒ)를 아이콘 픽셀로 그림
   harness/                아래층 하네스
     agent_loop.rs         턴 루프 (4절)
     event.rs  llm.rs      이벤트 / LLM 요청·응답 모양
@@ -215,5 +216,6 @@ src/
     adapter/terminal.rs   터미널 세션 어댑터 (claude-terminal)
 ui/index.html             웹 관제실 화면 (바이너리에 내장)
 ui/vendor/                xterm.js 6.0.0 · addon-fit (MIT) · Pretendard 가변 글꼴 (SIL OFL 1.1), 모두 바이너리에 내장
+ui/brand/fit-mark.svg     FIT 마크 원본 (brand.rs와 같은 좌표)
 tests/                    동작 명세 테스트 (한글 이름)
 ```

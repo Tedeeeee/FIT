@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="FIT">
+  <!-- FIT 마크: 주황 동그라미 가운데에 ƒ. 좌표는 src/brand.rs(창·작업 표시줄 아이콘)와 같다. -->
+  <circle cx="32" cy="32" r="32" fill="#F28C38"/>
+  <g fill="none" stroke="#1D1006" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M41.5 16.5 C38.5 12.5 32.5 13 31 20 L28.5 43 C27.8 50 22.5 52 19 48.5"/>
+    <path d="M22.5 29 H39.5"/>
+  </g>
+</svg>

@@ -5,7 +5,7 @@
 ## 현재 위치
 - **현재 단계**: **마일스톤 2 완료 + 백엔드 Rust 전환 완료** ([ADR-0002](adr/0002-rust-migration.md)) → 로드맵을 Hide·Orca 기준으로 조정 ([ADR-0003](adr/0003-terminal-sessions.md)) → 다음: 마일스톤 3(터미널 세션) Gate 1 설계
 - **흐름 문서**: 코드를 읽지 않고 동작을 파악하려면 [`docs/flow.md`](flow.md)부터 본다.
-- **빌드·실행**: `cargo test` (126건) · `cargo run --release` (FIT 창이 뜸, `--server`면 창 없이 `http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
+- **빌드·실행**: `cargo test` (129건) · `cargo run --release` (FIT 창이 뜸, `--server`면 창 없이 `http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
 - **최종 갱신**: 2026-12-09
 
 ## 완료된 항목
@@ -77,6 +77,8 @@
   - 실제 확인 (2026-12-09, `--server` debug 빌드 + 브라우저): 체험 세션 3종으로 홈·사이드바·기록 탭·멈추기 확인 창(Esc 취소 포함)·지난 세션 묶음, 실제 `claude`(`haiku`) 터미널 세션으로 터미널 탭 입력·`/exit` 후 안 읽음·결과 줄, 변경 사항 탭에 `hello.txt +1`, 작업 폴더 화면에서 변경 보기 창·버리기(브랜치 삭제 확인), 창 폭 1024px 배치
   - 아직: 홈 결정 카드의 허락·거절·답장 버튼은 3단계 hook이 있어야 해서 지금은 `터미널에서 답하기`·`세션 열기`로 대신함. 아이콘은 직접 그린 SVG
   - 이어서 고친 점: 세션이 없을 때도 홈을 시안 구조(맡길 일 칸·숫자 카드·"FIT는 이렇게 일해요" 안내·오른쪽 목록)로 채움, 창 제목줄을 다크 테마로, 화면 글꼴 Pretendard 가변 글꼴(2.0MB, SIL OFL 1.1, `ui/vendor/LICENSE-pretendard.txt`)을 바이너리에 내장해 `/vendor/pretendard-variable.woff2`로 제공 — 테스트 1건 추가 (**전체 126건 통과**), release `fit.exe` 약 8.0MB
+  - 자체 드롭다운: 브라우저·OS 기본 select 목록(파란 강조) 대신 화면 색에 맞춘 목록. 숨긴 `<select>`가 값·`change`를 그대로 가져 기존 코드는 그대로, 키보드(↑↓·Home·End·Enter·Esc) 지원, Esc는 목록만 닫음
+  - **FIT 마크**: 주황 동그라미 가운데에 검정 ƒ (`ui/brand/fit-mark.svg`). 사이드바 로고·브라우저 탭 아이콘은 같은 SVG, 창 제목줄(32px)·작업 표시줄(128px) 아이콘은 `fit::brand::mark_rgba`가 같은 좌표로 직접 그림(이미지 파일·라이브러리 없음) — 테스트 3건 추가 (**전체 129건 통과**). `fit.exe` 파일 자체의 아이콘(탐색기에서 보이는 것)은 아직 기본 아이콘
 - [ ] CLI hook으로 상태 판정(멈춤·질문 → 확인 필요, 완료 → 안 읽음)을 기존 상태 머신에 연결 (`claude` 먼저)
 - [ ] 가드레일 hook(PreToolUse): worktree 밖 경로·`.env`·위험 git 명령 차단
 

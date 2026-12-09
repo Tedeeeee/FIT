@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop};
-use tao::window::{Theme, WindowBuilder};
+#[cfg(windows)]
+use tao::platform::windows::WindowBuilderExtWindows;
+use tao::window::{Icon, Theme, WindowBuilder};
 use wry::{WebContext, WebViewBuilder};
 
 /// 화면 바탕색(`ui/index.html`의 `--bg`). 창이 뜰 때 흰 화면이 번쩍이지 않게 창과 WebView에도 칠한다.
@@ -17,13 +19,19 @@ const BACKGROUND: (u8, u8, u8, u8) = (15, 14, 13, 255);
 
 pub fn run(url: &str) -> Result<(), String> {
     let event_loop = EventLoop::new();
-    let window = WindowBuilder::new()
+    let builder = WindowBuilder::new()
         .with_title("FIT 관제실")
         .with_inner_size(LogicalSize::new(1440.0, 920.0))
         .with_min_inner_size(LogicalSize::new(900.0, 600.0))
         // 화면이 어두운 테마라 창 제목줄도 어둡게 맞춘다 (Windows는 시스템 다크 제목줄).
         .with_theme(Some(Theme::Dark))
         .with_background_color(BACKGROUND)
+        // 제목줄의 작은 아이콘: FIT 마크
+        .with_window_icon(mark_icon(32));
+    // 작업 표시줄·Alt+Tab의 큰 아이콘은 Windows에서 따로 준다.
+    #[cfg(windows)]
+    let builder = builder.with_taskbar_icon(mark_icon(128));
+    let window = builder
         .build(&event_loop)
         .map_err(|e| format!("창을 만들지 못했습니다: {e}"))?;
 
@@ -51,6 +59,11 @@ pub fn run(url: &str) -> Result<(), String> {
             *control_flow = ControlFlow::Exit;
         }
     })
+}
+
+/// FIT 마크 아이콘. 그리지 못하면(일어날 일은 없지만) 기본 아이콘으로 둔다.
+fn mark_icon(size: u32) -> Option<Icon> {
+    Icon::from_rgba(fit::brand::mark_rgba(size), size, size).ok()
 }
 
 /// 화면 저장소(쿠키·캐시) 폴더. 실행 파일 옆을 어지럽히지 않게 사용자 로컬 앱 데이터 아래에 둔다.
