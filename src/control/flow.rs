@@ -22,7 +22,8 @@ use super::model::{SessionSnapshot, SessionStatus};
 use super::projects::ProjectRegistry;
 use super::session_manager::{NewSession, SessionManager};
 use super::terminal::TerminalRegistry;
-use super::worktree::{MergeOutcome, WorktreeManager};
+use super::worktree::{ChangedFile, MergeOutcome, WorktreeManager};
+use super::worktree_service::{DIFF_LIMIT, FileChange, WorktreeDiff};
 use crate::harness::event::Timestamp;
 
 /// 계획 담당이 계획을 쓰는 파일 (계획 담당 작업 폴더 기준).
@@ -285,6 +286,34 @@ impl FlowManager {
 
     pub fn get(&self, id: &str) -> Result<FlowSnapshot, FlowError> {
         Ok(lock(&self.flow(id)?.state).snapshot.clone())
+    }
+
+    /// 합친 결과 전체 변경: 흐름 기준 커밋 → 합친 브랜치(`fit/flow-…`). Gate 2에서 사람이 볼 것.
+    pub fn diff(&self, id: &str) -> Result<WorktreeDiff, FlowError> {
+        let flow = self.get(id)?;
+        let branch = flow.integration_branch.clone().ok_or_else(|| {
+            FlowError::Conflict("아직 작업을 합친 브랜치가 없습니다.".to_string())
+        })?;
+        let (files, mut diff) = self
+            .manager(&flow)?
+            .changes_between(&flow.base_commit, &branch)
+            .map_err(FlowError::Conflict)?;
+        let truncated = diff.len() > DIFF_LIMIT;
+        if truncated {
+            let mut cut = DIFF_LIMIT;
+            while !diff.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            diff.truncate(cut);
+        }
+        Ok(WorktreeDiff {
+            files: files
+                .into_iter()
+                .map(|ChangedFile { status, path }| FileChange { status, path })
+                .collect(),
+            diff,
+            truncated,
+        })
     }
 
     /// 흐름을 시작한다: 계획 담당 세션을 띄우고 진행을 지켜보는 스레드를 돌린다.

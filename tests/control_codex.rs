@@ -90,6 +90,12 @@ fn codex_hook_옵션은_신뢰_확인을_건너뛰고_상태_hook과_안전장�
             "'hook'"
         };
         assert!(command.contains(sub), "{command}");
+        if event == "PreToolUse" {
+            assert!(
+                command.contains("'--codex'"),
+                "codex는 ask 대신 거절로: {command}"
+            );
+        }
         assert!(
             command.contains(&*exe.to_string_lossy()),
             "공백 있는 경로도 통째로: {command}"

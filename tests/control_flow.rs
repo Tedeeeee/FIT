@@ -310,6 +310,16 @@ fn 계획부터_합치기까지_한_바퀴_돌고_작업마다_다른_ai를_쓸_
         !fx.repo.join("src/list.txt").exists(),
         "Gate 2 전에는 main에 안 들어간다"
     );
+    // Gate 2에서 볼 합친 결과 전체 변경 (기준 커밋 → 합친 브랜치)
+    let diff = flows.diff(&started.id).unwrap();
+    let files: Vec<_> = diff
+        .files
+        .iter()
+        .map(|f| (f.status.as_str(), f.path.as_str()))
+        .collect();
+    assert_eq!(files, vec![("A", "src/cart.txt"), ("A", "src/list.txt")]);
+    assert!(diff.diff.contains("+++ b/src/list.txt"), "{}", diff.diff);
+    assert!(!diff.truncated);
 
     let merged = flows
         .decide_gate2(&started.id, Gate2Decision::Merge)
@@ -366,7 +376,7 @@ fn 작업자들이_같은_파일을_고치면_합치다_멈추고_알린다() {
         .unwrap();
     let stuck = wait_for(&flows, &id, |s| s.attention.is_some());
 
-    assert_eq!(stuck.stage, FlowStage::Merging);
+    assert_eq!(stuck.stage, FlowStage::Merging, "{:?}", stuck.attention);
     let attention = stuck.attention.unwrap();
     assert!(
         attention.contains("충돌") && attention.contains("README.md"),
@@ -404,7 +414,8 @@ fn 작업자가_실패하면_알린다() {
     let stuck = wait_for(&flows, &id, |s| s.attention.is_some());
 
     assert_eq!(stuck.stage, FlowStage::Working);
-    assert!(stuck.attention.unwrap().contains("작업 2"));
+    let attention = stuck.attention.clone().unwrap();
+    assert!(attention.contains("작업 2"), "{stuck:#?}");
 }
 
 // ---- 사람의 결정 ----
@@ -579,6 +590,10 @@ fn 의견을_보내면_이전_검토_세션을_닫고_의견이_안_먹히면_�
     let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
     assert_eq!(gate1.plan_review.as_deref(), Some("문제 없음"));
     assert_eq!(gate1.sessions.len(), 2);
+    assert!(
+        matches!(flows.diff(&id), Err(FlowError::Conflict(_))),
+        "합치기 전에는 볼 변경이 없다"
+    );
 
     let revised = flows
         .decide_gate1(

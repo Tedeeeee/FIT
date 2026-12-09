@@ -7,7 +7,9 @@
 //!   2. 비밀 파일 접근 금지: `.env`·`.env.*`(예시 파일 `.env.example` 등 제외), `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`,
 //!      `credentials.json`, `.netrc` — 파일 도구(읽기 포함)와 Bash 명령 모두.
 //!   3. 위험한 git push 금지: `main`/`master`로 직접 push, 강제 push(`--force`, `-f`, `--force-with-lease`, `+refspec`).
-//! - 한계: Bash 명령이 작업 폴더 밖에 파일을 쓰는 것은 명령을 해석해야 해서 아직 막지 못한다 (파일 도구만 막는다).
+//!   4. 그 밖의 셸 명령 중 읽기·테스트·빌드가 아닌 것(삭제·설치·`>` 내보내기 등)은 사람 확인([`decide`]):
+//!      claude는 터미널에 허락 창을 띄우고(`permissionDecision: ask`), codex는 실행하지 않고 사람에게 물어보라고 돌려보낸다.
+//! - 한계: 명령은 이름과 모양으로만 나눈다. 자동 허락 명령(테스트·빌드)이 실행하는 스크립트 안까지는 보지 않는다.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -107,6 +109,34 @@ pub fn patch_paths(patch: &str) -> Vec<String> {
         })
         .filter(|path| !path.is_empty())
         .collect()
+}
+
+/// `fit guard`가 도구 호출 하나에 내리는 판단.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuardDecision {
+    /// 끼어들지 않는다 (CLI 자체 권한 설정대로).
+    Pass,
+    /// 사람에게 확인받아야 한다 (이유).
+    Ask(String),
+    /// 막는다 (이유).
+    Block(String),
+}
+
+/// 도구 호출 판단: 막을 것([`check`]) → Bash 명령은 [`classify_command`]로 사람 확인이 필요한지.
+/// 자동 허락 대상이어도 `Pass`다 (CLI가 원래 묻던 것은 그대로 묻게 둔다).
+pub fn decide(payload: &Value, worktree: &Path) -> GuardDecision {
+    if let Some(reason) = check(payload, worktree) {
+        return GuardDecision::Block(reason);
+    }
+    if payload["tool_name"] == "Bash"
+        && let Some(command) = payload["tool_input"]["command"].as_str()
+        && let CommandVerdict::Ask(why) = classify_command(command)
+    {
+        return GuardDecision::Ask(format!(
+            "FIT 안전장치: 사람 확인이 필요한 명령입니다 — {why}"
+        ));
+    }
+    GuardDecision::Pass
 }
 
 /// 명령을 사람 대신 허락해도 되는지 나눈 결과.

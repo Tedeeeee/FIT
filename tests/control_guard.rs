@@ -271,8 +271,16 @@ fn 막힌_일은_fit_기록에_차단으로_남는다() {
 // ---- fit guard 실행 파일 ----
 
 fn run_guard(payload: &Value) -> String {
+    run_guard_with(&[], payload)
+}
+
+fn run_guard_with(flags: &[&str], payload: &Value) -> String {
+    let worktree = worktree().to_string_lossy().into_owned();
+    let mut args = vec!["guard"];
+    args.extend_from_slice(flags);
+    args.push(&worktree);
     let mut child = Command::new(env!("CARGO_BIN_EXE_fit"))
-        .args(["guard", &worktree().to_string_lossy()])
+        .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -372,4 +380,53 @@ fn 명령은_자동_허락_막음_사람_확인으로_나눈다() {
             "{command}"
         );
     }
+}
+
+#[test]
+fn 사람_확인이_필요한_명령은_claude에는_허락_창을_codex에는_거절과_안내를_돌려준다() {
+    use fit::control::guard::{GuardDecision, decide};
+    let remove = tool("Bash", json!({ "command": "rm -rf build" }));
+    assert!(matches!(
+        decide(&remove, &worktree()),
+        GuardDecision::Ask(_)
+    ));
+    assert_eq!(
+        decide(
+            &tool("Bash", json!({ "command": "cargo test" })),
+            &worktree()
+        ),
+        GuardDecision::Pass
+    );
+    assert!(matches!(
+        decide(
+            &tool("Bash", json!({ "command": "git push origin main" })),
+            &worktree()
+        ),
+        GuardDecision::Block(_)
+    ));
+
+    let claude: Value = serde_json::from_str(run_guard(&remove).trim()).unwrap();
+    assert_eq!(claude["hookSpecificOutput"]["permissionDecision"], "ask");
+    assert!(
+        claude["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .contains("사람 확인")
+    );
+
+    let codex: Value = serde_json::from_str(run_guard_with(&["--codex"], &remove).trim()).unwrap();
+    assert_eq!(codex["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(
+        codex["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .contains("사람에게 직접 실행해 달라고")
+    );
+    assert_eq!(
+        run_guard_with(
+            &["--codex"],
+            &tool("Bash", json!({ "command": "git status" }))
+        ),
+        ""
+    );
 }

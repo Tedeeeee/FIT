@@ -133,6 +133,11 @@ fn run_hook(args: &[String]) {
 /// 인자: `<작업 폴더> [<hook 주소> <토큰>]`. 입력을 못 읽으면 막지 않는다(아무것도 안 씀).
 fn run_guard(args: &[String]) {
     use std::io::Read;
+    // codex는 PreToolUse의 "ask"를 받지 않아, 사람 확인이 필요하면 거절하고 사람에게 물어보라고 한다.
+    let (codex, args) = match args.first().map(String::as_str) {
+        Some("--codex") => (true, &args[1..]),
+        _ => (false, args),
+    };
     let Some(worktree) = args.first() else {
         return;
     };
@@ -143,13 +148,34 @@ fn run_guard(args: &[String]) {
     let Ok(mut payload) = serde_json::from_slice::<serde_json::Value>(&body) else {
         return;
     };
-    let Some(reason) = fit::control::guard::check(&payload, std::path::Path::new(worktree)) else {
-        return;
+    use fit::control::guard::GuardDecision;
+    let (kind, reason) = match fit::control::guard::decide(&payload, std::path::Path::new(worktree))
+    {
+        GuardDecision::Pass => return,
+        GuardDecision::Block(reason) => ("deny", reason),
+        GuardDecision::Ask(reason) if codex => (
+            "deny",
+            format!(
+                "{reason}. 이 명령은 실행하지 말고, 필요한 이유와 함께 사람에게 직접 실행해 달라고 답하세요."
+            ),
+        ),
+        GuardDecision::Ask(reason) => {
+            // claude가 터미널에 허락 창을 띄운다 → PermissionRequest hook으로 "확인 필요"가 된다.
+            let decision = serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "ask",
+                    "permissionDecisionReason": reason,
+                }
+            });
+            println!("{decision}");
+            return;
+        }
     };
     let decision = serde_json::json!({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
+            "permissionDecision": kind,
             "permissionDecisionReason": reason,
         }
     });

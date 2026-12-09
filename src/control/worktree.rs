@@ -57,6 +57,9 @@ pub struct KeepOutcome {
     pub committed: bool,
 }
 
+/// 작업 폴더 만들기를 한 번에 하나씩 하도록 (저장소가 여러 개여도 드문 일이라 하나로 묶는다).
+static CREATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub struct WorktreeManager {
     repo_root: PathBuf,
     worktrees_dir: PathBuf,
@@ -113,6 +116,9 @@ impl WorktreeManager {
     /// - 기준 브랜치(나중에 합칠 곳)는 `start`와 상관없이 저장소에서 지금 체크아웃한 브랜치다.
     pub fn create_from(&self, session_id: &str, start: Option<&str>) -> Result<Worktree, String> {
         validate_session_id(session_id)?;
+        // 여러 세션을 동시에 띄우면(흐름의 작업자들) `git worktree add`·`git config`가 같은 `.git/config`를
+        // 잠그려다 실패한다 ("could not lock config file"). 이 프로세스 안에서는 한 번에 하나씩 만든다.
+        let _creating = CREATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let branch = format!("{BRANCH_PREFIX}{session_id}");
         let path = self.worktrees_dir.join(session_id);
         if path.exists() {
@@ -316,6 +322,30 @@ impl WorktreeManager {
     }
 
     /// `from`에서 `to`까지 바뀐 파일 이름.
+    /// 두 커밋 사이의 바뀐 파일(상태·경로)과 전체 diff. 저장소 폴더에서 읽는다 (작업 폴더가 없어도 된다).
+    pub fn changes_between(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<(Vec<ChangedFile>, String), String> {
+        let names = git(
+            &self.repo_root,
+            &["diff", "--name-status", "--no-renames", from, to],
+        )
+        .map_err(|e| format!("변경 파일 목록을 읽지 못했습니다: {e}"))?;
+        let files = names
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(status, path)| ChangedFile {
+                status: status.trim().to_string(),
+                path: path.trim().to_string(),
+            })
+            .collect();
+        let diff = git(&self.repo_root, &["diff", from, to])
+            .map_err(|e| format!("변경 내용을 읽지 못했습니다: {e}"))?;
+        Ok((files, diff))
+    }
+
     pub fn changed_between(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
         Ok(git(
             &self.repo_root,
@@ -410,9 +440,20 @@ impl WorktreeManager {
 
     fn set_branch_config(&self, branch: &str, key: &str, value: &str) -> Result<(), String> {
         let name = format!("branch.{branch}.{key}");
-        git(&self.repo_root, &["config", &name, value])
-            .map(|_| ())
-            .map_err(|e| format!("브랜치 설정을 저장하지 못했습니다 ({name}): {e}"))
+        // 다른 프로그램(사람의 git, 에이전트)이 잠깐 설정 파일을 잠글 수 있어 몇 번 다시 해 본다.
+        let mut tries = 0;
+        loop {
+            match git(&self.repo_root, &["config", &name, value]) {
+                Ok(_) => return Ok(()),
+                Err(e) if e.contains("could not lock") && tries < 5 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(e) => {
+                    return Err(format!("브랜치 설정을 저장하지 못했습니다 ({name}): {e}"));
+                }
+            }
+        }
     }
 
     fn branch_config(&self, branch: &str, key: &str) -> Option<String> {

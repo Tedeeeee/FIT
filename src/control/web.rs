@@ -155,6 +155,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/flows", get(list_flows).post(start_flow))
         .route("/api/flows/defaults", get(flow_defaults))
         .route("/api/flows/{id}", get(get_flow))
+        .route("/api/flows/{id}/diff", get(flow_diff))
         .route("/api/flows/{id}/gate1", post(flow_gate1))
         .route("/api/flows/{id}/gate2", post(flow_gate2))
         .route("/api/flows/{id}/cancel", post(cancel_flow))
@@ -290,6 +291,23 @@ async fn get_flow(
     Path(id): Path<String>,
 ) -> ApiResult<FlowSnapshot> {
     Ok(Json(flows_of(&state)?.get(&id)?))
+}
+
+/// 합친 결과 전체 변경 (git을 부르므로 블로킹 스레드에서).
+async fn flow_diff(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let flows = match flows_of(&state) {
+        Ok(flows) => flows,
+        Err(e) => return e.into_response(),
+    };
+    match tokio::task::spawn_blocking(move || flows.diff(&id)).await {
+        Ok(Ok(diff)) => Json(diff).into_response(),
+        Ok(Err(e)) => ApiError::from(e).into_response(),
+        Err(e) => ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("변경 내용을 읽지 못했습니다: {e}"),
+        )
+        .into_response(),
+    }
 }
 
 async fn start_flow(

@@ -234,7 +234,7 @@ pub fn codex_hook_args(fit_exe: &Path, url: &str, token: &str, worktree: &Path) 
     let exe = fit_exe.to_string_lossy();
     let worktree = worktree.to_string_lossy();
     let hook = shell_command(&[&exe, "hook", url, token]);
-    let guard = shell_command(&[&exe, "guard", &worktree, url, token]);
+    let guard = shell_command(&[&exe, "guard", "--codex", &worktree, url, token]);
     let handler = |command: &str, matcher: Option<&str>| {
         let matcher = matcher
             .map(|m| format!("matcher={},", toml_string(m)))
