@@ -1,6 +1,8 @@
 //! 데스크톱 창: 관제실 화면을 브라우저 탭이 아니라 FIT 자기 창에 띄운다 ([ADR-0004](../docs/adr/0004-desktop-window.md)).
 //! - 창은 `tao`, 화면은 `wry`(Windows는 WebView2)로 그린다. Tauri가 안에서 쓰는 것과 같은 라이브러리다.
 //! - 창 안의 화면은 로컬 관제실 서버(`http://127.0.0.1:<포트>`)를 그대로 연다. 화면 코드는 브라우저 때와 같다.
+//! - Windows 기본 제목줄은 끄고, 화면(`ui/index.html`)이 그린 제목줄을 쓴다.
+//!   화면이 `window.ipc`로 보내는 정해진 말(`drag`·`minimize`·`maximize`·`close`)만 받아 창을 움직인다.
 //! - 창 이벤트 루프는 메인 스레드에서 돌아야 해서, 이 함수는 창이 닫힐 때까지 돌아오지 않는다.
 //!   창을 닫으면 프로세스가 끝나고, 터미널 세션의 CLI 프로세스는 Job Object가 함께 정리한다.
 
@@ -8,7 +10,7 @@ use std::path::PathBuf;
 
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
 #[cfg(windows)]
 use tao::platform::windows::WindowBuilderExtWindows;
 use tao::window::{Icon, Theme, WindowBuilder};
@@ -17,29 +19,62 @@ use wry::{WebContext, WebViewBuilder};
 /// 화면 바탕색(`ui/index.html`의 `--bg`). 창이 뜰 때 흰 화면이 번쩍이지 않게 창과 WebView에도 칠한다.
 const BACKGROUND: (u8, u8, u8, u8) = (15, 14, 13, 255);
 
+/// 화면의 제목줄이 창에 요청하는 일
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowRequest {
+    /// 제목줄을 눌러 끌면 창을 옮긴다
+    Drag,
+    Minimize,
+    /// 최대화 ↔ 원래 크기
+    ToggleMaximize,
+    Close,
+}
+
+impl WindowRequest {
+    fn parse(message: &str) -> Option<Self> {
+        match message {
+            "drag" => Some(Self::Drag),
+            "minimize" => Some(Self::Minimize),
+            "maximize" => Some(Self::ToggleMaximize),
+            "close" => Some(Self::Close),
+            _ => None,
+        }
+    }
+}
+
 pub fn run(url: &str) -> Result<(), String> {
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<WindowRequest>::with_user_event().build();
     let builder = WindowBuilder::new()
         .with_title("FIT 관제실")
         .with_inner_size(LogicalSize::new(1440.0, 920.0))
         .with_min_inner_size(LogicalSize::new(900.0, 600.0))
-        // 화면이 어두운 테마라 창 제목줄도 어둡게 맞춘다 (Windows는 시스템 다크 제목줄).
+        // 기본 제목줄 대신 화면이 그린 제목줄을 쓴다.
+        .with_decorations(false)
         .with_theme(Some(Theme::Dark))
         .with_background_color(BACKGROUND)
-        // 제목줄의 작은 아이콘: FIT 마크
+        // Alt+Tab·작업 관리자 등에 보이는 작은 아이콘: FIT 마크
         .with_window_icon(mark_icon(32));
-    // 작업 표시줄·Alt+Tab의 큰 아이콘은 Windows에서 따로 준다.
+    // 작업 표시줄의 큰 아이콘은 따로 주고, 제목줄이 없어도 창 그림자·가장자리 크기 조절은 남긴다.
     #[cfg(windows)]
-    let builder = builder.with_taskbar_icon(mark_icon(128));
+    let builder = builder
+        .with_taskbar_icon(mark_icon(128))
+        .with_undecorated_shadow(true);
     let window = builder
         .build(&event_loop)
         .map_err(|e| format!("창을 만들지 못했습니다: {e}"))?;
 
+    let proxy = event_loop.create_proxy();
     let mut context = WebContext::new(webview_data_dir());
     let webview = WebViewBuilder::new_with_web_context(&mut context)
         .with_url(url)
         .with_background_color(BACKGROUND)
         .with_focused(true)
+        .with_ipc_handler(move |request| {
+            // 정해진 말이 아니면 무시한다.
+            if let Some(message) = WindowRequest::parse(request.body()) {
+                let _ = proxy.send_event(message);
+            }
+        })
         .build(&window)
         .map_err(|e| {
             format!(
@@ -49,14 +84,33 @@ pub fn run(url: &str) -> Result<(), String> {
 
     event_loop.run(move |event, _, control_flow| {
         // 창·화면·저장소 맥락이 루프와 함께 살아 있도록 붙잡아 둔다.
-        let _ = (&window, &webview, &context);
+        let _ = &context;
         *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            }
+            | Event::UserEvent(WindowRequest::Close) => *control_flow = ControlFlow::Exit,
+            Event::UserEvent(WindowRequest::Drag) => {
+                let _ = window.drag_window();
+            }
+            Event::UserEvent(WindowRequest::Minimize) => window.set_minimized(true),
+            Event::UserEvent(WindowRequest::ToggleMaximize) => {
+                window.set_maximized(!window.is_maximized())
+            }
+            // 크기가 바뀌면 최대화 여부를 화면에 알려 제목줄 단추 그림을 맞춘다.
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_),
+                ..
+            } => {
+                let script = format!(
+                    "window.fitWindowState && window.fitWindowState({})",
+                    window.is_maximized()
+                );
+                let _ = webview.evaluate_script(&script);
+            }
+            _ => {}
         }
     })
 }

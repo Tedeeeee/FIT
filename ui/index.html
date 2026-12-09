@@ -52,6 +52,7 @@
       background: var(--bg); color: var(--text);
       font-family: var(--sans); font-size: 13px; line-height: 1.5; letter-spacing: -0.005em;
       overflow: hidden; -webkit-font-smoothing: antialiased;
+      display: flex; flex-direction: column;
     }
     button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
     button { cursor: pointer; background: none; border: none; }
@@ -64,7 +65,31 @@
     .mono { font-family: var(--mono); }
     .muted { color: var(--t3); }
 
-    .app { height: 100%; display: grid; grid-template-columns: 256px 1fr; }
+    .app { flex: 1; min-height: 0; display: grid; grid-template-columns: 256px 1fr; }
+
+    /* ---------- 제목줄 (창 맨 위) ---------- */
+    .titlebar { height: 38px; flex-shrink: 0; display: flex; align-items: center; background: var(--side); border-bottom: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
+    .tb-brand { display: flex; align-items: center; gap: 8px; padding: 0 14px; height: 100%; min-width: 0; }
+    .tb-brand .mark { width: 18px; height: 18px; }
+    .tb-name { font-weight: 800; font-size: 13px; letter-spacing: 0.06em; }
+    .tb-slash { color: var(--line-2); font-size: 15px; }
+    .tb-slash:has(+ .tb-repo[hidden]) { display: none; }
+    .tb-repo { display: inline-flex; align-items: center; gap: 6px; color: var(--t2); font-size: 12.5px; white-space: nowrap; }
+    .tb-repo .svg { width: 13px; height: 13px; color: var(--t3); }
+    .tb-win { margin-left: auto; display: flex; height: 100%; }
+    .tb-win button { width: 46px; height: 100%; display: grid; place-items: center; color: var(--t2); transition: background 0.1s; }
+    .tb-win button:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+    .tb-win button.close:hover { background: #C42B1C; color: #fff; }
+    .tb-win svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.1; }
+
+    /* ---------- 상태 막대 (창 맨 아래) ---------- */
+    .statusbar { height: 26px; flex-shrink: 0; display: flex; align-items: center; gap: 16px; padding: 0 12px; background: var(--side); border-top: 1px solid var(--line); color: var(--t3); font-size: 11.5px; white-space: nowrap; }
+    .sb-item { display: inline-flex; align-items: center; gap: 6px; }
+    .sb-item .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--t3); }
+    .sb-item .dot.live { background: var(--add); }
+    .sb-item b { color: var(--t2); font-weight: 600; }
+    .sb-item b.acc { color: var(--acc); }
+    .sb-usage { margin-left: auto; display: flex; align-items: center; gap: 14px; }
 
     /* ---------- 버튼 ---------- */
     .btn {
@@ -138,11 +163,7 @@
     /* ---------- 사이드바 ---------- */
     .side { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
     .s-top { padding: 14px 12px 8px; display: flex; flex-direction: column; gap: 12px; }
-    .brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; }
-    .logo { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 14px; letter-spacing: 0.04em; }
-    .mark { width: 22px; height: 22px; flex-shrink: 0; display: block; }
-    .repo { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--t2); padding: 2px 7px; border-radius: 6px; border: 1px solid var(--line); max-width: 140px; }
-    .repo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mark { flex-shrink: 0; display: block; }
     .new-btn { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line-2); font-weight: 600; width: 100%; }
     .new-btn:hover { background: var(--hover); }
     .new-btn .kbd { margin-left: auto; }
@@ -167,9 +188,6 @@
     .row .sb.fail { color: var(--fail); }
     .row.dim .t { color: var(--t2); }
     .s-empty { color: var(--t3); font-size: 12px; padding: 14px 8px; line-height: 1.6; }
-    .s-foot { border-top: 1px solid var(--line); padding: 10px 14px; display: flex; align-items: center; gap: 7px; color: var(--t3); font-size: 11.5px; }
-    .s-foot .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--t3); }
-    .s-foot .dot.live { background: var(--add); }
 
     /* ---------- 메인 공통 ---------- */
     #main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
@@ -360,30 +378,45 @@
   </style>
 </head>
 <body>
+  <!-- 제목줄: Windows 기본 제목줄 대신 FIT가 그린다. 빈 곳을 끌면 창이 움직이고, 두 번 누르면 최대화. -->
+  <header id="titlebar" class="titlebar">
+    <div class="tb-brand">
+      <!-- FIT 마크 (ui/brand/fit-mark.svg와 같은 모양) -->
+      <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
+        <circle cx="32" cy="32" r="32" fill="#F28C38"/>
+        <g fill="none" stroke="#1D1006" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M41.5 16.5 C38.5 12.5 32.5 13 31 20 L28.5 43 C27.8 50 22.5 52 19 48.5"/>
+          <path d="M22.5 29 H39.5"/>
+        </g>
+      </svg>
+      <span class="tb-name">FIT</span>
+      <span class="tb-slash">/</span>
+      <span id="repoChip" class="tb-repo" hidden></span>
+    </div>
+    <div id="winControls" class="tb-win" hidden>
+      <button type="button" data-win="minimize" aria-label="최소화"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg></button>
+      <button type="button" data-win="maximize" aria-label="최대화"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
+      <button type="button" data-win="close" class="close" aria-label="닫기"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+  </header>
+
   <div class="app">
     <aside class="side">
       <div class="s-top">
-        <div class="brand">
-          <div class="logo">
-            <!-- FIT 마크 (ui/brand/fit-mark.svg와 같은 모양) -->
-            <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
-              <circle cx="32" cy="32" r="32" fill="#F28C38"/>
-              <g fill="none" stroke="#1D1006" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M41.5 16.5 C38.5 12.5 32.5 13 31 20 L28.5 43 C27.8 50 22.5 52 19 48.5"/>
-                <path d="M22.5 29 H39.5"/>
-              </g>
-            </svg>FIT
-          </div>
-          <div id="repoChip" class="repo" hidden></div>
-        </div>
         <button id="newBtn" type="button" class="new-btn"></button>
         <nav class="nav" id="nav"></nav>
       </div>
       <div id="sessionList" class="s-list"></div>
-      <div class="s-foot"><span id="wsDot" class="dot"></span><span id="wsText">연결 중…</span></div>
     </aside>
     <div id="main"></div>
   </div>
+
+  <!-- 상태 막대: 연결 상태 · 세션 요약 (오른쪽은 CLI 사용량 자리) -->
+  <footer class="statusbar">
+    <span class="sb-item"><span id="wsDot" class="dot"></span><span id="wsText">연결 중…</span></span>
+    <span id="sbSessions" class="sb-item"></span>
+    <span id="sbUsage" class="sb-usage"></span>
+  </footer>
 
   <!-- 새 세션 입력칸. 홈 화면 위쪽에 그대로 옮겨 붙여 쓴다 (따로 뜨는 창 없음). -->
   <div hidden>
@@ -813,6 +846,7 @@
       const repo = repoName();
       $('repoChip').hidden = !repo;
       if (repo) $('repoChip').replaceChildren(icon('branch'), el('span', null, repo));
+      renderStatusbar(needs.length);
 
       const nav = $('nav');
       nav.replaceChildren();
@@ -851,6 +885,22 @@
         list.appendChild(head);
         if (ui.pastOpen) past.forEach(s => list.appendChild(sideRow(s, true)));
       }
+    }
+
+    // 상태 막대 왼쪽: 세션 요약 (내 차례가 있으면 주황)
+    function renderStatusbar(needsCount) {
+      const box = $('sbSessions');
+      box.replaceChildren();
+      if (!sessions.size) return;
+      const part = (label, count, cls) => {
+        const b = el('b', cls, String(count));
+        box.append(label, ' ', b);
+      };
+      part('세션', sessions.size);
+      box.append(' · ');
+      part('작업 중', byStatus('WORKING').length);
+      box.append(' · ');
+      part('내 차례', needsCount, needsCount ? 'acc' : '');
     }
 
     function sideRow(s, dim) {
@@ -1428,7 +1478,30 @@
     }
 
     // ================= 새 세션 창 · 확인 창 · 알림 =================
+    // 제목줄 창 단추·끌기. FIT 창(WebView) 안에서만 window.ipc가 있다. 브라우저로 열면 단추를 숨긴다.
+    function setupTitlebar() {
+      if (!window.ipc) return;
+      const send = (message) => window.ipc.postMessage(message);
+      const controls = $('winControls');
+      controls.hidden = false;
+      controls.querySelectorAll('[data-win]').forEach(b => { b.onclick = () => send(b.dataset.win); });
+      $('titlebar').addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || e.target.closest('button, a, input, select, textarea')) return;
+        // 두 번째 누름이면 최대화 ↔ 원래 크기, 아니면 창 옮기기
+        send(e.detail === 2 ? 'maximize' : 'drag');
+      });
+      // 창이 최대화됐는지는 FIT 창(Rust)이 크기가 바뀔 때마다 알려 준다. 최대화면 단추 그림을 "원래 크기로"로 바꾼다.
+      const maxBtn = controls.querySelector('[data-win="maximize"]');
+      window.fitWindowState = (maximized) => {
+        maxBtn.setAttribute('aria-label', maximized ? '원래 크기로' : '최대화');
+        maxBtn.firstElementChild.innerHTML = maximized
+          ? '<rect x="3.5" y="5.5" width="7" height="7" rx="1"/><path d="M5.5 5.5V4.5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1"/>'
+          : '<rect x="3.5" y="3.5" width="9" height="9" rx="1"/>';
+      };
+    }
+
     function setupStatic() {
+      setupTitlebar();
       Object.assign(C, {
         root: $('composer'), prompt: $('promptInput'), adapter: $('adapterSelect'), model: $('modelSelect'),
         autonomy: $('autonomySelect'), notif: $('notifSelect'), title: $('titleInput'), more: $('composerMore'),
