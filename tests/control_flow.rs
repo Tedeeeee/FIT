@@ -712,7 +712,7 @@ mod api {
             body["error"]
                 .as_str()
                 .unwrap()
-                .contains("터미널 세션이 아니라")
+                .contains("이어서 시킬 수 없는 AI")
         );
 
         let (status, _) = call(

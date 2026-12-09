@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::adapter::{AgentAdapter, CliAgentAdapter, DemoHarnessAdapter, TerminalAgentAdapter};
+use super::adapter::{
+    AcpAgentAdapter, AgentAdapter, CliAgentAdapter, DemoHarnessAdapter, TerminalAgentAdapter,
+};
 use super::hooks::HookRegistry;
 use super::projects::ProjectRegistry;
 use super::terminal::TerminalRegistry;
@@ -279,6 +281,15 @@ impl FitConfig {
                 worktrees.clone(),
                 terminals.clone(),
             )),
+            Arc::new(
+                AcpAgentAdapter::antigravity(
+                    &self.cli.agy.executable,
+                    normalize_models(&self.cli.agy.models),
+                    blank_to_none(&self.cli.agy.default_model),
+                    worktrees.clone(),
+                )
+                .with_projects(projects.clone()),
+            ),
         ];
         Ok(Some(TerminalSetup {
             adapters,

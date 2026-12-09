@@ -1,5 +1,6 @@
 //! 관제실이 여러 에이전트(FIT 자체 하네스, Claude Code, Antigravity, Codex)를 같은 방식으로 실행하는 공통 어댑터.
 
+mod acp;
 mod cli;
 mod demo;
 mod terminal;
@@ -7,6 +8,7 @@ mod terminal;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+pub use acp::{AcpAgentAdapter, AcpLauncher, AcpProcess, split_model};
 pub use cli::CliAgentAdapter;
 pub use demo::DemoHarnessAdapter;
 pub use terminal::{
@@ -61,6 +63,27 @@ pub trait AgentAdapter: Send + Sync {
     fn prepare_resume(&self, _session_id: &str, _project_id: Option<&str>) -> Result<(), String> {
         Err(format!(
             "{}는 세션 이어 가기를 지원하지 않습니다.",
+            self.display_name()
+        ))
+    }
+
+    /// 실행 중인 세션에 이어서 메시지를 보낼 수 있는지 (터미널 없이도 흐름에서 다시 시킬 수 있다).
+    fn accepts_messages(&self) -> bool {
+        false
+    }
+
+    /// 실행 중인 세션에 이어서 시킨다. 안 되면 `Err(사유)`.
+    fn send_message(&self, _session_id: &str, _text: &str) -> Result<(), String> {
+        Err(format!(
+            "{}는 메시지를 따로 받지 않습니다. 터미널에서 입력해 주세요.",
+            self.display_name()
+        ))
+    }
+
+    /// 사람 확인을 기다리는 허락 요청에 답한다. 안 되면 `Err(사유)`.
+    fn answer_permission(&self, _session_id: &str, _allow: bool) -> Result<(), String> {
+        Err(format!(
+            "{}는 FIT에서 허락 요청에 답하지 않습니다. 터미널에서 답해 주세요.",
             self.display_name()
         ))
     }

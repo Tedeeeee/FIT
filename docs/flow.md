@@ -201,7 +201,7 @@ sequenceDiagram
 
 ```
 목표 한 줄 ─▶ [계획 담당] .fit/plan.json ─▶ [계획 검토](없음 가능) ─▶ Gate 1 (사람)
-   ├ 의견 보내 다시 → 계획 담당 터미널에 의견 입력 → 계획 다시 읽기
+   ├ 의견 보내 다시 → 계획 담당 터미널에 의견 입력(ACP 세션은 메시지) → 계획 다시 읽기
    └ 승인(작업마다 AI·모델 확정) ─▶ [작업자 1..N] 동시 ─▶ 모두 턴 끝
         ─▶ 합치기: 작업자 변경 커밋 → fit/flow-<id>에 차례로 merge (충돌이면 멈춤)
         ─▶ [결과 검토](없음 가능, 합친 브랜치에서 시작) ─▶ Gate 2 (사람)
@@ -209,12 +209,28 @@ sequenceDiagram
              └ 버리기 → DISCARDED (브랜치는 남음)
 ```
 
-- 역할(계획 담당·계획 검토·작업자·결과 검토)마다 어댑터 ID + 모델을 받는다. CLI를 코드에 고정하지 않는다. 터미널 세션 어댑터만 쓸 수 있다.
+- 역할(계획 담당·계획 검토·작업자·결과 검토)마다 어댑터 ID + 모델을 받는다. CLI를 코드에 고정하지 않는다. 이어서 시킬 수 있는 어댑터(터미널 세션, 또는 메시지를 받는 ACP 세션)만 쓸 수 있다.
 - 단계 진행은 흐름마다 스레드가 0.3초마다 세션 상태를 본다. 턴 끝 = 안 읽음/완료. 같은 세션에 다시 시킨 뒤에는 끝난 턴(`TurnCompleted`) 수가 늘어야 끝으로 본다.
 - 세션이 실패·취소되거나 확인 필요면 흐름의 `attention`에 적어 사람에게 알린다. 흐름 취소·Gate 2 결정 시 흐름의 세션을 모두 취소(터미널 종료)한다.
 - 모든 세션은 흐름 시작 때의 커밋(`baseRef`)에서 작업 폴더를 만든다.
 
-## 6-3. 관제실 화면 구성 (`ui/index.html`)
+## 6-4. ACP 세션 (`agy-acp`, `control::adapter::acp`)
+
+```
+세션 시작 ─▶ worktree 만들기 ─▶ `agy acp` 띄우기 (표준 입출력 = JSON-RPC, 한 줄에 메시지 하나)
+   initialize → session/new {cwd: worktree} → session/set_config_option (model, thought_level)
+   session/prompt ─▶ (에이전트) session/update: 답 조각·도구 사용 ─▶ 세션 기록
+                  └▶ (에이전트) session/request_permission ─▶ FIT 안전장치가 답
+                        명령: guard::classify_command → 자동 허락 / 막음 / 사람 확인(확인 필요로 멈춤 → /permission)
+                        파일: 작업 폴더 밖·비밀 파일이면 막음
+   응답 stopReason=end_turn ─▶ TurnCompleted(안 읽음). 프로세스는 살아 있음 → /message로 다음 턴
+취소 ─▶ session/cancel + 프로세스(하위 포함) 종료
+```
+
+- 묻지 않고 쓴 파일(agy 신뢰 폴더 안)이 작업 폴더·임시 폴더·`~/.gemini` 밖이거나 비밀 파일이면 `session/cancel`로 턴을 멈추고 `NeedsUserInput`(확인 필요)으로 알린다. 멈춘 턴은 안 읽음으로 바꾸지 않는다.
+- 일하는 중이거나 허락을 기다리는 중에는 새 메시지를 받지 않는다(400).
+
+## 6-5. 관제실 화면 구성 (`ui/index.html`)
 
 원칙: **사람이 필요한 것만 눈에 띄게.** 주황색은 `내 차례`(확인 필요)에만 쓰고, 나머지는 회색 톤으로 둔다.
 

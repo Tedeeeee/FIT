@@ -160,6 +160,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/flows/{id}/cancel", post(cancel_flow))
         .route("/api/sessions/{id}/read", post(mark_read))
         .route("/api/sessions/{id}/cancel", post(cancel_session))
+        .route("/api/sessions/{id}/message", post(send_session_message))
+        .route("/api/sessions/{id}/permission", post(answer_permission))
         .route("/api/sessions/{id}/preferences", patch(update_preferences))
         .route("/ws/sessions", get(session_socket))
         .route("/ws/terminals/{id}", get(terminal_socket))
@@ -576,6 +578,55 @@ async fn cancel_session(
     Path(id): Path<String>,
 ) -> ApiResult<SessionSnapshot> {
     Ok(Json(state.manager.cancel_session(&id)?))
+}
+
+#[derive(Deserialize)]
+struct MessageBody {
+    text: String,
+}
+
+/// 터미널 없는 세션(ACP)에 이어서 시킨다.
+async fn send_session_message(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<MessageBody>,
+) -> Response {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
+    }
+    match state.manager.send_message(&id, &body.text) {
+        Ok(()) => session_response(&state, &id),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PermissionBody {
+    allow: bool,
+}
+
+/// 터미널 없는 세션(ACP)의 허락 요청에 사람이 답한다.
+async fn answer_permission(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<PermissionBody>,
+) -> Response {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
+    }
+    match state.manager.answer_permission(&id, body.allow) {
+        Ok(()) => session_response(&state, &id),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+fn session_response(state: &AppState, id: &str) -> Response {
+    match state.manager.get_session(id) {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
 }
 
 /// 끝난 터미널 세션을 같은 작업 폴더에서 이어 간다. 작업 폴더를 확인하느라 git을 부르므로 블로킹 스레드에서 한다.

@@ -109,6 +109,152 @@ pub fn patch_paths(patch: &str) -> Vec<String> {
         .collect()
 }
 
+/// 명령을 사람 대신 허락해도 되는지 나눈 결과.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandVerdict {
+    /// 읽기·테스트·빌드처럼 자동으로 허락해도 되는 명령.
+    Allow,
+    /// 사람이 확인해야 하는 명령 (이유).
+    Ask(String),
+    /// 규칙으로 막는 명령 (이유).
+    Block(String),
+}
+
+/// 명령 3단계 구분: 막을 것([`check_command`]) → 자동 허락(읽기·테스트·빌드만) → 나머지는 사람 확인.
+/// - 파일로 내보내기(`>`)나 명령 끼워 넣기(`$(…)`, 백틱)가 있으면 사람 확인.
+/// - `&&`, `|` 등으로 이은 명령은 하나하나가 모두 자동 허락 대상이어야 자동 허락.
+pub fn classify_command(command: &str) -> CommandVerdict {
+    if let Some(reason) = check_command(command) {
+        return CommandVerdict::Block(reason);
+    }
+    if command.trim().is_empty() {
+        return CommandVerdict::Ask("빈 명령입니다".to_string());
+    }
+    if has_unquoted(command, &['>', '`']) || command.contains("$(") {
+        return CommandVerdict::Ask(
+            "파일로 내보내거나 다른 명령 결과를 끼워 넣는 명령입니다".to_string(),
+        );
+    }
+    for segment in split_commands(command) {
+        if !is_auto_allowed(&shell_words(&segment)) {
+            return CommandVerdict::Ask(format!(
+                "자동으로 허락하는 명령(읽기·테스트·빌드)이 아닙니다: {}",
+                segment.trim()
+            ));
+        }
+    }
+    CommandVerdict::Allow
+}
+
+/// 따옴표 밖에 `chars` 중 하나가 있는지.
+fn has_unquoted(command: &str, chars: &[char]) -> bool {
+    let mut quote: Option<char> = None;
+    for c in command.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if chars.contains(&c) => return true,
+            None => {}
+        }
+    }
+    false
+}
+
+/// 읽기만 하는 명령.
+const READ_ONLY: &[&str] = &[
+    "ls",
+    "dir",
+    "pwd",
+    "cat",
+    "type",
+    "head",
+    "tail",
+    "grep",
+    "rg",
+    "findstr",
+    "wc",
+    "echo",
+    "tree",
+    "which",
+    "where",
+    "sort",
+    "uniq",
+    "diff",
+    "stat",
+    "get-childitem",
+    "get-content",
+    "select-string",
+    "get-location",
+];
+
+/// git 하위 명령 중 읽기만 하는 것.
+const GIT_READ_ONLY: &[&str] = &[
+    "status",
+    "diff",
+    "log",
+    "show",
+    "rev-parse",
+    "ls-files",
+    "blame",
+    "grep",
+    "describe",
+    "shortlog",
+];
+
+fn is_auto_allowed(words: &[String]) -> bool {
+    let Some(first) = words.first() else {
+        return true;
+    };
+    let program = Path::new(first)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let sub = args.first().copied().unwrap_or_default();
+    let next = args.get(1).copied().unwrap_or_default();
+    match program.as_str() {
+        p if READ_ONLY.contains(&p) => true,
+        // 작업 폴더 안으로만 이동 (`..`·절대 경로 제외)
+        "cd" | "set-location" | "pushd" => args.iter().all(|a| {
+            !a.contains("..") && !Path::new(a).is_absolute() && !a.starts_with(['/', '\\', '~'])
+        }),
+        "git" => {
+            let mut i = 0;
+            while i < args.len() && args[i].starts_with('-') {
+                i += if matches!(args[i], "-C" | "-c") { 2 } else { 1 };
+            }
+            match args.get(i).copied() {
+                Some(sub) if GIT_READ_ONLY.contains(&sub) => true,
+                Some("branch") => args[i + 1..].iter().all(|a| {
+                    matches!(
+                        *a,
+                        "-a" | "-r" | "-v" | "-vv" | "--all" | "--list" | "--show-current"
+                    )
+                }),
+                _ => false,
+            }
+        }
+        "cargo" => matches!(
+            sub,
+            "test" | "build" | "check" | "clippy" | "fmt" | "doc" | "tree" | "metadata"
+        ),
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            matches!(sub, "test" | "t" | "ls" | "list")
+                || (program != "npm" && matches!(sub, "build" | "lint"))
+                || (sub == "run"
+                    && matches!(next, "test" | "build" | "lint" | "typecheck" | "check"))
+        }
+        "go" => matches!(sub, "test" | "build" | "vet"),
+        "pytest" => true,
+        "python" | "python3" | "py" => sub == "-m" && matches!(next, "pytest" | "unittest"),
+        "dotnet" => matches!(sub, "build" | "test"),
+        "mvn" | "mvnw" => matches!(sub, "test" | "compile" | "verify"),
+        "gradle" | "gradlew" => matches!(sub, "test" | "build" | "check"),
+        _ => false,
+    }
+}
+
 /// Bash 명령 검사: 비밀 파일 언급, 위험한 git push.
 pub fn check_command(command: &str) -> Option<String> {
     for segment in split_commands(command) {
@@ -217,7 +363,7 @@ fn is_allowed_write(target: &Path, worktree: &Path, payload: &Value) -> bool {
 }
 
 /// 상대 경로는 `cwd` 기준으로 바꾸고 `.`·`..`을 정리한다.
-fn resolve(cwd: &Path, path: &str) -> PathBuf {
+pub fn resolve(cwd: &Path, path: &str) -> PathBuf {
     let path = Path::new(path);
     let joined = if path.is_absolute() {
         path.to_path_buf()

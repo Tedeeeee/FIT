@@ -85,6 +85,8 @@ pub struct AdapterSummary {
     pub default_model: Option<String>,
     /// 진짜 터미널 세션 어댑터면 true
     pub terminal: bool,
+    /// 실행 중인 세션에 메시지를 이어 보낼 수 있으면 true (터미널 없는 ACP 세션)
+    pub messages: bool,
 }
 
 pub struct SessionManager {
@@ -119,6 +121,7 @@ impl SessionManager {
                 models: a.models().to_vec(),
                 default_model: a.default_model().map(str::to_string),
                 terminal: a.is_terminal(),
+                messages: a.accepts_messages(),
             })
             .collect()
     }
@@ -264,6 +267,34 @@ impl SessionManager {
         let updated = self.require(id)?.cancel();
         safe_broadcast(&self.broadcaster, &updated);
         Ok(updated)
+    }
+
+    /// 실행 중인 세션에 이어서 시킨다 (터미널 없이 메시지를 받는 어댑터만).
+    pub fn send_message(&self, id: &str, text: &str) -> Result<(), SessionError> {
+        self.adapter_of(id)?
+            .send_message(id, text)
+            .map_err(SessionError::BadRequest)
+    }
+
+    /// 사람 확인을 기다리는 허락 요청에 답한다.
+    pub fn answer_permission(&self, id: &str, allow: bool) -> Result<(), SessionError> {
+        self.adapter_of(id)?
+            .answer_permission(id, allow)
+            .map_err(SessionError::BadRequest)
+    }
+
+    fn adapter_of(&self, id: &str) -> Result<Arc<dyn AgentAdapter>, SessionError> {
+        let managed = self.require(id)?;
+        self.adapters
+            .iter()
+            .find(|a| a.id() == managed.adapter_id)
+            .cloned()
+            .ok_or_else(|| {
+                SessionError::BadRequest(format!(
+                    "이 세션의 어댑터가 없습니다: {}",
+                    managed.adapter_id
+                ))
+            })
     }
 
     pub fn update_preferences(

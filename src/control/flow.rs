@@ -847,31 +847,36 @@ impl FlowManager {
         session: &str,
         message: &str,
     ) -> Result<(), FlowError> {
-        let terminal = self
-            .terminals
-            .get(session)
-            .filter(|t| t.exit_code().is_none())
-            .ok_or_else(|| {
-                FlowError::Conflict(format!(
-                    "세션 {session}의 터미널이 꺼져 있어 다시 시킬 수 없습니다."
-                ))
-            })?;
+        // 메시지로 받는 세션은 보내자마자 새 턴이 시작될 수 있어, 보내기 전에 센다.
         let turns = self.completed_turns(session);
-        let line = message.split_whitespace().collect::<Vec<_>>().join(" ");
-        terminal
-            .write_input(line.as_bytes())
-            .and_then(|()| {
-                // 입력을 다 받은 뒤 보내도록 잠깐 기다렸다가 Enter.
-                thread::sleep(Duration::from_millis(150));
-                terminal.write_input(b"\r")
-            })
-            .map_err(FlowError::Conflict)?;
-        state.waiting_turns.insert(session.to_string(), turns);
         let started = self
             .sessions
             .get_session(session)
             .map(|s| count_events(&s, "TurnStarted"))
             .unwrap_or(0);
+        let line = message.split_whitespace().collect::<Vec<_>>().join(" ");
+        match self.terminals.get(session) {
+            Some(terminal) => {
+                if terminal.exit_code().is_some() {
+                    return Err(FlowError::Conflict(format!(
+                        "세션 {session}의 터미널이 꺼져 있어 다시 시킬 수 없습니다."
+                    )));
+                }
+                terminal
+                    .write_input(line.as_bytes())
+                    .and_then(|()| {
+                        // 입력을 다 받은 뒤 보내도록 잠깐 기다렸다가 Enter.
+                        thread::sleep(Duration::from_millis(150));
+                        terminal.write_input(b"\r")
+                    })
+                    .map_err(FlowError::Conflict)?;
+            }
+            // 터미널이 없는 세션(ACP)은 메시지로 보낸다.
+            None => self.sessions.send_message(session, &line).map_err(|e| {
+                FlowError::Conflict(format!("세션 {session}에 다시 시키지 못했습니다: {e}"))
+            })?,
+        }
+        state.waiting_turns.insert(session.to_string(), turns);
         state
             .asked
             .insert(session.to_string(), (Instant::now(), started));
@@ -951,9 +956,9 @@ impl FlowManager {
             .ok_or_else(|| {
                 FlowError::BadRequest(format!("{role}: 없는 AI입니다 ({})", choice.adapter_id))
             })?;
-        if !adapter.terminal {
+        if !adapter.terminal && !adapter.messages {
             return Err(FlowError::BadRequest(format!(
-                "{role}: {}는 터미널 세션이 아니라 흐름에 쓸 수 없습니다.",
+                "{role}: {}는 이어서 시킬 수 없는 AI라 흐름에 쓸 수 없습니다.",
                 adapter.display_name
             )));
         }
