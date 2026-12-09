@@ -329,6 +329,28 @@
     .step p { color: var(--t2); line-height: 1.6; }
     .step code { font-family: var(--mono); font-size: 12px; color: var(--text); background: rgba(255, 255, 255, 0.06); padding: 0 5px; border-radius: 4px; }
     .hgrid { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 24px; margin-top: 26px; align-items: start; }
+    .hgrid.one { grid-template-columns: minmax(0, 1fr); }
+    /* 홈 세션 카드 (상황 파악): 사이드바 한 줄보다 자세하게 */
+    .sec-h.grp { margin-top: 22px; }
+    .sec-h.tog { width: 100%; text-align: left; color: var(--t2); }
+    .sec-h.tog:hover { color: var(--text); }
+    .sec-h.tog .svg { width: 13px; height: 13px; color: var(--t3); }
+    .scards { display: flex; flex-direction: column; gap: 8px; }
+    .scard { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 5px; cursor: pointer; }
+    .scard:hover, .scard.ctx-on { border-color: var(--line-2); background: #1d1c19; }
+    .scard .h { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .scard .stl { font-size: 11.5px; font-weight: 650; color: var(--t2); flex-shrink: 0; }
+    .scard .stl.acc { color: var(--acc); } .scard .stl.fail { color: var(--fail); } .scard .stl.work { color: var(--work); } .scard .stl.dim { color: var(--t3); }
+    .scard .ttl { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .scard.unread .ttl { font-weight: 750; }
+    .scard .where { flex-shrink: 1; max-width: 45%; color: var(--t3); font-family: var(--mono); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .scard .meta { color: var(--t3); font-size: 12px; }
+    .scard .say { color: var(--t2); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .scard .say.acc { color: var(--acc); } .scard .say.fail { color: var(--fail); }
+    .scard .warn-s { color: #E3B341; font-size: 11.5px; }
+    .scard .dstat { color: var(--t3); font-size: 12px; }
+    .scard .dstat:empty { display: none; }
+    .scard .ha { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 3px; }
     .queue { display: flex; flex-direction: column; gap: 10px; }
     .dcard { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; display: flex; flex-direction: column; gap: 9px; }
     .dcard.acc { border-color: var(--acc-line); }
@@ -808,7 +830,7 @@
     // 세션별 변경 내용(diff). 탭을 열 때 불러오고, 작업 폴더 상태가 바뀌면 버린다.
     const diffCache = new Map();
     const ui = {
-      view: 'home', selectedId: null, panelBySession: new Map(), projectId: readPref('fit.project'),
+      view: 'home', selectedId: null, panelBySession: new Map(), homePastOpen: readPref('fit.homePastOpen') === '1', projectId: readPref('fit.project'),
       // 사이드바에서 접어 둔 프로젝트, 펼쳐 둔 "지난 세션" (이 PC에 기억)
       collapsed: new Set(readJsonPref('fit.collapsed')),
       pastOpen: new Set(readJsonPref('fit.pastOpenKeys'))
@@ -2070,7 +2092,35 @@
       decide.forEach(s => queue.appendChild(decisionCard(s)));
       if (!nothing) left.appendChild(queue);
 
-      // 오른쪽: 돌고 있는 흐름 · 돌고 있는 세션 · 끝난 세션
+      // 세션: 세션마다 카드 한 장 (사이드바에 없는 자세한 것). 결정할 것에 올라간 세션은 빼서 두 번 나오지 않게 한다.
+      // 묶음: 내 차례 · 작업 중 · 답 완료 · 꺼짐·지난 것(접어 둠)
+      const inDecide = new Set(decide.map(x => x.id));
+      const rest = all.filter(x => !inDecide.has(x.id)).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+      const offOrPast = (x) => x.status === 'FAILED' || x.status === 'CANCELLED' || (x.status === 'DONE' && !terminalAlive(x));
+      const groupsDef = [
+        ['내 차례', rest.filter(x => x.status === 'NEEDS_REVIEW')],
+        ['작업 중', rest.filter(x => x.status === 'WORKING')],
+        ['답 완료', rest.filter(x => x.status === 'UNREAD' || (x.status === 'DONE' && terminalAlive(x)))],
+        ['꺼짐·지난 것', rest.filter(offOrPast)]
+      ];
+      startDiffStatWatch();
+      groupsDef.forEach(([title, list], i) => {
+        if (!list.length) return;
+        const last = i === groupsDef.length - 1;
+        const open = !last || ui.homePastOpen;
+        const h = last ? button('sec-h tog', `${title} `, () => { ui.homePastOpen = !ui.homePastOpen; writePref('fit.homePastOpen', ui.homePastOpen ? '1' : ''); renderMain(); }) : el('div', 'sec-h', `${title} `);
+        h.appendChild(el('span', 'n', String(list.length)));
+        if (title === '답 완료' && unread.length) h.appendChild(el('span', 'x', `안 읽음 ${unread.length}`));
+        if (last) h.appendChild(icon(open ? 'down' : 'right'));
+        h.classList.add('grp');
+        left.appendChild(h);
+        if (!open) return;
+        const box = el('div', 'scards');
+        list.forEach(x => box.appendChild(sessionCard(x)));
+        left.appendChild(box);
+      });
+
+      // 오른쪽: 돌고 있는 오케스트레이션 · 정리할 워크트리
       const right = el('div');
       if (activeFlows.length) {
         const fh = el('div', 'sec-h', '돌고 있는 오케스트레이션 ');
@@ -2085,20 +2135,6 @@
         });
         right.append(fh, fbox);
       }
-      // 세션: 세션 하나에 한 줄 — 지금 상태와 할 일(이어서 시키기·결과 보기·정리하기)을 같이 보여 준다.
-      // 왼쪽 "결정할 것"에 올라간 세션(확인 필요·최근 실패)은 빼서 두 번 나오지 않게 한다.
-      const inDecide = new Set(decide.map(x => x.id));
-      const listed = [...working, ...failed, ...finished].filter(x => !inDecide.has(x.id));
-      const sh = el('div', 'sec-h', '세션 ');
-      sh.appendChild(el('span', 'n', String(listed.length)));
-      if (unread.length) sh.appendChild(el('span', 'x', `안 읽음 ${unread.length}`));
-      right.appendChild(sh);
-      const sbox = el('div', 'mini');
-      if (!listed.length) sbox.appendChild(el('div', 'mini-empty', decide.length ? '그 밖의 세션은 없어요.' : '아직 세션이 없어요.'));
-      listed.slice(0, 8).forEach(x => sbox.appendChild(homeSessionRow(x)));
-      if (listed.length > 8) sbox.appendChild(el('div', 'mini-empty', `나머지 ${listed.length - 8}개는 왼쪽 목록에 있어요.`));
-      right.appendChild(sbox);
-
       // 정리할 워크트리: 세션 기록 없이 워크트리만 남은 것 (목록에서 뺀 세션, 기록을 저장하기 전 세션)
       const orphans = scopedWorktrees.filter(w => !sessions.has(w.sessionId)).sort((a, b) => b.sessionId.localeCompare(a.sessionId));
       if (orphans.length) {
@@ -2112,6 +2148,8 @@
       }
 
       grid.append(left, right);
+      // 오른쪽에 보여 줄 게 없으면 왼쪽을 넓게
+      grid.classList.toggle('one', !right.childNodes.length);
       page.appendChild(grid);
       helloBox.replaceChildren(...hello.childNodes);
       restBox.replaceChildren(...page.childNodes);
@@ -2138,23 +2176,115 @@
       return wrap;
     }
 
-    // 홈 세션 한 줄: 제목·시간 / 상태 / 할 일 단추. 줄을 누르면 세션 화면, 오른쪽 클릭은 세션 메뉴.
-    function homeSessionRow(s) {
+    // 홈 세션 카드: 사이드바(길 찾기)에 없는 자세한 것을 보여 준다 (상황 파악).
+    //   [상태] 제목 · 어디서(프로젝트 · 브랜치(원본/워크트리))
+    //   에이전트 · 모델 · N턴 · 시간
+    //   마지막 답 앞 2줄 (확인 필요·실패면 그 이유, 작업 중이면 마지막 기록)
+    //   바뀐 파일 N개 (+줄 −줄) — 답을 끝낸 세션만, 화면에 보일 때 한 번 읽는다
+    //   [이어서 시키기] [결과 보기] [정리하기]
+    function sessionCard(s) {
       const w = worktreeOf(s);
-      const done = s.status === 'DONE' || s.status === 'CANCELLED';
-      const row = clickRow(`hrow${s.status === 'UNREAD' ? ' unread' : done ? ' dim' : ''}`, () => openSession(s.id));
-      row.oncontextmenu = (e) => sessionMenu(e, row, s);
-      const line = sessionLine(s);
-      const r = s.status === 'WORKING' ? ago(s.createdAt) : ago(s.updatedAt);
-      row.append(agentBadge(s), el('span', 't', s.title), el('span', 'r', r), el('span', `sb ${line.cls}`, line.text));
+      const card = clickRow(`scard${s.status === 'UNREAD' ? ' unread' : ''}`, () => openSession(s.id));
+      card.oncontextmenu = (e) => sessionMenu(e, card, s);
+      const alive = terminalAlive(s);
+      const [label, cls] = s.status === 'NEEDS_REVIEW' ? ['내 차례', 'acc']
+        : s.status === 'FAILED' ? ['실패', 'fail']
+          : s.status === 'WORKING' ? ['작업 중', 'work']
+            : s.status === 'UNREAD' || (s.status === 'DONE' && alive) ? ['답 완료', '']
+              : s.status === 'CANCELLED' && closedByFit(s) ? ['FIT를 다시 켜서 꺼짐', 'dim'] : ['꺼짐', 'dim'];
+      const b = sessionBranch(s);
+      const project = projectNameOf(s);
+      const where = el('span', 'where', `${project ? `${project} · ` : ''}${b.name}${b.name !== BRANCH_KIND[b.kind] ? `(${BRANCH_KIND[b.kind]})` : ''}`);
+      where.title = where.textContent;
+      const h = el('div', 'h');
+      h.append(statusDot(STATUS_ICON[s.status]), el('span', `stl ${cls}`, label), el('span', 'ttl', s.title), where);
+      const turns = s.logs.filter(l => l.eventType === 'TurnStarted').length;
+      const agent = shortAgentName(adapterById.get(s.adapterId) || { displayName: s.adapterId });
+      const meta = el('div', 'meta', [agent, s.model, turns ? `${turns}턴` : null, agoText(s.updatedAt)].filter(Boolean).join(' · '));
+      card.append(h, meta);
+      let say = null;
+      let sayCls = '';
+      if (s.status === 'NEEDS_REVIEW') { say = s.attentionReason || '확인이 필요해요'; sayCls = 'acc'; }
+      else if (s.status === 'FAILED') { say = s.attentionReason || '실패했어요'; sayCls = 'fail'; }
+      else if (s.status === 'WORKING') say = lastLog(s);
+      else if (s.finalMessage) say = `“${s.finalMessage.split('\n').map(x => x.trim()).filter(Boolean).slice(0, 2).join(' ')}”`;
+      else if (s.status === 'CANCELLED') say = s.attentionReason;
+      if (say) card.appendChild(el('div', `say ${sayCls}`, say));
+      if (s.logs.some(l => l.eventType === 'SharedOriginal') && s.status !== 'DONE' && s.status !== 'CANCELLED') {
+        card.appendChild(el('div', 'warn-s', '같은 원본 폴더에서 다른 세션도 돌고 있어요'));
+      }
+      if (diffStatWanted(s, w)) card.appendChild(diffStatNode(s));
       const todo = sessionTodo(s, w);
       if (todo.length) {
-        const acts = el('span', 'ha');
-        todo.forEach(([label, run, main]) => acts.appendChild(button(`hb${main ? ' on' : ''}`, label, run)));
-        row.appendChild(acts);
+        const acts = el('div', 'ha');
+        todo.forEach(([t, run, main]) => acts.appendChild(button(`hb${main ? ' on' : ''}`, t, run)));
+        card.appendChild(acts);
       }
-      return row;
+      return card;
     }
+
+    // 바뀐 파일 수·줄 수: 세션마다 git을 돌리므로 답을 끝낸 세션만, 화면에 보일 때 한 번(세션 id + updatedAt로 기억), 동시에 둘까지.
+    // 못 읽으면 그 줄은 숨긴다.
+    const diffStats = new Map();
+    const diffStatQueue = [];
+    let diffStatBusy = 0;
+    let diffStatObserver = null;
+    function diffStatWanted(s, w) {
+      if (!isTerminalSession(s) || (s.status !== 'UNREAD' && s.status !== 'DONE')) return false;
+      return isOriginal(s) || Boolean(w?.exists);
+    }
+    function startDiffStatWatch() {
+      diffStatObserver?.disconnect();
+      diffStatObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => entries.forEach(en => {
+        if (!en.isIntersecting) return;
+        diffStatObserver.unobserve(en.target);
+        requestDiffStat(en.target.dataset.id, en.target.dataset.key);
+      })) : null;
+    }
+    function diffStatNode(s) {
+      const node = el('div', 'dstat');
+      node.dataset.id = s.id;
+      node.dataset.key = `${s.id}:${s.updatedAt}`;
+      const v = diffStats.get(node.dataset.key);
+      if (v !== undefined) showDiffStat(node, v);
+      else if (diffStatObserver) diffStatObserver.observe(node);
+      else requestDiffStat(s.id, node.dataset.key);
+      return node;
+    }
+    function showDiffStat(node, v) {
+      node.replaceChildren();
+      if (!v || typeof v !== 'object') return;
+      if (!v.files) { node.textContent = '바뀐 파일 없음'; return; }
+      node.append(`바뀐 파일 ${v.files}개 (`, el('span', 'plus', `+${v.add}`), ' ', el('span', 'minus', `−${v.del}`), ')');
+    }
+    function requestDiffStat(id, key) {
+      if (diffStats.has(key)) return;
+      diffStats.set(key, 'loading');
+      diffStatQueue.push([id, key]);
+      pumpDiffStats();
+    }
+    function pumpDiffStats() {
+      while (diffStatBusy < 2 && diffStatQueue.length) {
+        const [id, key] = diffStatQueue.shift();
+        diffStatBusy++;
+        (async () => {
+          let v = 'fail';
+          try {
+            const res = await fetch(`/api/worktrees/${encodeURIComponent(id)}/diff`);
+            if (res.ok) {
+              const body = await res.json();
+              const parsed = parseDiff(body.diff || '');
+              v = { files: (body.files || []).length, add: parsed.reduce((n, f) => n + f.add, 0), del: parsed.reduce((n, f) => n + f.del, 0) };
+            }
+          } catch (_) { /* 못 읽으면 숨긴다 */ }
+          diffStats.set(key, v);
+          document.querySelectorAll('.dstat').forEach(n => { if (n.dataset.key === key) showDiffStat(n, v); });
+          diffStatBusy--;
+          pumpDiffStats();
+        })();
+      }
+    }
+
     // 세션의 다음 할 일. 첫 번째(주황 테두리)가 가장 할 만한 일.
     function sessionTodo(s, w) {
       if (!isTerminalSession(s) || s.status === 'WORKING') return [];
