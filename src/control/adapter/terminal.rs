@@ -2,7 +2,8 @@
 //! - CLI는 자기 내장 도구로 일한다. 위험한 작업의 승인은 CLI가 터미널에서 직접 묻고, 사람이 웹 터미널에서 답한다.
 //! - 세션은 터미널이 끝날 때 끝난다: 종료 코드 0이면 안 읽음, 0이 아니면 실패, 취소면 취소.
 //! - hook을 켜면(`with_hooks`) 터미널이 도는 동안에도 CLI hook으로 상태가 바뀐다 (질문·승인 대기 → 확인 필요,
-//!   응답 끝 → 안 읽음). `claude`에는 `--settings <파일>`로 FIT hook을 넣는다 ([`crate::control::hooks`]).
+//!   응답 끝 → 안 읽음). `claude`에는 `--settings <파일>`로, `codex`에는 `-c hooks.…` 실행 옵션으로 FIT hook을 넣는다
+//!   ([`crate::control::hooks`]). 같은 hook에 안전장치(`fit guard`)도 들어간다.
 //! - worktree는 세션이 끝나도 남겨 둔다. 변경 보기·남기기·버리기는 사람이 고른다.
 
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::sync::Arc;
 use chrono::Utc;
 
 use super::{AdapterRun, AgentAdapter};
-use crate::control::hooks::HookRegistry;
+use crate::control::hooks::{HookRegistry, codex_hook_args};
 use crate::control::projects::ProjectRegistry;
 use crate::control::terminal::{Terminal, TerminalOutcome, TerminalRegistry, TerminalSpec};
 use crate::control::worktree::{Worktree, WorktreeManager};
@@ -30,13 +31,24 @@ pub struct TerminalAgentAdapter {
     worktrees: Arc<WorktreeManager>,
     terminals: Arc<TerminalRegistry>,
     build_command: Box<CommandBuilderFn>,
-    hooks: Option<ClaudeHooks>,
+    hooks: Option<CliHooks>,
+    /// hook을 어떤 CLI 방식으로 넣을지.
+    hook_style: HookStyle,
     /// 있으면 세션의 프로젝트에서 worktree를 만든다 (없으면 `worktrees` 하나만 쓴다).
     projects: Option<Arc<ProjectRegistry>>,
 }
 
-/// claude에 FIT hook을 넣기 위한 것: hook 수신처와 hook이 실행할 `fit.exe` 경로.
-struct ClaudeHooks {
+/// CLI마다 hook을 넣는 방식.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookStyle {
+    /// `--settings <설정 파일>`
+    Claude,
+    /// `--dangerously-bypass-hook-trust -c hooks.<이벤트>=[...]`
+    Codex,
+}
+
+/// CLI에 FIT hook을 넣기 위한 것: hook 수신처와 hook이 실행할 `fit.exe` 경로.
+struct CliHooks {
     registry: Arc<HookRegistry>,
     fit_exe: PathBuf,
 }
@@ -60,8 +72,15 @@ impl TerminalAgentAdapter {
             terminals,
             build_command: Box::new(build_command),
             hooks: None,
+            hook_style: HookStyle::Claude,
             projects: None,
         }
+    }
+
+    /// hook을 넣는 방식을 바꾼다 (기본은 claude 방식).
+    pub fn with_hook_style(mut self, style: HookStyle) -> Self {
+        self.hook_style = style;
+        self
     }
 
     /// 세션마다 고른 프로젝트(저장소)에서 worktree를 만든다.
@@ -72,7 +91,7 @@ impl TerminalAgentAdapter {
 
     /// claude에 FIT hook(`--settings <파일>`)을 넣어 터미널이 도는 동안에도 상태를 읽는다.
     pub fn with_hooks(mut self, registry: Arc<HookRegistry>, fit_exe: PathBuf) -> Self {
-        self.hooks = Some(ClaudeHooks { registry, fit_exe });
+        self.hooks = Some(CliHooks { registry, fit_exe });
         self
     }
 
@@ -107,6 +126,134 @@ impl TerminalAgentAdapter {
         )
         .with_models(models, default_model)
     }
+
+    /// `codex`를 터미널로 띄우는 어댑터 (검토자 등). 모델은 `-m`.
+    pub fn codex(
+        executable: &str,
+        models: Vec<String>,
+        default_model: Option<String>,
+        worktrees: Arc<WorktreeManager>,
+        terminals: Arc<TerminalRegistry>,
+    ) -> Self {
+        let executable = executable.to_string();
+        Self::new(
+            "codex-terminal",
+            "Codex (터미널)",
+            "세션마다 worktree를 만들고 codex를 진짜 터미널로 실행 (구독 로그인 사용, 추가 API 과금 없음)",
+            worktrees,
+            terminals,
+            move |run, worktree| {
+                let (program, mut args) = npm_shim_target(&executable, CODEX_NPM_SCRIPT)
+                    .unwrap_or_else(|| (executable.clone(), Vec::new()));
+                args.extend(codex_args(run.model.as_deref(), &run.prompt));
+                TerminalSpec::new(&program, args, worktree.path.clone())
+            },
+        )
+        .with_models(models, default_model)
+        .with_hook_style(HookStyle::Codex)
+    }
+}
+
+/// 시작 질문을 지켜보는 시간.
+const STARTUP_WATCH: std::time::Duration = std::time::Duration::from_secs(120);
+/// 화면 감시에 쓰는 최근 출력 크기.
+const SCREEN_TAIL: usize = 16 * 1024;
+
+/// 첫 프롬프트 전에 CLI가 묻는 질문을 화면에서 알아본다 (폴더 신뢰 확인 등).
+/// - 터미널 출력은 제어 문자로 글자 사이 공백이 빠지거나 늘기 때문에, 제어 문자·공백을 지우고 소문자로 비교한다.
+pub fn startup_question(screen: &str) -> Option<&'static str> {
+    const PATTERNS: &[(&str, &str)] = &[
+        ("trustthisfolder", "폴더 신뢰 확인"),
+        ("isthisaprojectyoutrust", "폴더 신뢰 확인"),
+        ("doyoutrustthefilesinthisfolder", "폴더 신뢰 확인"),
+        ("trustthefilesinthisfolder", "폴더 신뢰 확인"),
+    ];
+    let flat = squash(screen);
+    PATTERNS
+        .iter()
+        .find(|(pattern, _)| flat.contains(pattern))
+        .map(|(_, label)| *label)
+}
+
+/// ANSI 제어 문자열과 공백을 지우고 소문자로.
+fn squash(screen: &str) -> String {
+    let mut out = String::with_capacity(screen.len());
+    let mut chars = screen.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            match chars.next() {
+                // CSI: ESC [ ... 마지막 글자(@~)
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: ESC ] ... BEL 또는 ESC \
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else if !c.is_whitespace() && !c.is_control() {
+            out.extend(c.to_lowercase());
+        }
+    }
+    out
+}
+
+/// npm 전역 설치 폴더 안의 codex 진입 스크립트.
+pub const CODEX_NPM_SCRIPT: &str = "node_modules/@openai/codex/bin/codex.js";
+
+/// npm이 만든 `.cmd`/`.bat` 실행 파일이면 cmd.exe를 거치지 않도록 `node <스크립트>`로 바꾼다.
+/// - cmd.exe는 인자 안의 `&`, `|`, `"` 등을 명령 기호로 해석해 프롬프트나 hook 옵션을 깨뜨린다.
+/// - `executable`은 경로이거나 PATH에서 찾을 이름. 스크립트를 못 찾으면 None (원래대로 실행).
+pub fn npm_shim_target(executable: &str, script: &str) -> Option<(String, Vec<String>)> {
+    let found = which(executable)?;
+    let ext = found.extension()?.to_string_lossy().to_ascii_lowercase();
+    if ext != "cmd" && ext != "bat" {
+        return None;
+    }
+    let dir = found.parent()?;
+    let script = dir.join(script);
+    if !script.is_file() {
+        return None;
+    }
+    let bundled_node = dir.join("node.exe");
+    let node = if bundled_node.is_file() {
+        bundled_node.to_string_lossy().into_owned()
+    } else {
+        "node".to_string()
+    };
+    Some((node, vec![script.to_string_lossy().into_owned()]))
+}
+
+/// 경로면 그대로, 이름이면 PATH에서 찾는다.
+fn which(executable: &str) -> Option<PathBuf> {
+    let path = Path::new(executable);
+    if path.components().count() > 1 {
+        return path.is_file().then(|| path.to_path_buf());
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(executable))
+        .find(|candidate| candidate.is_file())
+}
+
+/// `codex [-m <모델>] -- <프롬프트>`.
+pub fn codex_args(model: Option<&str>, prompt: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+        args.push("-m".to_string());
+        args.push(model.to_string());
+    }
+    args.push("--".to_string());
+    args.push(prompt.to_string());
+    args
 }
 
 /// `claude [--model <모델>] -- <프롬프트>`. `--` 뒤에 두어 `-`로 시작하는 프롬프트가 옵션으로 읽히지 않게 한다.
@@ -159,20 +306,14 @@ impl AgentAdapter for TerminalAgentAdapter {
         let worktree = manager.create(&run.session_id)?;
         let mut spec = (self.build_command)(&run, &worktree);
         let hooked = self.prepare_hooks(&run, &worktree.path);
-        if let Some(settings) = &hooked {
+        if let Some(hook_args) = &hooked {
             // 옵션은 프롬프트 구분자(`--`) 앞에 둔다. 구분자가 없으면 맨 뒤.
             let at = spec
                 .args
                 .iter()
                 .position(|a| a == "--")
                 .unwrap_or(spec.args.len());
-            spec.args.splice(
-                at..at,
-                [
-                    "--settings".to_string(),
-                    settings.to_string_lossy().into_owned(),
-                ],
-            );
+            spec.args.splice(at..at, hook_args.iter().cloned());
         }
         let terminal = match Terminal::spawn(&spec) {
             Ok(terminal) => terminal,
@@ -182,6 +323,7 @@ impl AgentAdapter for TerminalAgentAdapter {
             }
         };
         self.terminals.insert(&run.session_id, terminal.clone());
+        self.watch_startup_question(&run, &terminal);
         if hooked.is_none() {
             // hook이 있으면 첫 프롬프트 hook이 턴 시작을 알린다.
             run.listener.on_event(&AgentEvent::TurnStarted {
@@ -219,19 +361,26 @@ impl AgentAdapter for TerminalAgentAdapter {
 }
 
 impl TerminalAgentAdapter {
-    /// hook 수신처에 세션을 등록하고 claude 설정 파일 경로를 돌려준다. hook을 못 넣으면 경고만 남기고 None.
-    fn prepare_hooks(&self, run: &AdapterRun, worktree: &Path) -> Option<PathBuf> {
+    /// hook 수신처에 세션을 등록하고 CLI에 붙일 hook 옵션을 돌려준다. hook을 못 넣으면 경고만 남기고 None.
+    fn prepare_hooks(&self, run: &AdapterRun, worktree: &Path) -> Option<Vec<String>> {
         let hooks = self.hooks.as_ref()?;
         let token = hooks
             .registry
             .register(&run.session_id, run.listener.clone());
-        match hooks.registry.write_claude_settings(
-            &run.session_id,
-            &token,
-            &hooks.fit_exe,
-            worktree,
-        ) {
-            Ok(Some(path)) => Some(path),
+        let prepared = match self.hook_style {
+            HookStyle::Claude => hooks
+                .registry
+                .write_claude_settings(&run.session_id, &token, &hooks.fit_exe, worktree)
+                .map(|path| {
+                    path.map(|p| vec!["--settings".to_string(), p.to_string_lossy().into_owned()])
+                }),
+            HookStyle::Codex => Ok(hooks.registry.base_url().map(|base| {
+                let url = format!("{base}/api/hooks/{}", run.session_id);
+                codex_hook_args(&hooks.fit_exe, &url, &token, worktree)
+            })),
+        };
+        match prepared {
+            Ok(Some(args)) => Some(args),
             Ok(None) => {
                 tracing::warn!(
                     "서버 주소를 아직 몰라 hook 없이 실행합니다: {}",
@@ -244,6 +393,41 @@ impl TerminalAgentAdapter {
                 None
             }
         }
+    }
+
+    /// 첫 프롬프트 전에 CLI가 터미널에서 묻는 질문(폴더 신뢰 등)은 hook이 오지 않는다.
+    /// 화면을 잠깐 지켜보다가 그런 질문이 보이면 확인 필요로 올린다 (답은 사람이 터미널에서 한다).
+    fn watch_startup_question(&self, run: &AdapterRun, terminal: &Arc<Terminal>) {
+        let terminal = terminal.clone();
+        let listener = run.listener.clone();
+        let session_id = run.session_id.clone();
+        let cancel = run.cancel.clone();
+        let registry = self.hooks.as_ref().map(|h| h.registry.clone());
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + STARTUP_WATCH;
+            while std::time::Instant::now() < deadline {
+                let prompted = registry
+                    .as_ref()
+                    .and_then(|r| r.turns(&session_id))
+                    .is_some_and(|turns| turns > 0);
+                if prompted
+                    || terminal.exit_code().is_some()
+                    || cancel.load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    return;
+                }
+                if let Some(question) = startup_question(&terminal.history_tail(SCREEN_TAIL)) {
+                    listener.on_event(&AgentEvent::NeedsUserInput {
+                        session_id,
+                        reason: format!("{question} — 터미널에서 답해 주세요"),
+                        attempt_count: 1,
+                        timestamp: Utc::now(),
+                    });
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        });
     }
 
     fn release_hooks(&self, session_id: &str) {

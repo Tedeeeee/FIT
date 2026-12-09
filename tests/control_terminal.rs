@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use fit::control::adapter::{AgentAdapter, TerminalAgentAdapter, claude_args};
+use fit::control::adapter::{AgentAdapter, HookStyle, TerminalAgentAdapter, claude_args};
 use fit::control::config::FitConfig;
 use fit::control::model::{SessionSnapshot, SessionStatus};
 use fit::control::session_manager::{NewSession, SessionManager, noop_broadcaster};
@@ -704,4 +704,81 @@ fn hook을_켜면_프롬프트_구분자_앞에_settings를_넣고_끝나면_설
         registry.deliver(&id, "아무거나", &serde_json::json!({})),
         Err(HookError::NotFound)
     );
+}
+
+#[test]
+fn codex_방식_hook은_실행_옵션으로_프롬프트_앞에_넣는다() {
+    use fit::control::hooks::HookRegistry;
+
+    let repo = repo();
+    let terminals = TerminalRegistry::new();
+    let hooks_dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(hooks_dir.path().to_path_buf());
+    registry.set_base_url("http://127.0.0.1:9");
+    let worktrees = Arc::new(WorktreeManager::new(&repo.repo, &repo.worktrees).unwrap());
+    let adapter: Arc<dyn AgentAdapter> = Arc::new(
+        TerminalAgentAdapter::new(
+            "hooked-codex",
+            "codex hook 테스트",
+            "테스트용",
+            worktrees,
+            terminals.clone(),
+            |_run, worktree| {
+                let (program, mut args) = shell("echo 시작");
+                args.extend(["--".to_string(), "프롬프트".to_string()]);
+                TerminalSpec::new(&program, args, worktree.path.clone())
+            },
+        )
+        .with_hook_style(HookStyle::Codex)
+        .with_hooks(registry.clone(), PathBuf::from("C:/tools/fit.exe")),
+    );
+    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
+
+    let id = start(&manager, "hooked-codex").id;
+    wait_status(&manager, &id, SessionStatus::Unread);
+
+    let output = terminals.get(&id).unwrap().history_text();
+    let at_flag = output
+        .find("--dangerously-bypass-hook-trust")
+        .expect(&output);
+    assert!(output.contains("hooks.Stop="), "{output}");
+    assert!(at_flag < output.find("프롬프트").unwrap(), "{output}");
+    assert!(
+        !hooks_dir
+            .path()
+            .join(format!("claude-hooks-{id}.json"))
+            .exists(),
+        "codex는 설정 파일을 쓰지 않는다"
+    );
+}
+
+#[test]
+fn 첫_프롬프트_전에_폴더_신뢰를_물으면_확인_필요가_된다() {
+    let repo = repo();
+    let terminals = TerminalRegistry::new();
+    let worktrees = Arc::new(WorktreeManager::new(&repo.repo, &repo.worktrees).unwrap());
+    let command = if cfg!(windows) {
+        "echo Do you trust the files in this folder? & ping -n 20 127.0.0.1 >nul"
+    } else {
+        "echo 'Do you trust the files in this folder?'; sleep 19"
+    };
+    let adapter: Arc<dyn AgentAdapter> = Arc::new(TerminalAgentAdapter::new(
+        "trust",
+        "신뢰 질문 테스트",
+        "테스트용",
+        worktrees,
+        terminals.clone(),
+        move |_run, worktree| spec(command, &worktree.path),
+    ));
+    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
+
+    let id = start(&manager, "trust").id;
+    let snapshot = wait_status(&manager, &id, SessionStatus::NeedsReview);
+
+    assert_eq!(
+        snapshot.attention_reason.as_deref(),
+        Some("폴더 신뢰 확인 — 터미널에서 답해 주세요")
+    );
+    manager.cancel_session(&id).unwrap();
+    wait_status(&manager, &id, SessionStatus::Cancelled);
 }

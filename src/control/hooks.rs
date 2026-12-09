@@ -86,6 +86,13 @@ impl HookRegistry {
         token
     }
 
+    /// 지금까지 받은 프롬프트 수 (등록 안 된 세션이면 None).
+    pub fn turns(&self, session_id: &str) -> Option<u32> {
+        lock(&self.targets)
+            .get(session_id)
+            .map(|t| t.turns.load(Ordering::SeqCst))
+    }
+
     pub fn unregister(&self, session_id: &str) {
         lock(&self.targets).remove(session_id);
         let _ = fs::remove_file(self.settings_path(session_id));
@@ -106,6 +113,18 @@ impl HookRegistry {
         } else {
             target.turns.load(Ordering::SeqCst)
         };
+        if event_name == "Stop"
+            && let Some(final_message) = payload_final_message(payload)
+        {
+            // codex는 응답 끝 hook에 마지막 답변을 바로 담아 보낸다.
+            target.listener.on_event(&AgentEvent::TurnCompleted {
+                session_id: session_id.to_string(),
+                final_message,
+                turn_count: turn,
+                timestamp: Utc::now(),
+            });
+            return Ok(());
+        }
         if event_name == "Stop" {
             // claude는 응답 끝 hook을 부른 뒤에 마지막 답변을 대화 기록에 쓴다 (실측). hook에는 바로 답하고,
             // 답변이 써질 때까지 잠깐 기다렸다가 안 읽음으로 바꾼다.
@@ -199,6 +218,88 @@ pub fn claude_hook_settings(fit_exe: &Path, url: &str, token: &str, worktree: &P
     json!({ "hooks": hooks })
 }
 
+/// 응답 끝 hook에 담겨 온 마지막 답변 (codex의 `last_assistant_message`). claude는 담아 보내지 않는다.
+pub fn payload_final_message(payload: &Value) -> Option<String> {
+    payload["last_assistant_message"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| abbreviate(text, FINAL_MESSAGE_LIMIT))
+}
+
+/// codex 실행 옵션으로 넣는 hook 설정 (`-c hooks.<이벤트>=[...]`). 개인 `~/.codex` 설정은 건드리지 않는다.
+/// - codex는 hook 명령을 셸 문자열로 실행한다 (Windows는 PowerShell → `& '경로' '인자'` 꼴).
+/// - FIT가 방금 만든 hook이라 신뢰 확인을 건너뛴다 (`--dangerously-bypass-hook-trust`, 이번 실행에만 적용).
+pub fn codex_hook_args(fit_exe: &Path, url: &str, token: &str, worktree: &Path) -> Vec<String> {
+    let exe = fit_exe.to_string_lossy();
+    let worktree = worktree.to_string_lossy();
+    let hook = shell_command(&[&exe, "hook", url, token]);
+    let guard = shell_command(&[&exe, "guard", &worktree, url, token]);
+    let handler = |command: &str, matcher: Option<&str>| {
+        let matcher = matcher
+            .map(|m| format!("matcher={},", toml_string(m)))
+            .unwrap_or_default();
+        format!(
+            "[{{{matcher}hooks=[{{type=\"command\",command={},timeout={HOOK_TIMEOUT_SECS}}}]}}]",
+            toml_string(command)
+        )
+    };
+    let mut args = vec!["--dangerously-bypass-hook-trust".to_string()];
+    for event in [
+        "UserPromptSubmit",
+        "PostToolUse",
+        "PermissionRequest",
+        "Stop",
+    ] {
+        args.push("-c".to_string());
+        args.push(format!("hooks.{event}={}", handler(&hook, None)));
+    }
+    args.push("-c".to_string());
+    args.push(format!(
+        "hooks.PreToolUse={}",
+        handler(&guard, Some(CODEX_GUARDED_TOOLS))
+    ));
+    args
+}
+
+/// codex에서 안전장치가 검사하는 도구 (`apply_patch`는 파일 수정, `Bash`는 셸 명령).
+pub const CODEX_GUARDED_TOOLS: &str = "^(Bash|apply_patch)$";
+
+/// 셸 하나로 실행할 명령 문자열. 모든 인자를 작은따옴표로 감싼다.
+fn shell_command(parts: &[&str]) -> String {
+    let quoted: Vec<String> = parts
+        .iter()
+        .map(|p| {
+            if cfg!(windows) {
+                format!("'{}'", p.replace('\'', "''"))
+            } else {
+                format!("'{}'", p.replace('\'', "'\\''"))
+            }
+        })
+        .collect();
+    let line = quoted.join(" ");
+    if cfg!(windows) {
+        format!("& {line}")
+    } else {
+        line
+    }
+}
+
+/// TOML 기본 문자열 ("...").
+fn toml_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// 안전장치가 검사하는 도구 (claude hook matcher).
 pub const GUARDED_TOOLS: &str = "Write|Edit|MultiEdit|NotebookEdit|Read|Bash|Glob|Grep";
 
@@ -272,9 +373,12 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
         },
         "Stop" => Some(AgentEvent::TurnCompleted {
             session_id: session_id.clone(),
-            final_message: payload["transcript_path"]
-                .as_str()
-                .and_then(|path| last_assistant_text(Path::new(path)))
+            final_message: payload_final_message(payload)
+                .or_else(|| {
+                    payload["transcript_path"]
+                        .as_str()
+                        .and_then(|path| last_assistant_text(Path::new(path)))
+                })
                 .unwrap_or_else(|| NO_FINAL_MESSAGE.to_string()),
             turn_count: turn,
             timestamp,

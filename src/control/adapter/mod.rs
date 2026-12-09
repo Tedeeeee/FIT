@@ -9,7 +9,10 @@ use std::sync::atomic::AtomicBool;
 
 pub use cli::CliAgentAdapter;
 pub use demo::DemoHarnessAdapter;
-pub use terminal::{TerminalAgentAdapter, claude_args};
+pub use terminal::{
+    CODEX_NPM_SCRIPT, HookStyle, TerminalAgentAdapter, claude_args, codex_args, npm_shim_target,
+    startup_question,
+};
 
 use super::model::AutonomyLevel;
 use crate::harness::agent_loop::AgentLoopResult;

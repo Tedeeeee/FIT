@@ -169,6 +169,14 @@ impl Terminal {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
+    /// 최근 출력 끝부분 `max` 바이트 (화면 감시용).
+    pub fn history_tail(&self, max: usize) -> String {
+        let history = lock(&self.history);
+        let skip = history.bytes.len().saturating_sub(max);
+        let bytes: Vec<u8> = history.bytes.iter().skip(skip).copied().collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
     pub fn exit_code(&self) -> Option<Option<u32>> {
         lock(&self.history).exited
     }

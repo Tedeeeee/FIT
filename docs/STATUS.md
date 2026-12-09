@@ -94,6 +94,10 @@
 - [x] 안전장치 hook (`control::guard`, `fit.exe guard`): claude가 도구를 쓰기 직전(PreToolUse)에 규칙으로 막는다 — ① 작업 폴더 밖 파일 수정(Write/Edit/MultiEdit/NotebookEdit, `~/.claude`·임시 폴더는 허용) ② 비밀 파일(`.env`·`.env.*`(예시 파일 제외)·`*.pem`·`*.key`·`id_rsa*`·`credentials.json`·`.netrc`) 읽기·수정·Bash 명령 ③ `main`/`master`로 직접 push·강제 push. 거절 이유는 claude에게 전달되고 FIT 기록에 `차단됨`으로 남는다. FIT 서버를 거치지 않고 `fit.exe`가 바로 판단 — 테스트 12건 추가 (**전체 175건 통과**)
   - 실제 확인 (claude haiku, `bypassPermissions`): `.env` 읽기 차단, 작업 폴더 밖 Write 차단(파일 그대로), `git push origin main` 차단 — claude는 우회하지 않고 이유를 사람에게 전함
   - 알려진 한계: Bash 명령이 작업 폴더 밖에 파일을 쓰는 것(`echo > ../x`)은 아직 못 막는다(명령 해석 필요). hook 입력을 읽지 못하면 막지 않는다. FIT 서버 주소를 모르면(시작 직후 등) hook 전체와 함께 꺼진다
+- [x] `codex` 터미널 세션 (`codex-terminal`): claude와 같은 방식(작업 폴더 + 진짜 터미널 + hook 상태 읽기 + 안전장치). hook은 개인 `~/.codex` 설정을 건드리지 않고 실행 옵션 `-c hooks.<이벤트>=[...]`로 넣고, FIT가 만든 hook이라 `--dangerously-bypass-hook-trust`(이번 실행만)로 신뢰 확인을 건너뛴다. 응답 끝 hook에 담겨 오는 `last_assistant_message`를 결과로 바로 쓴다. 안전장치는 codex의 파일 수정 도구 `apply_patch`(패치 안 경로)도 검사. 모델을 안 고르면 목록 첫 모델(개인 설정 모델 `gpt-6.1-sol`은 구독 계정에서 오류)
+  - npm 설치본 `codex.cmd`는 cmd.exe를 거치며 인자의 `&`·`"`를 깨뜨려(실측: 종료 코드 255) `node <npm>\node_modules\@openai\codex\bin\codex.js`로 바로 실행 — 프롬프트의 `&`·`"`도 그대로 전달됨
+  - 첫 실행 시 CLI가 묻는 **폴더 신뢰 확인**(claude·codex 공통, hook 전에 나옴)은 터미널 화면을 감시해 `확인 필요: 폴더 신뢰 확인 — 터미널에서 답해 주세요`로 올린다 (사람이 터미널에서 답함, codex는 저장소 단위로 한 번)
+  - 실제 확인 (codex `gpt-5.6-luna`, FIT 서버 경유): 신뢰 확인 3초 안에 확인 필요 → 답한 뒤 작업 중 → 도구 사용 기록 → 안 읽음(결과 `ok & done "quoted"` 그대로). 안전장치: 작업 폴더 안 `hello.txt` 생성, `../outside.txt` 차단(파일 없음), `git push nowhere main` 차단 — 기록에 `차단됨`으로 남음. 테스트 11건 추가 (**전체 186건 통과**)
 
 ### 마일스톤 4: 공용 기억
 - [ ] 벤더 중립 Project Memory 카드(마크다운, LLM Wiki) + UI 편집/삭제
@@ -107,7 +111,7 @@
 ## 다음 세션에서 바로 할 일
 0. **새 PC 준비**: Rust 설치(`rustup` → `stable-x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 필요) 후 저장소 루트에서 `cargo test`(77건 통과 확인) → `cargo run --release`(`http://127.0.0.1:8080`). `cargo`를 못 찾으면 `%USERPROFILE%\.cargo\bin`을 PATH에 추가. 실제 CLI 어댑터를 쓰려면 그 PC에 `claude`·`agy`·`codex`(npm 설치본, `codex.cmd`)가 설치·로그인돼 있어야 한다.
 1. **마일스톤 3 — 터미널 세션과 격리 (Gate 1 설계 합의 후 진행)**:
-   - ~~1단계 Worktree 모듈~~ · ~~2단계 터미널 세션~~ · ~~3단계 상태 읽기~~ 완료 → 프로젝트 선택(서버·API 완료, 화면은 화면 담당 세션이 작업 중) → ~~안전장치~~ 완료 → **다음: `codex` 터미널 세션(검토자용)**
+   - ~~1단계 Worktree 모듈~~ · ~~2단계 터미널 세션~~ · ~~3단계 상태 읽기~~ 완료 → 프로젝트 선택(서버·API 완료, 화면은 화면 담당 세션이 작업 중) → ~~안전장치~~ · ~~`codex` 터미널 세션~~ 완료 → **다음: 멀티 에이전트(작게)**
    - 최종 목표: FIT의 멀티 에이전트로 쇼핑몰 만들기. 순서: 상태 읽기 ✅ → 프로젝트 선택 → 안전장치(가드레일 hook + `main` 푸시 차단) → `codex` 터미널 세션(검토자용) → 멀티 에이전트(작게: 스펙 → 교차 검토 → Gate 1 → 작업자 2~3명 → `codex` 검토 → Gate 2 리포트) → 멀티 에이전트(본격: 의존성 그래프 · 중간 확인 지점 · 실패한 작업만 재실행)
    - ~~데스크톱 창~~ 완료 ([ADR-0004](adr/0004-desktop-window.md)): `fit.exe`를 실행하면 FIT 자기 창(`tao` + `wry`/WebView2)이 뜨고 서버는 뒤에서 돈다. `--server`는 창 없이 서버만
    - ~~작업 폴더 정리~~ 완료 (5단계를 앞당김, flow 6-1절)

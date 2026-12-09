@@ -177,6 +177,13 @@ sequenceDiagram
 - 상태는 아직 "작업 중 → 끝"뿐이다. 승인 대기·질문을 `확인 필요`로 올리는 건 3단계(CLI hook).
 
 
+**codex 터미널 세션** (`codex-terminal`, `TerminalAgentAdapter::codex`)
+- 실행: `node …\@openai\codex\bin\codex.js [-m <모델>] --dangerously-bypass-hook-trust -c hooks.<이벤트>=[...] … -- <프롬프트>` (npm `.cmd`는 cmd.exe가 인자를 깨뜨려 우회, `npm_shim_target`).
+- hook: `UserPromptSubmit`·`PostToolUse`·`PermissionRequest`·`Stop` → `fit hook`, `PreToolUse`(`Bash`·`apply_patch`) → `fit guard`. codex는 hook 명령을 셸 문자열로 실행하므로(Windows는 PowerShell) `& '경로' '인자'` 꼴로 만든다. 개인 `~/.codex` 설정 파일은 쓰지 않는다.
+- 응답 끝 hook의 `last_assistant_message`를 결과로 바로 쓴다 (claude처럼 대화 기록을 기다리지 않음).
+
+**시작 질문 감시** (claude·codex 공통): 첫 프롬프트 hook이 오기 전(최대 120초) 터미널 화면에 폴더 신뢰 질문이 보이면 `확인 필요`로 올린다. 답은 사람이 터미널에서 한다.
+
 **안전장치** (`control::guard`, `fit.exe guard <작업 폴더> <hook 주소> <토큰>`)
 - claude 설정의 PreToolUse hook(도구: `Write|Edit|MultiEdit|NotebookEdit|Read|Bash|Glob|Grep`)으로 실행된다. FIT 서버를 거치지 않고 규칙 코드가 바로 판단한다 (LLM 판단 아님).
 - 규칙: ① 작업 폴더 밖 파일 수정 금지(`~/.claude`·세션 임시 폴더·시스템 임시 폴더 허용, 읽기는 허용) ② 비밀 파일(`.env`·`.env.*`(`.env.example` 등 제외)·`*.pem`·`*.key`·`id_rsa*`·`id_ed25519*`·`credentials.json`·`.netrc`) 읽기·수정·Bash 명령 금지 ③ `main`/`master`로 직접 push·강제 push 금지.

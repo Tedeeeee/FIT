@@ -1,5 +1,6 @@
 //! 안전장치(가드레일): CLI가 도구를 쓰기 직전(PreToolUse)에 규칙으로 막는다 (마일스톤 3, [ADR-0003](../../docs/adr/0003-terminal-sessions.md)).
-//! - 판단은 LLM이 아니라 이 규칙 코드가 한다. `fit.exe guard`가 claude의 PreToolUse hook으로 실행되어 FIT 서버 없이 바로 판단한다.
+//! - 판단은 LLM이 아니라 이 규칙 코드가 한다. `fit.exe guard`가 claude·codex의 PreToolUse hook으로 실행되어 FIT 서버 없이 바로 판단한다.
+//! - codex는 파일을 `apply_patch`(패치 문자열 안에 경로)로, 셸 명령을 `Bash`로 다룬다.
 //! - 막을 때는 이유를 stderr에 쓰고 종료 코드 2로 끝난다 (claude는 도구를 실행하지 않고 그 이유를 읽는다).
 //! - 규칙
 //!   1. 작업 폴더(worktree) 밖 파일 수정 금지. 단 claude 자기 설정 폴더(`~/.claude`), 세션 임시 폴더, 시스템 임시 폴더는 허용.
@@ -58,12 +59,54 @@ pub fn check(payload: &Value, worktree: &Path) -> Option<String> {
         }
     }
 
+    if tool == "apply_patch"
+        && let Some(patch) = input["command"].as_str()
+    {
+        for path in patch_paths(patch) {
+            if let Some(name) = secret_name(&path) {
+                return Some(format!(
+                    "FIT 안전장치: 비밀 파일({name})은 고칠 수 없습니다. 필요한 값은 사람에게 물어보세요."
+                ));
+            }
+            let target = resolve(&cwd, &path);
+            if !is_allowed_write(&target, worktree, payload) {
+                return Some(format!(
+                    "FIT 안전장치: 작업 폴더 밖 파일은 고칠 수 없습니다 ({}). 이 세션의 작업 폴더는 {} 입니다.",
+                    target.display(),
+                    worktree.display()
+                ));
+            }
+        }
+        return None;
+    }
+
     if tool == "Bash"
         && let Some(command) = input["command"].as_str()
     {
         return check_command(command);
     }
     None
+}
+
+/// codex `apply_patch` 패치가 건드리는 파일 경로들 (`*** Add/Update/Delete File:`, `*** Move to:`).
+pub fn patch_paths(patch: &str) -> Vec<String> {
+    const MARKERS: &[&str] = &[
+        "*** Add File:",
+        "*** Update File:",
+        "*** Delete File:",
+        "*** Move to:",
+    ];
+    patch
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            MARKERS
+                .iter()
+                .find_map(|m| line.strip_prefix(m))
+                .map(|path| path.trim().to_string())
+        })
+        .filter(|path| !path.is_empty())
+        .collect()
 }
 
 /// Bash 명령 검사: 비밀 파일 언급, 위험한 git push.

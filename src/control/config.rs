@@ -251,19 +251,35 @@ impl FitConfig {
         );
         let claude = &self.cli.claude;
         let hooks = HookRegistry::new(fit_data_dir()?.join("hooks"));
-        let mut adapter = TerminalAgentAdapter::claude(
-            &claude.executable,
-            normalize_models(&claude.models),
-            blank_to_none(&claude.default_model),
-            worktrees.clone(),
-            terminals.clone(),
-        )
-        .with_projects(projects.clone());
-        match std::env::current_exe() {
-            Ok(fit_exe) => adapter = adapter.with_hooks(hooks.clone(), fit_exe),
-            Err(e) => tracing::warn!("fit 실행 파일 경로를 몰라 hook 없이 실행합니다: {e}"),
-        }
-        let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(adapter)];
+        let codex = &self.cli.codex;
+        let fit_exe = std::env::current_exe()
+            .inspect_err(|e| tracing::warn!("fit 실행 파일 경로를 몰라 hook 없이 실행합니다: {e}"))
+            .ok();
+        let finish = |adapter: TerminalAgentAdapter| -> Arc<dyn AgentAdapter> {
+            let adapter = adapter.with_projects(projects.clone());
+            Arc::new(match &fit_exe {
+                Some(exe) => adapter.with_hooks(hooks.clone(), exe.clone()),
+                None => adapter,
+            })
+        };
+        let adapters: Vec<Arc<dyn AgentAdapter>> = vec![
+            finish(TerminalAgentAdapter::claude(
+                &claude.executable,
+                normalize_models(&claude.models),
+                blank_to_none(&claude.default_model),
+                worktrees.clone(),
+                terminals.clone(),
+            )),
+            finish(TerminalAgentAdapter::codex(
+                &codex.executable,
+                normalize_models(&codex.models),
+                // 개인 ~/.codex 설정의 모델이 구독 계정에서 안 될 수 있어(실측: gpt-6.1-sol → 오류) 목록 첫 모델을 기본으로.
+                blank_to_none(&codex.default_model)
+                    .or_else(|| normalize_models(&codex.models).into_iter().next()),
+                worktrees.clone(),
+                terminals.clone(),
+            )),
+        ];
         Ok(Some(TerminalSetup {
             adapters,
             worktrees: WorktreeService::new(projects.clone(), terminals),
