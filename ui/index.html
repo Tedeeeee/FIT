@@ -2206,7 +2206,7 @@
       const p = el('p');
       if (nothing) {
         h1.textContent = scopeProject() ? `${scopeProject().name}에서 첫 일을 맡겨 보세요.` : '에이전트에게 첫 일을 맡겨 보세요.';
-        p.textContent = '고른 에이전트가 이 프로젝트 폴더에서 바로 일해요. 따로 하고 싶으면 새 워크트리를 고르면 돼요. 사람이 필요한 순간만 여기로 올라와요.';
+        p.textContent = '고른 에이전트가 이 프로젝트 폴더에서 바로 일해요. 따로 하고 싶으면 워크트리를 만들어 위치에서 고르면 돼요. 사람이 필요한 순간만 여기로 올라와요.';
       } else if (myTurn) {
         h1.append(activeFlows.length ? `세션 ${standalone}개 · 오케스트레이션 ${activeFlows.length}개 중 ` : `세션 ${all.length}개 중 `,
           el('em', null, `${myTurn}건이 내 차례예요.`));
@@ -2319,9 +2319,9 @@
         row.append(el('span', 'no', String(no)), text);
         card.appendChild(row);
       };
-      step(1, '일을 맡겨요', ['맡길 일을 적으면 고른 에이전트가 이 프로젝트 폴더에서 바로 일을 시작해요. 따로 하고 싶으면 "새 워크트리"를 골라요 — 저장소 옆에 워크트리와 브랜치 ', ['fit/<세션ID>'], '를 만들어요.']);
+      step(1, '일을 맡겨요', ['맡길 일을 적으면 고른 에이전트가 이 프로젝트 폴더의 지금 브랜치에서 바로 일을 시작해요. 따로 하고 싶으면 프로젝트 줄의 ', ['+'], '(또는 위치의 "+ 새 워크트리")로 이름 붙인 워크트리를 만들고 위치에서 골라요. 같은 워크트리에서 세션 여러 개가 같이 일할 수 있어요.']);
       step(2, '에이전트가 알아서 일해요', ['에이전트는 터미널에서 자기 도구로 일해요. 사람의 확인이 필요하면 "내 차례"로 올라와요.']);
-      step(3, '보고 정리해요', ['끝나면 변경 사항에서 바뀐 파일과 diff를 봐요. 워크트리였다면 남기기(브랜치에 커밋)나 버리기(워크트리와 브랜치 삭제)를 골라요.']);
+      step(3, '보고 정리해요', ['끝나면 변경 사항에서 바뀐 파일과 diff를 봐요. 다 쓴 워크트리는 사이드바 워크트리 줄을 오른쪽 클릭해 정리해요 (브랜치는 남기거나 같이 지우기).']);
       wrap.appendChild(card);
       return wrap;
     }
@@ -3748,7 +3748,23 @@
         };
       };
       term.write('\x1b[90m터미널 준비 중...\x1b[0m');
-      connect();
+      // 막 시작했거나 이어 간 세션은 서버가 아직 터미널을 등록하기 전이라, 바로 붙으면 404가 나고 콘솔에 오류가 남는다.
+      // 터미널이 뜨면 세션에 작업 폴더(workspacePath)가 채워지므로 그걸 보고, (다시) 시작한 지 1.5초는 기다렸다 붙는다. 최대 15초.
+      const firstTry = Date.now();
+      const justStarted = (s) => {
+        const resumed = [...(s.logs || [])].reverse().find(l => l.eventType === 'Resumed')?.timestamp;
+        const at = Math.max(new Date(s.createdAt).getTime() || 0, resumed ? new Date(resumed).getTime() : 0);
+        return Date.now() - at < 1500;
+      };
+      const waitThenConnect = () => {
+        if (view.closed) return;
+        const s = sessions.get(id);
+        const live = s && (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW');
+        const early = live && (justStarted(s) || !s.workspacePath);
+        if (early && Date.now() - firstTry < 15000) { setTimeout(waitThenConnect, 300); return; }
+        connect();
+      };
+      waitThenConnect();
       return view;
     }
 
