@@ -218,6 +218,127 @@ pub fn claude_hook_settings(fit_exe: &Path, url: &str, token: &str, worktree: &P
     json!({ "hooks": hooks })
 }
 
+/// Antigravity(`agy`)가 작업 폴더에서 읽는 hook 파일 (작업 폴더 기준 상대 경로).
+/// FIT가 세션마다 써 넣고, git 변경·커밋에서는 뺀다([`crate::control::worktree`]).
+pub const AGY_HOOKS_FILE: &str = ".agents/hooks.json";
+/// `hooks.json` 안에서 FIT hook 묶음의 이름.
+pub const AGY_HOOKS_NAME: &str = "fit";
+
+/// FIT가 agy 작업 폴더의 `.agents/hooks.json`에 넣는 hook 묶음 (사용자 전체 설정은 건드리지 않는다).
+/// - 모든 hook은 `fit.exe agy-hook <작업 폴더> <주소> <토큰>`을 실행한다: 안전장치 판단 + FIT에 상태 전달.
+/// - agy는 hook 명령을 `cmd /c`에 넘길 때 스스로 한 번 감싼다. 바깥을 또 감싸면 경로가 깨져 hook이 실패하고,
+///   agy는 hook이 실패하면 **도구를 그냥 실행한다**. 그래서 각 인자만 따옴표로 감싼다.
+pub fn agy_hook_spec(fit_exe: &Path, url: &str, token: &str, worktree: &Path) -> Value {
+    let quote = |s: &str| format!("\"{s}\"");
+    let command = format!(
+        "{} agy-hook {} {} {}",
+        quote(&fit_exe.to_string_lossy()),
+        quote(&worktree.to_string_lossy()),
+        quote(url),
+        quote(token)
+    );
+    let handler = json!({ "type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECS });
+    json!({
+        "PreInvocation": [handler],
+        "Stop": [handler],
+        "PreToolUse": [{ "matcher": "*", "hooks": [handler] }],
+        "PostToolUse": [{ "matcher": "*", "hooks": [handler] }],
+    })
+}
+
+/// agy 도구 호출(`toolCall`)을 claude 모양(`tool_name`, `tool_input`)으로 바꾼다 — 안전장치와 상태 읽기를 그대로 쓰기 위해.
+pub fn agy_tool_as_claude(tool_call: &Value) -> (String, Value) {
+    let name = tool_call["name"].as_str().unwrap_or_default();
+    let args = &tool_call["args"];
+    let path = [
+        "Path",
+        "TargetFile",
+        "AbsolutePath",
+        "FilePath",
+        "File",
+        "path",
+        "file_path",
+    ]
+    .iter()
+    .find_map(|key| args[*key].as_str());
+    let lower = name.to_ascii_lowercase();
+    if let Some(command) = args["CommandLine"].as_str().or(args["command"].as_str()) {
+        return ("Bash".to_string(), json!({ "command": command }));
+    }
+    if let Some(path) = path {
+        let writes = ["write", "edit", "replace", "delete", "move", "create"]
+            .iter()
+            .any(|w| lower.contains(w));
+        let tool = if writes { "Write" } else { "Read" };
+        return (tool.to_string(), json!({ "file_path": path }));
+    }
+    (name.to_string(), args.clone())
+}
+
+/// agy hook 입력을 FIT가 받는 claude 모양 hook으로 바꾼다. FIT에 알릴 필요가 없는 hook이면 None.
+/// - 첫 모델 호출 전(`PreInvocation`, `invocationNum` 0) → 턴 시작, 도구 실행 뒤 → 도구 기록,
+///   멈춤(`Stop`) → 턴 끝(대화 기록 파일의 마지막 답을 담는다).
+pub fn agy_to_claude(payload: &Value) -> Option<Value> {
+    let (tool_name, tool_input) = agy_tool_as_claude(&payload["toolCall"]);
+    let mut out = match payload["hookEventName"].as_str()? {
+        "PreInvocation" if payload["invocationNum"].as_u64() == Some(0) => {
+            json!({ "hook_event_name": "UserPromptSubmit" })
+        }
+        "PostToolUse" => json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": tool_name,
+            "tool_input": tool_input,
+            "tool_use_id": payload["toolCall"]["id"],
+        }),
+        "PreToolUse" => json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool_name,
+            "tool_input": tool_input,
+            "tool_use_id": payload["toolCall"]["id"],
+        }),
+        "Stop" if payload["fullyIdle"].as_bool() != Some(false) => {
+            let message = payload["transcriptPath"]
+                .as_str()
+                .and_then(|path| agy_last_answer(Path::new(path)));
+            json!({ "hook_event_name": "Stop", "last_assistant_message": message })
+        }
+        _ => return None,
+    };
+    if let Some(cwd) = payload["cwd"].as_str() {
+        out["cwd"] = json!(cwd);
+    }
+    Some(out)
+}
+
+/// 대화 기록 파일의 끝부분 (긴 기록은 마지막 [`TRANSCRIPT_TAIL`]만).
+fn read_tail(transcript: &Path) -> Option<String> {
+    let mut file = fs::File::open(transcript).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TRANSCRIPT_TAIL)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// agy 대화 기록(`transcript_full.jsonl`)의 마지막 모델 답 (`PLANNER_RESPONSE`).
+pub fn agy_last_answer(transcript: &Path) -> Option<String> {
+    let text = read_tail(transcript)?;
+    text.lines().rev().find_map(|line| {
+        let entry: Value = serde_json::from_str(line).ok()?;
+        (entry["type"] == "PLANNER_RESPONSE" && entry["source"] == "MODEL")
+            .then(|| {
+                entry["content"]
+                    .as_str()
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .filter(|t| !t.is_empty())
+            .map(|t| abbreviate(&t, FINAL_MESSAGE_LIMIT))
+    })
+}
+
 /// 응답 끝 hook에 담겨 온 마지막 답변 (codex의 `last_assistant_message`). claude는 담아 보내지 않는다.
 pub fn payload_final_message(payload: &Value) -> Option<String> {
     payload["last_assistant_message"]
@@ -430,13 +551,7 @@ pub fn wait_final_message(transcript: &Path, wait: Duration) -> Option<String> {
 /// 대화 기록(JSONL) 끝부분에서 **마지막 사용자 프롬프트 뒤의** 마지막 assistant 텍스트를 찾는다.
 /// 프롬프트 뒤에 답변이 아직 없으면(기록이 덜 써졌으면) None.
 pub fn last_assistant_text(transcript: &Path) -> Option<String> {
-    let mut file = fs::File::open(transcript).ok()?;
-    let len = file.metadata().ok()?.len();
-    let start = len.saturating_sub(TRANSCRIPT_TAIL);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
+    let text = read_tail(transcript)?;
     for line in text.lines().rev() {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;

@@ -214,7 +214,24 @@ sequenceDiagram
 - 세션이 실패·취소되거나 확인 필요면 흐름의 `attention`에 적어 사람에게 알린다. 흐름 취소·Gate 2 결정 시 흐름의 세션을 모두 취소(터미널 종료)한다.
 - 모든 세션은 흐름 시작 때의 커밋(`baseRef`)에서 작업 폴더를 만든다.
 
-## 6-4. ACP 세션 (`agy-acp`, `control::adapter::acp`)
+## 6-4. Antigravity 터미널 세션 (`agy-terminal`)
+
+```
+세션 시작 ─▶ worktree 만들기 ─▶ <worktree>/.agents/hooks.json 에 FIT hook 묶음 "fit" 쓰기
+          ─▶ 진짜 터미널에서 `agy --model <모델> -i <프롬프트>` (이어 가기: `agy --continue`)
+agy hook (모두 `fit.exe agy-hook <작업 폴더> <주소> <토큰>`, stdin = agy hook 입력)
+   PreInvocation(0번째) ─▶ 턴 시작
+   PreToolUse ─▶ guard::decide ─▶ allow / deny(+FIT에 차단 기록) / force_ask(+FIT에 확인 필요)
+   PostToolUse ─▶ 도구 기록
+   Stop(fullyIdle) ─▶ 턴 끝 (transcript_full.jsonl 마지막 PLANNER_RESPONSE = 최종 답)
+```
+
+- agy 도구 → Claude 모양: `CommandLine`이 있으면 Bash, 경로 인자가 있으면 이름에 write/edit/replace/delete/move/create가 들어가면 Write, 아니면 Read.
+- hook 파일은 `worktree::FIT_SESSION_FILES`로 변경 보기·커밋·작업 상태에서 뺀다.
+- agy는 hook이 **실패하면 그냥 진행**한다 — 명령 줄 따옴표가 깨지지 않게 주의(바깥은 agy가 감싼다).
+- 신뢰 안 한 폴더에서는 시작 때 작업 폴더 hook을 읽지 않는다 → 신뢰 질문에 답한 첫 턴은 hook 없이 돈다.
+
+## 6-5. ACP 세션 (`agy-acp`, `control::adapter::acp`) — 목록에서 뺌, 코드만 남김
 
 ```
 세션 시작 ─▶ worktree 만들기 ─▶ `agy acp` 띄우기 (표준 입출력 = JSON-RPC, 한 줄에 메시지 하나)
@@ -230,7 +247,7 @@ sequenceDiagram
 - 묻지 않고 쓴 파일(agy 신뢰 폴더 안)이 작업 폴더·임시 폴더·`~/.gemini` 밖이거나 비밀 파일이면 `session/cancel`로 턴을 멈추고 `NeedsUserInput`(확인 필요)으로 알린다. 멈춘 턴은 안 읽음으로 바꾸지 않는다.
 - 일하는 중이거나 허락을 기다리는 중에는 새 메시지를 받지 않는다(400).
 
-## 6-5. 관제실 화면 구성 (`ui/index.html`)
+## 6-6. 관제실 화면 구성 (`ui/index.html`)
 
 원칙: **사람이 필요한 것만 눈에 띄게.** 주황색은 `내 차례`(확인 필요)에만 쓰고, 나머지는 회색 톤으로 둔다.
 

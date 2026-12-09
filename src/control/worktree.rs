@@ -203,10 +203,13 @@ impl WorktreeManager {
     pub fn status(&self, worktree: &Worktree) -> Result<WorktreeStatus, String> {
         let exists = worktree.path.is_dir();
         let dirty = exists
-            && !git(&worktree.path, &["status", "--porcelain"])
-                .map_err(|e| format!("작업 상태를 읽지 못했습니다: {e}"))?
-                .trim()
-                .is_empty();
+            && !git(
+                &worktree.path,
+                &with_fit_files_hidden(&["status", "--porcelain"]),
+            )
+            .map_err(|e| format!("작업 상태를 읽지 못했습니다: {e}"))?
+            .trim()
+            .is_empty();
         let range = format!("{}..{}", worktree.base_commit, worktree.branch);
         let commits_ahead = git(&self.repo_root, &["rev-list", "--count", &range])
             .map_err(|e| format!("커밋 수를 세지 못했습니다: {e}"))?
@@ -241,12 +244,12 @@ impl WorktreeManager {
         mark_untracked(worktree)?;
         let output = git(
             &worktree.path,
-            &[
+            &with_fit_files_hidden(&[
                 "diff",
                 "--name-status",
                 "--no-renames",
                 &worktree.base_commit,
-            ],
+            ]),
         )
         .map_err(|e| format!("변경 파일 목록을 읽지 못했습니다: {e}"))?;
         Ok(output
@@ -262,8 +265,11 @@ impl WorktreeManager {
     /// 기준 커밋 이후의 전체 변경 내용 (unified diff).
     pub fn diff(&self, worktree: &Worktree) -> Result<String, String> {
         mark_untracked(worktree)?;
-        git(&worktree.path, &["diff", &worktree.base_commit])
-            .map_err(|e| format!("변경 내용을 읽지 못했습니다: {e}"))
+        git(
+            &worktree.path,
+            &with_fit_files_hidden(&["diff", &worktree.base_commit]),
+        )
+        .map_err(|e| format!("변경 내용을 읽지 못했습니다: {e}"))
     }
 
     /// 커밋 안 된 변경을 커밋해 브랜치에 남기고 worktree 폴더만 정리한다.
@@ -279,12 +285,15 @@ impl WorktreeManager {
 
     /// 커밋 안 한 변경(새 파일 포함)을 모두 커밋한다. 커밋했으면 true, 바뀐 게 없으면 false.
     pub fn commit_all(&self, worktree: &Worktree, message: &str) -> Result<bool, String> {
-        git(&worktree.path, &["add", "-A"])
+        git(&worktree.path, &with_fit_files_hidden(&["add", "-A"]))
             .map_err(|e| format!("변경을 커밋 대상으로 올리지 못했습니다: {e}"))?;
-        let dirty = !git(&worktree.path, &["status", "--porcelain"])
-            .map_err(|e| format!("작업 상태를 읽지 못했습니다: {e}"))?
-            .trim()
-            .is_empty();
+        let dirty = !git(
+            &worktree.path,
+            &with_fit_files_hidden(&["status", "--porcelain"]),
+        )
+        .map_err(|e| format!("작업 상태를 읽지 못했습니다: {e}"))?
+        .trim()
+        .is_empty();
         if dirty {
             git(&worktree.path, &["commit", "--no-verify", "-m", message])
                 .map_err(|e| format!("변경을 커밋하지 못했습니다: {e}"))?;
@@ -500,14 +509,30 @@ pub enum MergeOutcome {
     Conflict(Vec<String>),
 }
 
+/// FIT가 세션마다 작업 폴더에 써 넣는 파일 (agy hook 설정). 변경 보기·커밋에서 뺀다.
+/// 저장소가 원래 이 파일을 갖고 있으면 에이전트가 고친 내용도 함께 빠진다 (드문 경우라 받아들임).
+pub const FIT_SESSION_FILES: &[&str] = &[crate::control::hooks::AGY_HOOKS_FILE];
+
+/// git 명령 뒤에 "FIT 파일 빼고 전부" 경로 조건을 붙인다.
+fn with_fit_files_hidden(args: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    out.push("--".to_string());
+    out.push(".".to_string());
+    out.extend(FIT_SESSION_FILES.iter().map(|f| format!(":(exclude){f}")));
+    out
+}
+
 fn mark_untracked(worktree: &Worktree) -> Result<(), String> {
-    git(&worktree.path, &["add", "-A", "--intent-to-add"])
-        .map(|_| ())
-        .map_err(|e| format!("새 파일을 확인하지 못했습니다: {e}"))
+    git(
+        &worktree.path,
+        &with_fit_files_hidden(&["add", "-A", "--intent-to-add"]),
+    )
+    .map(|_| ())
+    .map_err(|e| format!("새 파일을 확인하지 못했습니다: {e}"))
 }
 
 /// `dir`에서 git을 실행해 표준 출력을 돌려준다. 실패하면 git의 오류 문구를 돌려준다.
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+fn git<S: AsRef<std::ffi::OsStr>>(dir: &Path, args: &[S]) -> Result<String, String> {
     let output = Command::new("git")
         .args(["-c", "core.quotepath=false"])
         .args(args)

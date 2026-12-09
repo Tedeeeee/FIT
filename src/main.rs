@@ -71,6 +71,10 @@ fn main() -> ExitCode {
         run_hook(&raw[1..]);
         return ExitCode::SUCCESS;
     }
+    if raw.first().map(String::as_str) == Some("agy-hook") {
+        run_agy_hook(&raw[1..]);
+        return ExitCode::SUCCESS;
+    }
     if raw.first().map(String::as_str) == Some("guard") {
         run_guard(&raw[1..]);
         return ExitCode::SUCCESS;
@@ -126,6 +130,58 @@ fn run_hook(args: &[String]) {
     let mut body = Vec::new();
     if std::io::stdin().read_to_end(&mut body).is_ok() {
         let _ = fit::control::hooks::forward_hook(url, token, &body);
+    }
+}
+
+/// Antigravity(`agy`) hook: `<작업 폴더> <hook 주소> <토큰>`. stdin의 agy hook 입력을 읽어
+/// - 도구 사용 직전(PreToolUse)이면 안전장치로 판단해 agy에 답한다: 막음 → `deny`, 사람 확인 → `force_ask`
+///   (agy가 터미널에서 묻고 FIT는 "확인 필요"), 그 밖 → `allow`. agy가 따로 묻지 않게 FIT가 모두 정한다.
+/// - 그 밖의 hook은 `{}`로 답하고, FIT에 필요한 것만 claude 모양으로 바꿔 보낸다.
+/// - 입력을 못 읽으면 `{}` (agy는 hook 오류면 그냥 진행한다).
+fn run_agy_hook(args: &[String]) {
+    use fit::control::guard::GuardDecision;
+    use fit::control::hooks::{GUARD_BLOCKED_EVENT, agy_to_claude, forward_hook};
+    use std::io::Read;
+    let (Some(worktree), Some(url), Some(token)) = (args.first(), args.get(1), args.get(2)) else {
+        println!("{{}}");
+        return;
+    };
+    let mut body = Vec::new();
+    let payload = std::io::stdin()
+        .read_to_end(&mut body)
+        .ok()
+        .and_then(|_| serde_json::from_slice::<serde_json::Value>(&body).ok());
+    let Some(mut claude) = payload.as_ref().and_then(agy_to_claude) else {
+        println!("{{}}");
+        return;
+    };
+    let forward = |payload: &serde_json::Value| {
+        let _ = forward_hook(url, token, payload.to_string().as_bytes());
+    };
+    if claude["hook_event_name"] != "PreToolUse" {
+        println!("{{}}");
+        forward(&claude);
+        return;
+    }
+    let reply = |decision: &str, reason: &str| {
+        println!(
+            "{}",
+            serde_json::json!({ "decision": decision, "reason": reason })
+        );
+    };
+    match fit::control::guard::decide(&claude, std::path::Path::new(worktree)) {
+        GuardDecision::Pass => reply("allow", ""),
+        GuardDecision::Block(reason) => {
+            reply("deny", &reason);
+            claude["hook_event_name"] = GUARD_BLOCKED_EVENT.into();
+            claude["fit_reason"] = reason.into();
+            forward(&claude);
+        }
+        GuardDecision::Ask(reason) => {
+            reply("force_ask", &reason);
+            claude["hook_event_name"] = "PermissionRequest".into();
+            forward(&claude);
+        }
     }
 }
 

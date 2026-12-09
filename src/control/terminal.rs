@@ -106,7 +106,7 @@ impl Terminal {
         let pair = native_pty_system()
             .openpty(size)
             .map_err(|e| format!("터미널(PTY)을 열지 못했습니다: {e}"))?;
-        let mut command = CommandBuilder::new(&spec.program);
+        let mut command = CommandBuilder::new(resolve_program(&spec.program));
         command.args(&spec.args);
         command.cwd(&spec.cwd);
         for (key, value) in &spec.env {
@@ -365,4 +365,40 @@ fn pty_size(cols: u16, rows: u16) -> Result<PtySize, String> {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 이름만 준 실행 파일을 PATH에서 찾아 전체 경로로 바꾼다 (못 찾으면 그대로).
+/// - PTY 라이브러리는 PATH에서 같은 이름의 **폴더**(예: `AppData\Local\agy`)도 실행 파일로 잡아 실행에 실패한다.
+///   여기서는 파일만 보고, Windows면 `PATHEXT` 확장자(.exe, .cmd 등)도 붙여 본다.
+pub fn resolve_program(program: &str) -> std::ffi::OsString {
+    let path = std::path::Path::new(program);
+    if path.components().count() > 1 {
+        return program.into();
+    }
+    let Some(dirs) = std::env::var_os("PATH") else {
+        return program.into();
+    };
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.CMD;.BAT".to_string())
+            .split(';')
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for dir in std::env::split_paths(&dirs) {
+        let bare = dir.join(program);
+        if bare.is_file() && (!cfg!(windows) || path.extension().is_some()) {
+            return bare.into_os_string();
+        }
+        for ext in &exts {
+            let candidate = dir.join(format!("{program}{ext}"));
+            if candidate.is_file() {
+                return candidate.into_os_string();
+            }
+        }
+    }
+    program.into()
 }

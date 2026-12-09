@@ -12,8 +12,9 @@ pub use acp::{AcpAgentAdapter, AcpLauncher, AcpProcess, split_model};
 pub use cli::CliAgentAdapter;
 pub use demo::DemoHarnessAdapter;
 pub use terminal::{
-    CODEX_NPM_SCRIPT, HookStyle, TerminalAgentAdapter, claude_args, claude_resume_args, codex_args,
-    codex_resume_args, npm_shim_target, startup_question,
+    CODEX_NPM_SCRIPT, HookStyle, TerminalAgentAdapter, agy_args, agy_resume_args, claude_args,
+    claude_resume_args, codex_args, codex_resume_args, npm_shim_target, startup_question,
+    write_agy_hooks,
 };
 
 use super::model::AutonomyLevel;

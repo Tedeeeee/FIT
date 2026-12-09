@@ -15,7 +15,9 @@ use std::sync::Arc;
 use chrono::Utc;
 
 use super::{AdapterRun, AgentAdapter};
-use crate::control::hooks::{HookRegistry, codex_hook_args};
+use crate::control::hooks::{
+    AGY_HOOKS_FILE, AGY_HOOKS_NAME, HookRegistry, agy_hook_spec, codex_hook_args,
+};
 use crate::control::projects::ProjectRegistry;
 use crate::control::terminal::{Terminal, TerminalOutcome, TerminalRegistry, TerminalSpec};
 use crate::control::worktree::{Worktree, WorktreeManager};
@@ -50,6 +52,8 @@ pub enum HookStyle {
     Claude,
     /// `--dangerously-bypass-hook-trust -c hooks.<이벤트>=[...]`
     Codex,
+    /// 작업 폴더의 `.agents/hooks.json` (agy는 실행 옵션으로 hook을 받지 않는다)
+    Antigravity,
 }
 
 /// CLI에 FIT hook을 넣기 위한 것: hook 수신처와 hook이 실행할 `fit.exe` 경로.
@@ -182,6 +186,80 @@ impl TerminalAgentAdapter {
             TerminalSpec::new(&program, args, worktree.path.clone())
         })
     }
+
+    /// Antigravity(`agy`)를 터미널로 띄우는 어댑터. 모델은 `--model`(`gemini-4-hydrogen-low`처럼 생각 수준까지 한 이름),
+    /// 첫 프롬프트는 `-i`(대화를 이어 갈 수 있는 화면으로 시작). hook은 작업 폴더의 `.agents/hooks.json`으로 넣는다.
+    pub fn antigravity(
+        executable: &str,
+        models: Vec<String>,
+        default_model: Option<String>,
+        worktrees: Arc<WorktreeManager>,
+        terminals: Arc<TerminalRegistry>,
+    ) -> Self {
+        let executable = executable.to_string();
+        let resume_executable = executable.clone();
+        Self::new(
+            "agy-terminal",
+            "Antigravity",
+            "세션마다 worktree를 만들고 agy를 진짜 터미널로 실행 (구독 로그인 사용, 추가 API 과금 없음)",
+            worktrees,
+            terminals,
+            move |run, worktree| {
+                TerminalSpec::new(
+                    &executable,
+                    agy_args(run.model.as_deref(), &run.prompt),
+                    worktree.path.clone(),
+                )
+            },
+        )
+        .with_models(models, default_model)
+        .with_hook_style(HookStyle::Antigravity)
+        .with_resume(move |run, worktree| {
+            TerminalSpec::new(
+                &resume_executable,
+                agy_resume_args(run.model.as_deref()),
+                worktree.path.clone(),
+            )
+        })
+    }
+}
+
+/// `agy [--model <모델>] -i <프롬프트>`.
+pub fn agy_args(model: Option<&str>, prompt: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+        args.push("--model".to_string());
+        args.push(model.to_string());
+    }
+    args.push("-i".to_string());
+    args.push(prompt.to_string());
+    args
+}
+
+/// `agy --continue [--model <모델>]`: 지금 폴더의 가장 최근 대화를 이어 간다.
+pub fn agy_resume_args(model: Option<&str>) -> Vec<String> {
+    let mut args = vec!["--continue".to_string()];
+    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+        args.push("--model".to_string());
+        args.push(model.to_string());
+    }
+    args
+}
+
+/// 작업 폴더의 `.agents/hooks.json`에 FIT hook 묶음을 넣는다. 저장소에 이미 그 파일이 있으면 FIT 묶음만 더한다.
+pub fn write_agy_hooks(worktree: &Path, spec: serde_json::Value) -> Result<(), String> {
+    let path = worktree.join(AGY_HOOKS_FILE);
+    let mut hooks = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    hooks[AGY_HOOKS_NAME] = spec;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("hook 폴더를 만들지 못했습니다: {e}"))?;
+    }
+    let text = serde_json::to_string_pretty(&hooks).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("hook 파일을 쓰지 못했습니다: {e}"))
 }
 
 /// 시작 질문을 지켜보는 시간.
@@ -470,6 +548,17 @@ impl TerminalAgentAdapter {
                 let url = format!("{base}/api/hooks/{}", run.session_id);
                 codex_hook_args(&hooks.fit_exe, &url, &token, worktree)
             })),
+            HookStyle::Antigravity => match hooks.registry.base_url() {
+                None => Ok(None),
+                Some(base) => {
+                    let url = format!("{base}/api/hooks/{}", run.session_id);
+                    write_agy_hooks(
+                        worktree,
+                        agy_hook_spec(&hooks.fit_exe, &url, &token, worktree),
+                    )
+                    .map(|()| Some(Vec::new()))
+                }
+            },
         };
         match prepared {
             Ok(Some(args)) => Some(args),

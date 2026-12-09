@@ -387,7 +387,10 @@ fn is_allowed_write(target: &Path, worktree: &Path, payload: &Value) -> bool {
         allowed.push(PathBuf::from(scratch));
     }
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        allowed.push(PathBuf::from(home).join(".claude"));
+        let home = PathBuf::from(home);
+        allowed.push(home.join(".claude"));
+        // agy가 계획·메모(artifact)를 쓰는 대화별 폴더. hook 설정(`~/.gemini/config`)은 허용하지 않는다.
+        allowed.push(home.join(".gemini").join("antigravity-cli").join("brain"));
     }
     allowed.iter().any(|root| is_within(target, root))
 }

@@ -12,9 +12,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::adapter::{
-    AcpAgentAdapter, AgentAdapter, CliAgentAdapter, DemoHarnessAdapter, TerminalAgentAdapter,
-};
+use super::adapter::{AgentAdapter, CliAgentAdapter, DemoHarnessAdapter, TerminalAgentAdapter};
 use super::hooks::HookRegistry;
 use super::projects::ProjectRegistry;
 use super::terminal::TerminalRegistry;
@@ -281,15 +279,15 @@ impl FitConfig {
                 worktrees.clone(),
                 terminals.clone(),
             )),
-            Arc::new(
-                AcpAgentAdapter::antigravity(
-                    &self.cli.agy.executable,
-                    normalize_models(&self.cli.agy.models),
-                    blank_to_none(&self.cli.agy.default_model),
-                    worktrees.clone(),
-                )
-                .with_projects(projects.clone()),
-            ),
+            // Antigravity도 claude·codex처럼 터미널 + hook(작업 폴더의 `.agents/hooks.json`).
+            // 메시지 방식(`AcpAgentAdapter`)은 코드만 남겨 둔다.
+            finish(TerminalAgentAdapter::antigravity(
+                &self.cli.agy.executable,
+                normalize_models(&self.cli.agy.models),
+                blank_to_none(&self.cli.agy.default_model),
+                worktrees.clone(),
+                terminals.clone(),
+            )),
         ];
         Ok(Some(TerminalSetup {
             adapters,
