@@ -534,11 +534,16 @@ impl AgentAdapter for TerminalAgentAdapter {
         let (worktree, mut spec) = match (run.workspace, run.resume) {
             (WorkspaceKind::Original, resume) => {
                 // 원본 폴더에서 바로: 작업 폴더를 만들지 않고 저장소 폴더·지금 브랜치 그대로.
+                // git이 아닌 폴더면 커밋·브랜치가 없다 (branch는 빈 글).
                 let (commit, branch) = manager.head()?;
                 let worktree = Worktree {
                     session_id: run.session_id.clone(),
                     path: manager.repo_root().to_path_buf(),
-                    branch: branch.clone().unwrap_or_else(|| "HEAD".to_string()),
+                    branch: match (&branch, manager.is_git()) {
+                        (Some(b), _) => b.clone(),
+                        (None, true) => "HEAD".to_string(),
+                        (None, false) => String::new(),
+                    },
                     base_commit: commit,
                     base_branch: branch,
                 };
@@ -569,7 +574,7 @@ impl AgentAdapter for TerminalAgentAdapter {
         };
         (run.on_workspace)(WorkspaceInfo {
             path: worktree.path.clone(),
-            branch: Some(worktree.branch.clone()),
+            branch: Some(worktree.branch.clone()).filter(|b| !b.is_empty()),
             base_commit: worktree.base_commit.clone(),
         });
         let hooked = self.prepare_hooks(&run, &worktree.path, manager.worktrees_dir());
@@ -604,6 +609,9 @@ impl AgentAdapter for TerminalAgentAdapter {
         let outcome = terminal.wait(&run.cancel);
         self.release_hooks(&run.session_id);
         let location = match run.workspace {
+            WorkspaceKind::Original if worktree.branch.is_empty() => {
+                format!("폴더: {}", worktree.path.display())
+            }
             WorkspaceKind::Original => format!(
                 "원본 폴더: {} (브랜치 {})",
                 worktree.path.display(),
@@ -705,8 +713,10 @@ impl TerminalAgentAdapter {
                     let url = format!("{base}/api/hooks/{}", run.session_id);
                     // hook 파일은 폴더마다 하나(원본 폴더는 여러 세션이 같이 쓴다)라 세션 정보는 환경값으로 넘긴다.
                     write_agy_hooks(worktree, agy_hook_spec(&hooks.fit_exe)).map(|()| {
-                        if let Err(e) =
-                            crate::control::worktree::exclude_locally(worktree, AGY_HOOKS_FILE)
+                        // git이 아닌 폴더는 숨길 git이 없다.
+                        if worktree.join(".git").exists()
+                            && let Err(e) =
+                                crate::control::worktree::exclude_locally(worktree, AGY_HOOKS_FILE)
                         {
                             tracing::warn!("agy hook 파일을 git에서 숨기지 못했습니다: {e}");
                         }

@@ -359,3 +359,47 @@ fn agy_hook은_fit가_넣은_환경값으로_세션을_알고_없으면_아무�
         "사람이 그 폴더에서 agy를 직접 띄우면 FIT hook은 끼어들지 않는다"
     );
 }
+
+#[test]
+fn git이_아닌_폴더에서도_단일_세션은_그_폴더에서_돌고_브랜치는_없다() {
+    let plain_dir = TempDir::new().unwrap();
+    let worktrees_dir = TempDir::new().unwrap();
+    let plain = Repo {
+        repo: dunce::canonicalize(plain_dir.path()).unwrap(),
+        worktrees: worktrees_dir.path().join("sessions"),
+        _dirs: (plain_dir, worktrees_dir),
+    };
+    let terminals = TerminalRegistry::new();
+    let command = if cfg!(windows) { "cd" } else { "pwd" };
+    let manager = SessionManager::new(
+        vec![adapter(&plain, terminals.clone(), command)],
+        noop_listener(),
+        noop_broadcaster(),
+    );
+
+    let started = start(&manager, None, None);
+    let done = wait_until(&manager, &started.id, |s| {
+        s.status == SessionStatus::Unread && !s.running
+    });
+
+    assert_eq!(done.workspace, WorkspaceKind::Original);
+    assert_eq!(
+        done.workspace_path.as_deref().map(PathBuf::from),
+        Some(plain.repo.clone())
+    );
+    assert_eq!(done.branch, None, "git이 아니면 브랜치가 없다");
+    assert_eq!(done.base_commit.as_deref(), Some(""));
+    assert!(!plain.worktrees.exists(), "워크트리를 만들지 않는다");
+
+    let worktree = start(&manager, Some(WorkspaceKind::Worktree), None);
+    let failed = wait_until(&manager, &worktree.id, |s| {
+        s.status == SessionStatus::Failed
+    });
+    assert!(
+        failed
+            .attention_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("git 저장소가 아닌 폴더")),
+        "{failed:?}"
+    );
+}

@@ -119,6 +119,7 @@ CLI 내장 도구는 FIT 보안 훅을 거치지 않으므로 **겹겹이 막는
 | 정리 | 없음 (작업 폴더 목록에 안 나옴 — 버리기 불가) | 남기기·버리기 |
 | 같이 쓰기 | 같은 원본에서 이미 도는 세션이 있으면 새 세션 기록에 `SharedOriginal` 경고 | 세션마다 따로 |
 
+- **git이 아닌 폴더**도 프로젝트로 추가된다 (`/api/projects`의 `git: false`). 그 폴더에서 바로 일하는 단일 세션만 되고 워크트리·오케스트레이션은 거절(400), 바뀐 것 보기는 없음(404), 브랜치는 null·시작 커밋은 빈 글. 프로젝트 목록의 `branch`는 지금 체크아웃된 브랜치(목록을 줄 때마다 읽음)라 화면은 "원본" 대신 브랜치 이름을 보여 준다.
 - 세션 정보: `workspace`, `workspacePath`, `branch`, `baseCommit`(터미널이 시작될 때 채움), `conversationId`(hook 입력의 `session_id`, agy는 `conversationId`).
 - 이어 가기는 대화 ID를 알면 그 대화를 연다 — `claude --resume <ID>`, `codex resume <ID>`, `agy --conversation <ID>`. 모르면 그 폴더의 가장 최근 대화(`--continue`·`resume --last`). 원본 폴더는 여러 세션이 같이 쓰므로 ID가 중요하다.
 - agy hook 파일(`.agents/hooks.json`)은 폴더마다 하나라 세션 정보를 **환경값**(`FIT_HOOK_URL`·`FIT_HOOK_TOKEN`·`FIT_WORKSPACE`)으로 넘긴다. 환경값이 없으면(사람이 직접 띄운 agy) hook은 아무것도 안 한다. 파일은 저장소의 로컬 무시 목록(`.git/info/exclude`)에 넣어 git에 안 보인다.

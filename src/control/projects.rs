@@ -23,8 +23,14 @@ pub struct Project {
     pub id: String,
     /// 화면에 보여 줄 이름 (저장소 폴더 이름)
     pub name: String,
-    /// 저장소 최상위 폴더
+    /// 저장소 최상위 폴더 (git이 아니면 고른 폴더)
     pub path: PathBuf,
+    /// git 저장소인지. 아니면 원본 폴더 세션만 된다.
+    #[serde(default)]
+    pub git: bool,
+    /// 지금 체크아웃된 브랜치 (목록을 줄 때마다 새로 읽는다). git이 아니거나 브랜치가 아니면 None.
+    #[serde(default)]
+    pub branch: Option<String>,
 }
 
 /// 찾은 저장소 (아직 프로젝트 목록에 없음)
@@ -76,7 +82,8 @@ impl ProjectRegistry {
         worktrees_root: PathBuf,
         store: Option<PathBuf>,
     ) -> Arc<Self> {
-        let default = project_for(default_manager.repo_root(), &[]);
+        let mut default = project_for(default_manager.repo_root(), &[]);
+        default.git = default_manager.is_git();
         let registry = Self {
             default_id: default.id.clone(),
             entries: Mutex::new(vec![Entry {
@@ -116,7 +123,15 @@ impl ProjectRegistry {
     }
 
     pub fn list(&self) -> Vec<Project> {
-        self.lock().iter().map(|e| e.project.clone()).collect()
+        self.lock()
+            .iter()
+            .map(|e| {
+                let mut project = e.project.clone();
+                project.git = e.manager.is_git();
+                project.branch = e.manager.head().ok().and_then(|(_, branch)| branch);
+                project
+            })
+            .collect()
     }
 
     /// git 저장소 폴더를 프로젝트로 추가한다. 이미 있는 저장소면 그 프로젝트를 돌려준다.
@@ -220,9 +235,11 @@ impl ProjectRegistry {
             return Ok(existing.project.clone());
         }
         let taken: Vec<String> = entries.iter().map(|e| e.project.id.clone()).collect();
-        let project = project_for(&repo_root, &taken);
+        let mut project = project_for(&repo_root, &taken);
         let manager = WorktreeManager::new(&repo_root, &self.worktrees_root.join(&project.id))
             .map_err(ProjectError::BadRequest)?;
+        project.git = manager.is_git();
+        project.branch = manager.head().ok().and_then(|(_, branch)| branch);
         if let Err(e) = manager.prune() {
             tracing::warn!(
                 "사라진 워크트리 기록을 정리하지 못했습니다 ({}): {e}",
@@ -462,5 +479,7 @@ fn project_for(repo_root: &Path, taken: &[String]) -> Project {
         id,
         name,
         path: repo_root.to_path_buf(),
+        git: false,
+        branch: None,
     }
 }

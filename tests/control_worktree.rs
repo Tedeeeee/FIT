@@ -264,16 +264,19 @@ fn 세션_id에_경로나_브랜치를_벗어나는_문자가_있으면_거절�
 }
 
 #[test]
-fn git_저장소가_아니면_만들_수_없다() {
+fn git_저장소가_아니면_git_기능만_끄고_워크트리는_만들지_않는다() {
     let plain = TempDir::new().unwrap();
     let worktrees = TempDir::new().unwrap();
 
-    let error = match WorktreeManager::new(plain.path(), worktrees.path()) {
-        Ok(_) => panic!("git 저장소가 아닌데 만들어졌다"),
-        Err(e) => e,
-    };
+    let manager = WorktreeManager::new(plain.path(), worktrees.path()).unwrap();
 
-    assert!(error.contains("git 저장소가 아닙니다"), "{error}");
+    assert!(!manager.is_git());
+    assert_eq!(manager.head().unwrap(), (String::new(), None));
+    assert_eq!(manager.list().unwrap().len(), 0);
+    assert!(manager.prune().is_ok());
+    let error = manager.create("sess-plain").unwrap_err();
+    assert!(error.contains("git 저장소가 아닌 폴더"), "{error}");
+    assert!(WorktreeManager::new(&plain.path().join("없음"), worktrees.path()).is_err());
 }
 
 #[test]

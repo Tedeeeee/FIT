@@ -436,9 +436,22 @@ async fn create_session(
     if let Some(projects) = &state.projects {
         match request.project_id.as_deref().map(str::trim) {
             Some(id) if !id.is_empty() => {
-                projects
+                let (_, manager) = projects
                     .get(Some(id))
                     .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.message().to_string()))?;
+                let wants_worktree = match request.workspace {
+                    Some(kind) => kind == WorkspaceKind::Worktree,
+                    None => request
+                        .base_ref
+                        .as_deref()
+                        .is_some_and(|r| !r.trim().is_empty()),
+                };
+                if wants_worktree && !manager.is_git() {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        crate::control::worktree::NOT_GIT.to_string(),
+                    ));
+                }
             }
             _ => {
                 let terminal =
@@ -841,6 +854,13 @@ async fn worktree_diff(State(state): State<AppState>, Path(id): Path<String>) ->
     if let Ok(session) = state.manager.get_session(&id)
         && session.workspace == WorkspaceKind::Original
     {
+        if session.workspace_path.is_some() && session.base_commit.as_deref() == Some("") {
+            return ApiError(
+                StatusCode::NOT_FOUND,
+                "git 저장소가 아닌 폴더라 바뀐 것을 보여 줄 수 없어요.".to_string(),
+            )
+            .into_response();
+        }
         let (Some(path), Some(base)) = (session.workspace_path, session.base_commit) else {
             return ApiError(
                 StatusCode::NOT_FOUND,

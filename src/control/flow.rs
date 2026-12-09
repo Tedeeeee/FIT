@@ -333,6 +333,12 @@ impl FlowManager {
             .projects
             .get(request.project_id.as_deref())
             .map_err(|e| FlowError::BadRequest(e.message().to_string()))?;
+        if !manager.is_git() {
+            return Err(FlowError::BadRequest(
+                "git 저장소가 아닌 폴더라 오케스트레이션을 할 수 없어요 (작업자마다 워크트리가 필요해요)."
+                    .to_string(),
+            ));
+        }
         let (base_commit, base_branch) = manager
             .head()
             .map_err(|e| FlowError::BadRequest(e.to_string()))?;

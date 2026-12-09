@@ -63,15 +63,24 @@ static CREATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub struct WorktreeManager {
     repo_root: PathBuf,
     worktrees_dir: PathBuf,
+    /// git 저장소인지. 아니면 원본 폴더에서 바로 일하는 세션만 된다 (워크트리·오케스트레이션·변경 사항 없음).
+    git: bool,
 }
+
+/// git이 없는 폴더에서 워크트리를 만들려 할 때의 안내.
+pub const NOT_GIT: &str = "git 저장소가 아닌 폴더라 워크트리를 만들 수 없어요. 이 폴더에서 바로 일하는 세션만 쓸 수 있어요.";
 
 impl WorktreeManager {
     /// `repo`가 속한 git 저장소의 최상위 폴더를 찾고, worktree는 `worktrees_dir/<세션ID>`에 만든다.
+    /// git 저장소가 아닌 폴더면 그 폴더 그대로 쓰고 git 기능은 끈다.
     pub fn new(repo: &Path, worktrees_dir: &Path) -> Result<Self, String> {
-        let toplevel = git(repo, &["rev-parse", "--show-toplevel"])
-            .map_err(|e| format!("git 저장소가 아닙니다 ({}): {e}", repo.display()))?;
-        let repo_root = dunce::canonicalize(toplevel.trim())
-            .map_err(|e| format!("저장소 경로를 확인하지 못했습니다: {e}"))?;
+        let (root, git_repo) = match git(repo, &["rev-parse", "--show-toplevel"]) {
+            Ok(toplevel) => (PathBuf::from(toplevel.trim()), true),
+            Err(_) if repo.is_dir() => (repo.to_path_buf(), false),
+            Err(e) => return Err(format!("폴더를 열 수 없습니다 ({}): {e}", repo.display())),
+        };
+        let repo_root = dunce::canonicalize(&root)
+            .map_err(|e| format!("폴더 경로를 확인하지 못했습니다: {e}"))?;
         let worktrees_dir = std::path::absolute(worktrees_dir)
             .map_err(|e| format!("worktree 폴더 경로가 올바르지 않습니다: {e}"))?;
         if worktrees_dir.starts_with(&repo_root) {
@@ -83,7 +92,13 @@ impl WorktreeManager {
         Ok(Self {
             repo_root,
             worktrees_dir,
+            git: git_repo,
         })
+    }
+
+    /// git 저장소인지 (아니면 워크트리·변경 사항 기능이 없다).
+    pub fn is_git(&self) -> bool {
+        self.git
     }
 
     pub fn repo_root(&self) -> &Path {
@@ -96,7 +111,11 @@ impl WorktreeManager {
 
     /// 현재 HEAD에서 `fit/<세션ID>` 브랜치를 만들고 그 브랜치로 worktree를 연다.
     /// 저장소의 지금 커밋과 체크아웃한 브랜치 (브랜치가 아니면 None).
+    /// git 저장소가 아니면 커밋은 빈 글, 브랜치는 None.
     pub fn head(&self) -> Result<(String, Option<String>), String> {
+        if !self.git {
+            return Ok((String::new(), None));
+        }
         let commit = git(&self.repo_root, &["rev-parse", "HEAD"])
             .map_err(|e| format!("저장소의 현재 커밋을 찾지 못했습니다: {e}"))?
             .trim()
@@ -115,6 +134,9 @@ impl WorktreeManager {
     /// `start`(브랜치·커밋)에서 새 worktree를 만든다. None이면 저장소의 현재 HEAD.
     /// - 기준 브랜치(나중에 합칠 곳)는 `start`와 상관없이 저장소에서 지금 체크아웃한 브랜치다.
     pub fn create_from(&self, session_id: &str, start: Option<&str>) -> Result<Worktree, String> {
+        if !self.git {
+            return Err(NOT_GIT.to_string());
+        }
         validate_session_id(session_id)?;
         // 여러 세션을 동시에 띄우면(흐름의 작업자들) `git worktree add`·`git config`가 같은 `.git/config`를
         // 잠그려다 실패한다 ("could not lock config file"). 이 프로세스 안에서는 한 번에 하나씩 만든다.
@@ -162,6 +184,9 @@ impl WorktreeManager {
 
     /// 이미 만든 세션 worktree를 다시 연다 (FIT를 다시 켰을 때 등). 브랜치가 없으면 오류.
     pub fn open(&self, session_id: &str) -> Result<Worktree, String> {
+        if !self.git {
+            return Err(NOT_GIT.to_string());
+        }
         validate_session_id(session_id)?;
         let branch = format!("{BRANCH_PREFIX}{session_id}");
         if !self.branch_exists(&branch)? {
@@ -185,6 +210,9 @@ impl WorktreeManager {
 
     /// FIT 세션 전부: `fit/*` 브랜치 기준이라 폴더를 정리하고 브랜치만 남은 세션도 들어 있다.
     pub fn list(&self) -> Result<Vec<Worktree>, String> {
+        if !self.git {
+            return Ok(Vec::new());
+        }
         let pattern = format!("refs/heads/{BRANCH_PREFIX}");
         let output = git(
             &self.repo_root,
@@ -422,6 +450,9 @@ impl WorktreeManager {
 
     /// 사라진 worktree 폴더의 git 기록을 정리한다 (서버 시작 시 등).
     pub fn prune(&self) -> Result<(), String> {
+        if !self.git {
+            return Ok(());
+        }
         git(&self.repo_root, &["worktree", "prune"])
             .map(|_| ())
             .map_err(|e| format!("worktree 기록을 정리하지 못했습니다: {e}"))

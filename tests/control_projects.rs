@@ -123,7 +123,7 @@ fn 폴더_이름이_같은_저장소는_id에_번호를_붙인다() {
 }
 
 #[test]
-fn 없는_폴더나_git_저장소가_아닌_폴더는_추가하지_않는다() {
+fn 없는_폴더는_추가하지_않고_git이_아닌_폴더는_git_없이_추가한다() {
     let fx = Fixture::new();
     let registry = fx.registry();
     let plain = fx.root.join("plain");
@@ -133,11 +133,13 @@ fn 없는_폴더나_git_저장소가_아닌_폴더는_추가하지_않는다() {
         registry.add(&fx.root.join("없는 폴더")),
         Err(ProjectError::BadRequest(_))
     ));
-    assert!(matches!(
-        registry.add(&plain),
-        Err(ProjectError::BadRequest(_))
-    ));
-    assert_eq!(registry.list().len(), 1);
+    let added = registry.add(&plain).unwrap();
+    assert!(!added.git, "git이 아닌 폴더");
+    assert_eq!(added.branch, None);
+    let listed = registry.list();
+    assert_eq!(listed.len(), 2);
+    assert!(listed[0].git, "기본 프로젝트는 git 저장소");
+    assert_eq!(listed[0].branch.as_deref(), Some("main"));
 }
 
 #[test]
