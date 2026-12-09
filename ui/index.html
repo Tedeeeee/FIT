@@ -43,6 +43,7 @@
       --del: #E5534B;
       --del-bg: rgba(229, 83, 75, 0.10);
       --work: #8FB3FF;
+      --term-bg: #0B0A09;
       --sans: "Pretendard Variable", "Pretendard", "Malgun Gothic", "Segoe UI", sans-serif;
       --mono: "Cascadia Mono", "D2Coding", Consolas, monospace;
     }
@@ -388,10 +389,11 @@
     .state .btn { margin-top: 14px; }
 
     /* 터미널 */
-    .termv { flex: 1; min-height: 0; padding: 14px 22px 16px; display: flex; flex-direction: column; gap: 8px; }
-    .terminal-host { flex: 1; min-height: 240px; border: 1px solid var(--line); border-radius: 10px; background: #0A0908; padding: 8px 4px 8px 10px; overflow: hidden; }
+    /* 터미널 탭: 탭 아래를 꽉 채우는 터미널 판 (카드·여백 없이, 터미널 앱처럼) */
+    .termv { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--term-bg); }
+    .terminal-host { flex: 1; min-height: 200px; padding: 10px 4px 6px 16px; background: var(--term-bg); overflow: hidden; cursor: text; }
     .terminal-host .xterm { height: 100%; }
-    .t-note { color: var(--t3); font-size: 12px; }
+    .terminal-host .xterm .xterm-viewport { background-color: var(--term-bg) !important; }
 
     /* 기록 */
     .logv { flex: 1; overflow-y: auto; padding: 14px 22px 30px; }
@@ -2058,7 +2060,8 @@
         closeTerminalView();
         termView = openTerminalView(s.id);
       }
-      wrap.append(termView.host, el('div', 't-note', '진짜 터미널이에요. 클릭하면 바로 입력할 수 있고, 승인이나 질문에도 여기서 답하면 돼요.'));
+      termView.host.title = '진짜 터미널이에요. 클릭하면 바로 입력하고, 승인·질문에도 여기서 답해요. 글자를 고르고 Ctrl+C면 복사, Ctrl+V는 붙여넣기.';
+      wrap.appendChild(termView.host);
       return wrap;
     }
 
@@ -3162,14 +3165,48 @@
     }
 
     // ================= 터미널 =================
+    // 터미널 색: 따뜻한 짙은 회색 바탕, 커서·선택은 FIT 주황. 16색은 화면 색(실패 빨강·추가 초록·작업 파랑)에 맞춘다.
+    const TERM_THEME = {
+      background: '#0B0A09', foreground: '#DDD8D0', cursor: '#F28C38', cursorAccent: '#0B0A09',
+      selectionBackground: 'rgba(242, 140, 56, 0.28)', selectionInactiveBackground: 'rgba(242, 140, 56, 0.16)',
+      scrollbarSliderBackground: 'rgba(255, 255, 255, 0.07)',
+      scrollbarSliderHoverBackground: 'rgba(255, 255, 255, 0.16)',
+      scrollbarSliderActiveBackground: 'rgba(242, 140, 56, 0.35)',
+      black: '#1E1C1A', red: '#E5534B', green: '#6CC28A', yellow: '#E3B341',
+      blue: '#6EA4F2', magenta: '#C08BFF', cyan: '#56C2C8', white: '#CFC9BF',
+      brightBlack: '#77736B', brightRed: '#FF7B72', brightGreen: '#8DDB9F', brightYellow: '#F2CC60',
+      brightBlue: '#8FB3FF', brightMagenta: '#D2A8FF', brightCyan: '#7FD8DD', brightWhite: '#F5F1EA'
+    };
     function openTerminalView(id) {
       const host = el('div', 'terminal-host');
       const term = new Terminal({
         cursorBlink: true,
-        fontFamily: 'Consolas, "D2Coding", "Malgun Gothic", monospace',
-        fontSize: 13,
-        scrollback: 5000,
-        theme: { background: '#0A0908', foreground: '#DCD7CF', cursor: '#F28C38', selectionBackground: '#3a332b' }
+        // D2Coding을 먼저: 한글이 정확히 두 칸 폭이라 "현 재 폴 더"처럼 벌어지지 않는다. 없으면 Cascadia Mono·Consolas
+        fontFamily: '"D2Coding", "Cascadia Mono", Consolas, "Malgun Gothic", monospace',
+        fontSize: 13.5,
+        lineHeight: 1.15,
+        scrollback: 10000,
+        rescaleOverlappingGlyphs: true,
+        // 스크롤바는 얇게, 올리거나 굴릴 때만 또렷하게
+        overviewRuler: { width: 8 },
+        theme: TERM_THEME
+      });
+      // 터미널 단축키: 글자를 골랐으면 Ctrl+C(·Ctrl+Shift+C)는 복사, Ctrl+V(·Ctrl+Shift+V)는 붙여넣기.
+      // 고른 글자가 없으면 Ctrl+C는 그대로 프로그램에 중단 신호로 간다.
+      term.attachCustomKeyEventHandler((e) => {
+        if (e.type !== 'keydown' || !e.ctrlKey || e.altKey) return true;
+        const key = e.key.toLowerCase();
+        if (key === 'c' && (term.hasSelection() || e.shiftKey)) {
+          if (term.hasSelection()) {
+            navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+            term.clearSelection();
+          }
+          e.preventDefault();
+          return false;
+        }
+        // 붙여넣기는 브라우저의 붙여넣기 동작에 맡긴다 (xterm이 받아서 프로그램에 보낸다)
+        if (key === 'v') return false;
+        return true;
       });
       const fit = new FitAddon.FitAddon();
       term.loadAddon(fit);
