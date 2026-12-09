@@ -72,12 +72,6 @@
     .tb-brand { display: flex; align-items: center; gap: 8px; padding: 0 14px; height: 100%; min-width: 0; }
     .tb-brand .mark { width: 18px; height: 18px; }
     .tb-name { font-weight: 800; font-size: 13px; letter-spacing: 0.06em; }
-    .tb-slash { color: var(--line-2); font-size: 15px; }
-    .tb-slash:has(+ .tb-repo[hidden]) { display: none; }
-    .tb-repo { display: inline-flex; align-items: center; gap: 6px; color: var(--t2); font-size: 12.5px; white-space: nowrap; height: 26px; padding: 0 8px; margin-left: -4px; border-radius: 6px; }
-    .tb-repo:hover, .tb-repo[aria-expanded="true"] { background: var(--hover); color: var(--text); }
-    .tb-repo .svg { width: 13px; height: 13px; color: var(--t3); }
-    .tb-repo .svg:last-child { width: 12px; height: 12px; }
 
     /* 프로젝트 메뉴 (제목줄 저장소 칩을 누르면) */
     .pop { position: fixed; z-index: 80; width: 340px; padding: 6px; background: #24221F; border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); animation: dd-in 0.1s ease-out; }
@@ -460,8 +454,6 @@
         </g>
       </svg>
       <span class="tb-name">FIT</span>
-      <span class="tb-slash">/</span>
-      <button id="repoChip" type="button" class="tb-repo" title="프로젝트 바꾸기·추가" hidden></button>
     </div>
     <div id="winControls" class="tb-win" hidden>
       <button type="button" data-win="minimize" aria-label="최소화"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg></button>
@@ -822,9 +814,8 @@
       popOpen = null;
     }
 
-    // anchorEl: 메뉴를 띄울 기준 (제목줄 칩, 또는 사이드바 "프로젝트" 옆 +). 같은 곳을 다시 누르면 닫는다.
-    function openProjectMenu(anchorEl) {
-      const anchor = anchorEl || $('repoChip');
+    // anchor: 메뉴를 띄울 기준 (사이드바 "프로젝트" 옆 +). 같은 곳을 다시 누르면 닫는다.
+    function openProjectMenu(anchor) {
       if (popOpen) {
         const same = popOpen.anchor === anchor;
         closePopover();
@@ -891,8 +882,8 @@
       pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8))}px`;
       anchor.setAttribute('aria-expanded', 'true');
       popOpen = { el: pop, anchor };
-      // 사이드바 +로 열었거나 프로젝트가 하나뿐이면 바로 경로를 쓸 수 있게
-      if (anchorEl || projects.list.length <= 1) input.focus();
+      // 사이드바 +로 열었으니 바로 경로를 쓸 수 있게
+      input.focus();
     }
 
     document.addEventListener('mousedown', (e) => {
@@ -1115,9 +1106,6 @@
     // ================= 사이드바 =================
     function renderSidebar() {
       const needs = byStatus('NEEDS_REVIEW');
-      const repo = repoName();
-      $('repoChip').hidden = !repo;
-      if (repo) $('repoChip').replaceChildren(icon('branch'), el('span', null, repo), icon('down'));
       renderStatusbar(needs.length);
 
       const nav = $('nav');
@@ -1929,7 +1917,6 @@
       C.project = $('projectSelect');
       [C.project, C.adapter, C.model, C.autonomy, C.notif].forEach(enhanceSelect);
       C.project.onchange = () => selectProject(C.project.value);
-      $('repoChip').onclick = (e) => { e.stopPropagation(); openProjectMenu(); };
       const nb = $('newBtn');
       nb.append(icon('plus'), '새 세션', el('span', 'kbd', 'Ctrl N'));
       nb.onclick = openComposer;
