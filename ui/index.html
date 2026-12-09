@@ -777,8 +777,8 @@
           <select id="adapterSelect" title="에이전트"></select>
           <select id="modelSelect" title="모델"></select>
           <!-- 어디서 일할지: 원본 폴더에서 바로(기본) 또는 이 세션만의 새 워크트리. (나중에: 고른 브랜치의 워크트리를 여러 세션이 같이 쓰기) -->
-          <select id="workspaceSelect" title="어디서 일할지: 원본 폴더에서 바로, 또는 이 세션만의 새 워크트리(fit/세션ID 브랜치)">
-            <option value="ORIGINAL">원본에서</option>
+          <select id="workspaceSelect" title="어디서 일할지: 프로젝트 폴더의 지금 브랜치에서 바로, 또는 이 세션만의 새 워크트리(fit/세션ID 브랜치)">
+            <option value="ORIGINAL">main</option>
             <option value="WORKTREE">새 워크트리</option>
           </select>
         </span>
@@ -981,6 +981,9 @@
     function isOriginal(s) { return s.workspace === 'ORIGINAL'; }
     // 터미널이 살아 있는지: 서버가 알려 주면(running) 그것, 아니면 워크트리 상태로 대신한다.
     function terminalAlive(s) { return typeof s.running === 'boolean' ? s.running : Boolean(worktreeOf(s)?.running); }
+    // git 저장소 프로젝트인지 (git이 아닌 폴더는 그 폴더에서 바로 일하는 단일 세션만: 워크트리·오케스트레이션·바뀐 것 보기 없음)
+    function isGitProject(p) { return Boolean(p) && p.git !== false; }
+    function sessionInGit(s) { return !s.projectId || isGitProject(projectById(s.projectId)); }
     // 세션의 워크트리. 원본 세션은 워크트리가 없다 (버리기·남기기 없음)
     function worktreeOf(s) { return s && !isOriginal(s) ? worktrees.get(s.id) || null : null; }
     // 끝난 터미널 세션을 같은 곳에서 다시 열 수 있는지 (원본이면 늘, 워크트리면 폴더가 남아 있을 때)
@@ -1119,6 +1122,18 @@
       const flow = ui.composeMode === 'flow';
       const usesProject = current && (flow || adapterById.get(C.adapter.value)?.terminal);
       const name = usesProject ? current.name : null;
+      // 위치 드롭다운 첫 항목은 지금 체크아웃된 브랜치 이름 (분리된 HEAD면 "지금 커밋"). git이 아닌 폴더면 드롭다운을 숨긴다.
+      const git = isGitProject(current);
+      C.workspace.options[0].textContent = current?.branch || '지금 커밋';
+      if (!git) setSelectValue(C.workspace, 'ORIGINAL');
+      C.workspace.ddRefresh?.();
+      C.workspace.closest('.dd').hidden = !adapterById.get(C.adapter.value)?.terminal || !git;
+      // 오케스트레이션은 git 저장소에서만
+      const flowOpt = C.mode.querySelector('option[value="flow"]');
+      flowOpt.disabled = !git;
+      flowOpt.title = git ? '' : 'git 저장소에서만 돼요';
+      C.mode.closest('.dd').title = git ? C.mode.title : '이 폴더는 git 저장소가 아니라 오케스트레이션은 쓸 수 없어요 (git 저장소에서만 돼요)';
+      if (!git && ui.composeMode === 'flow') { setComposeMode('session'); return; }
       C.prompt.placeholder = flow
         ? `${name ? `${name}에서 ` : ''}여러 AI에게 나눠 맡길 목표를 적어 주세요 (예: README에 설치 방법 정리하고, 빠진 테스트 추가하기)`
         : name ? `${name}에 맡길 일을 적어 주세요` : '에이전트에게 맡길 일을 적어 주세요';
@@ -1232,7 +1247,7 @@
           window.fitFolderPicked = (path) => { if (path && popOpen?.el === pop) addPath(path); };
           window.ipc.postMessage('pick-folder');
         }, 'folders');
-        open.title = '이미 있는 git 저장소 폴더를 골라요';
+        open.title = '이미 있는 폴더를 골라요 (git 저장소가 아니어도 돼요. 그때는 그 폴더에서 바로 일하는 단일 세션만)';
         pop.appendChild(open);
       }
 
@@ -1272,7 +1287,7 @@
       // 경로 직접 입력
       const manual = el('div', 'pm-sub');
       manual.hidden = true;
-      const pathInput = textInput('git 저장소 폴더 경로');
+      const pathInput = textInput('폴더 경로');
       const pathBtn = button('btn sm acc', '추가', () => {
         const path = pathInput.value.trim();
         if (!path) { showError('폴더 경로를 적어 주세요.'); pathInput.focus(); return; }
@@ -1392,7 +1407,7 @@
       const live = s.status === 'WORKING' || s.status === 'NEEDS_REVIEW';
       openContextMenu(e, row, s.title, [
         { label: '열기', icon: terminal ? 'terminal' : 'list', run: () => openSession(s.id, terminal ? 'terminal' : undefined) },
-        terminal && (w || isOriginal(s)) && { label: '변경 사항 보기', icon: 'diff', run: () => openSession(s.id, 'changes') },
+        terminal && (w || isOriginal(s)) && sessionInGit(s) && { label: '변경 사항 보기', icon: 'diff', run: () => openSession(s.id, 'changes') },
         terminal && { label: '기록 보기', icon: 'list', run: () => openSession(s.id, 'log') },
         '-',
         s.status === 'UNREAD' && { label: '읽음 처리', icon: 'check', run: () => sessionAction(s.id, 'read') },
@@ -1490,8 +1505,8 @@
           // 터미널 세션만 프로젝트(저장소)를 쓴다. 비우면 서버가 기본 프로젝트로 채운다.
           projectId: adapterById.get(C.adapter.value)?.terminal ? (currentProject()?.id || undefined) : undefined,
           model: C.model.value,
-          // 어디서 일할지: 터미널 세션만. 안 보내면 서버가 원본으로 한다.
-          workspace: adapterById.get(C.adapter.value)?.terminal ? C.workspace.value : undefined,
+          // 어디서 일할지: git 프로젝트의 터미널 세션만. 안 보내면 서버가 프로젝트 폴더에서 바로 한다.
+          workspace: adapterById.get(C.adapter.value)?.terminal && isGitProject(currentProject()) ? C.workspace.value : undefined,
           prompt,
           autonomyLevel: C.presetAutonomy || undefined
         });
@@ -1748,7 +1763,6 @@
       const fold = icon('folders');
       fold.classList.add('fold');
       head.append(tw, fold, el('span', 'nm', p.name));
-      if (p.id === projects.defaultId) head.appendChild(el('span', 'tag', '기본'));
       const needs = items.filter(s => s.status === 'NEEDS_REVIEW').length + gateFlows().filter(f => f.projectId === p.id).length;
       const working = items.filter(s => s.status === 'WORKING').length;
       const cnt = el('span', `cnt${needs ? ' acc' : ''}`, needs ? String(needs) : working ? `${working} 작업 중` : items.length ? String(items.length) : '');
@@ -1817,7 +1831,7 @@
 
     // 세션이 일하는 브랜치: 원본이면 그때 체크아웃된 브랜치, 워크트리면 fit/<세션ID> (옛 기록은 branch가 비어 있다)
     function sessionBranch(s) {
-      if (isOriginal(s)) return { key: `o:${s.branch || ''}`, name: s.branch || '원본', kind: 'original' };
+      if (isOriginal(s)) return { key: `o:${s.branch || ''}`, name: s.branch || (sessionInGit(s) ? '지금 커밋' : '이 폴더'), kind: 'original' };
       const name = s.branch || worktreeOf(s)?.branch || `fit/${s.id}`;
       return { key: `w:${name}`, name, kind: 'worktree' };
     }
@@ -1828,8 +1842,9 @@
     const BRANCH_KIND = { original: '원본', worktree: '워크트리', flow: '오케스트레이션' };
     function branchHead(g) {
       const h = el('div', `bh ${g.kind}`);
-      h.append(icon('branch'), el('span', 'bn', g.name));
-      if (g.name !== BRANCH_KIND[g.kind]) h.appendChild(el('span', 'bk', BRANCH_KIND[g.kind]));
+      h.append(icon(g.name === '이 폴더' ? 'folders' : 'branch'), el('span', 'bn', g.name));
+      // 옆 글자는 오케스트레이션만 (원본 브랜치·워크트리는 이름으로 구분된다)
+      if (g.kind === 'flow') h.appendChild(el('span', 'bk', BRANCH_KIND[g.kind]));
       h.title = `${g.name} · ${BRANCH_KIND[g.kind]}`;
       return h;
     }
@@ -2200,7 +2215,7 @@
               : s.status === 'CANCELLED' && closedByFit(s) ? ['FIT를 다시 켜서 꺼짐', 'dim'] : ['꺼짐', 'dim'];
       const b = sessionBranch(s);
       const project = projectNameOf(s);
-      const where = el('span', 'where', `${project ? `${project} · ` : ''}${b.name}${b.name !== BRANCH_KIND[b.kind] ? `(${BRANCH_KIND[b.kind]})` : ''}`);
+      const where = el('span', 'where', `${project ? `${project} · ` : ''}${b.name}`);
       where.title = where.textContent;
       const h = el('div', 'h');
       h.append(statusDot(STATUS_ICON[s.status]), el('span', `stl ${cls}`, label), el('span', 'ttl', s.title), where);
@@ -2237,7 +2252,7 @@
     const diffStatQueue = [];
     let diffStatBusy = 0;
     function diffStatWanted(s, w) {
-      if (!isTerminalSession(s) || (s.status !== 'UNREAD' && s.status !== 'DONE')) return false;
+      if (!isTerminalSession(s) || !sessionInGit(s) || (s.status !== 'UNREAD' && s.status !== 'DONE')) return false;
       return isOriginal(s) || Boolean(w?.exists);
     }
     function diffStatNode(s) {
@@ -2306,7 +2321,7 @@
       if (alive) out.push(['이어서 시키기', () => openSession(s.id, 'terminal'), true]);
       else if (canResume(s)) out.push(['이어서 시키기', () => { openSession(s.id, 'terminal'); resumeSession(s.id); }, true]);
       if (w?.exists && (w.dirty || w.commitsAhead > 0)) out.push(['결과 보기', () => openSession(s.id, 'changes')]);
-      else if (isOriginal(s)) out.push(['변경 보기', () => openSession(s.id, 'changes')]);
+      else if (isOriginal(s) && sessionInGit(s)) out.push(['변경 보기', () => openSession(s.id, 'changes')]);
       // 원본 세션은 버릴 폴더가 없어 "목록에서 빼기"만
       if (!alive && (w || isOriginal(s))) out.push(['정리하기', (e) => tidyMenu(e, s, w)]);
       return out;
@@ -2372,6 +2387,7 @@
     function sidePanelOf(s) {
       if (!isTerminalSession(s)) return null;
       const p = ui.panelBySession.get(s.id);
+      if (p === 'changes' && !sessionInGit(s)) return null;
       return p === 'changes' || p === 'log' ? p : null;
     }
     function setSidePanel(id, panel) {
@@ -2443,15 +2459,15 @@
       if (s.model) sub.append('·', modelChip(s.model));
       else if (modelLabel(s)) sub.append('·', el('span', null, modelLabel(s)));
       const branch = w?.branch || s.branch;
-      if (isOriginal(s)) sub.append('·', el('span', 'mono', `⎇ ${branch ? `${branch} · ` : ''}원본`));
-      else if (branch) sub.append('·', el('span', 'mono', `⎇ ${branch}`));
+      if (branch) sub.append('·', el('span', 'mono', `⎇ ${branch}`));
+      else if (isOriginal(s) && !sessionInGit(s)) sub.append('·', el('span', null, '이 폴더'));
       sub.append('·', el('span', null, `${agoText(s.createdAt)} 시작`));
       ttlb.append(h1, sub);
 
       const acts = el('div', 'acts');
       const live = s.status === 'WORKING' || s.status === 'NEEDS_REVIEW';
       // 옆 칸 열기·닫기: 변경 사항 · 기록
-      if (isTerminalSession(s)) {
+      if (isTerminalSession(s) && sessionInGit(s)) {
         const d = diffCache.get(s.id);
         const toggle = (p, label, iconName, count, tip) => {
           const b = button(`btn ghost line tgl${panel === p ? ' on' : ''}`, label, () => toggleSidePanel(s.id, p), iconName);
@@ -2463,6 +2479,11 @@
         toggle('changes', '변경 사항', 'diff', d?.files?.length, '바뀐 파일을 오른쪽 옆 칸에서 봐요');
         toggle('log', '기록', 'list', s.logs.length, '이 세션의 기록을 오른쪽 옆 칸에서 봐요');
         acts.appendChild(el('span', 'vsep'));
+      } else if (isTerminalSession(s)) {
+        // git이 아닌 폴더: 바뀐 것을 볼 수 없어 기록만
+        const b = button(`btn ghost line tgl${panel === 'log' ? ' on' : ''}`, '기록', () => toggleSidePanel(s.id, 'log'), 'list');
+        if (s.logs.length) b.appendChild(el('span', 'c', String(s.logs.length)));
+        acts.append(b, el('span', 'vsep'));
       }
       // 터미널이 꺼졌으면 같은 곳(원본 폴더 또는 남아 있는 워크트리)에서 대화를 이어 갈 수 있다.
       if (canResume(s)) acts.appendChild(button('btn', '이어 가기', () => resumeSession(s.id), 'play'));
@@ -3427,7 +3448,7 @@
 
     // 맡기는 방식: 단일 세션(AI 하나) · 오케스트레이션(AI 여럿). 오케스트레이션은 흐름을 쓸 수 있는 서버에서만.
     function setComposeMode(mode) {
-      ui.composeMode = mode === 'flow' && flowsAvailable ? 'flow' : 'session';
+      ui.composeMode = mode === 'flow' && flowsAvailable && isGitProject(currentProject()) ? 'flow' : 'session';
       renderComposeMode();
     }
     function renderComposeMode() {
@@ -3745,6 +3766,7 @@
         item.setAttribute('role', 'option');
         item.append(icon('check'), el('span', null, option.textContent));
         item.disabled = option.disabled;
+        if (option.title) item.title = option.title;
         item.onmousedown = (e) => e.preventDefault();
         item.onclick = (e) => { e.stopPropagation(); chooseItem(i); };
         item.onmouseenter = () => setActiveItem(i);
@@ -3849,9 +3871,8 @@
       select.disabled = models.length === 0;
       models.forEach(m => { const o = el('option', null, m); o.value = m; select.appendChild(o); });
       if (models.length) setSelectValue(select, pickModel(adapter));
-      // 모델을 고를 수 없는 에이전트는 모델 칸을 숨긴다. 원본/워크트리는 프로젝트에서 일하는 터미널 세션만.
+      // 모델을 고를 수 없는 에이전트는 모델 칸을 숨긴다. 위치(브랜치/새 워크트리)는 renderProjectChip이 정한다.
       select.closest('.dd').hidden = models.length === 0;
-      C.workspace.closest('.dd').hidden = !adapter?.terminal;
       C.presets.hidden = ui.composeMode === 'flow' || !adapterById.has('fit-demo');
       renderProjectChip();
     }
