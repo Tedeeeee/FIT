@@ -3,388 +3,543 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>FIT — Agent Control Room</title>
+  <title>FIT Control Room</title>
   <link rel="stylesheet" href="/vendor/xterm.css">
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/addon-fit.js"></script>
   <style>
+    /* 색은 따뜻한 짙은 회색 + 주황 하나. 주황은 "내 차례"(사람이 필요한 것)에만 쓴다. */
     :root {
-      --bg: #0d1117;
-      --panel: #161b22;
-      --card: #1c222b;
-      --border: #30363d;
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --needs: #f2cc60;
-      --needs-bg: rgba(242, 204, 96, 0.14);
-      --working: #58a6ff;
-      --working-bg: rgba(88, 166, 255, 0.14);
-      --unread: #3fb950;
-      --unread-bg: rgba(63, 185, 80, 0.14);
-      --failed: #f85149;
-      --failed-bg: rgba(248, 81, 73, 0.14);
-      --done: #8b949e;
-      --accent: #7ee787;
+      --bg: #0F0E0D;
+      --side: #141311;
+      --panel: #1A1917;
+      --raised: #211F1C;
+      --hover: #262420;
+      --line: #2A2825;
+      --line-2: #383530;
+      --text: #EDEAE4;
+      --t2: #A8A39B;
+      --t3: #77736B;
+      --acc: #F28C38;
+      --acc-bg: rgba(242, 140, 56, 0.10);
+      --acc-line: rgba(242, 140, 56, 0.32);
+      --fail: #E5534B;
+      --fail-bg: rgba(229, 83, 75, 0.10);
+      --fail-line: rgba(229, 83, 75, 0.32);
+      --add: #6CC28A;
+      --add-bg: rgba(108, 194, 138, 0.10);
+      --del: #E5534B;
+      --del-bg: rgba(229, 83, 75, 0.10);
+      --work: #8FB3FF;
+      --sans: "Pretendard Variable", "Pretendard", "Malgun Gothic", "Segoe UI", sans-serif;
+      --mono: "Cascadia Mono", "D2Coding", Consolas, monospace;
     }
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    [hidden] { display: none !important; }
+    html, body { height: 100%; }
     body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Malgun Gothic", sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      height: 100vh;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
+      background: var(--bg); color: var(--text);
+      font-family: var(--sans); font-size: 13px; line-height: 1.5; letter-spacing: -0.005em;
+      overflow: hidden; -webkit-font-smoothing: antialiased;
     }
-    header {
-      height: 52px;
-      padding: 0 20px;
-      border-bottom: 1px solid var(--border);
-      background: var(--panel);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-shrink: 0;
-    }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
-    .brand-tag {
-      font-size: 11px;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      color: var(--muted);
-      font-weight: 500;
-    }
-    .ws-pill { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-    .dot.live { background: var(--unread); box-shadow: 0 0 8px var(--unread); }
+    button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
+    button { cursor: pointer; background: none; border: none; }
+    button:disabled { cursor: not-allowed; opacity: 0.45; }
+    :focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+    ::-webkit-scrollbar { width: 10px; height: 10px; }
+    ::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 10px; border: 2px solid transparent; background-clip: padding-box; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    .svg { width: 16px; height: 16px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .mono { font-family: var(--mono); }
+    .muted { color: var(--t3); }
 
-    main {
-      flex: 1;
-      display: grid;
-      grid-template-columns: 360px 1fr;
-      min-height: 0;
-    }
-    aside {
-      border-right: 1px solid var(--border);
-      background: var(--panel);
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-    }
-    .launcher {
-      padding: 14px;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .row { display: flex; gap: 8px; }
-    .row > * { flex: 1; min-width: 0; }
-    select, input, textarea, button {
-      font-family: inherit;
-      font-size: 13px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      color: var(--text);
-      padding: 7px 10px;
-    }
-    textarea { resize: vertical; min-height: 58px; }
-    button {
-      cursor: pointer;
-      font-weight: 600;
-      transition: background 0.15s;
-    }
-    button.primary {
-      background: #238636;
-      border-color: #2ea043;
-      color: #fff;
-    }
-    button.primary:hover { background: #2ea043; }
-    button.ghost { background: var(--card); color: var(--text); }
-    button.ghost:hover { background: #262e3a; }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    button.danger { background: var(--failed-bg); border-color: var(--failed); color: var(--failed); }
-    .quick-presets { display: flex; gap: 6px; flex-wrap: wrap; }
-    .quick-presets button { font-size: 11px; padding: 4px 8px; font-weight: 500; color: var(--muted); }
+    .app { height: 100%; display: grid; grid-template-columns: 256px 1fr; }
 
-    .filter-bar {
-      display: flex;
-      padding: 10px 14px;
-      gap: 8px;
-      border-bottom: 1px solid var(--border);
+    /* ---------- 버튼 ---------- */
+    .btn {
+      height: 30px; padding: 0 11px; border-radius: 7px;
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 12.5px; font-weight: 500; white-space: nowrap;
+      background: var(--raised); border: 1px solid var(--line-2); color: var(--text);
     }
-    .filter-btn {
-      flex: 1;
-      padding: 6px 10px;
-      background: var(--bg);
-      color: var(--muted);
-      font-size: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-    }
-    .filter-btn.active { background: var(--card); color: var(--text); border-color: var(--working); }
-    .filter-btn.needs.active { border-color: var(--needs); color: var(--needs); }
-    .count-badge {
-      font-size: 11px;
-      padding: 1px 6px;
-      border-radius: 999px;
-      background: var(--border);
-      color: var(--text);
-    }
-    .count-badge.warn { background: var(--needs); color: #111; font-weight: 700; }
+    .btn:hover:not(:disabled) { background: var(--hover); }
+    .btn .svg { width: 14px; height: 14px; }
+    .btn.acc { background: var(--acc); border-color: var(--acc); color: #1d1006; font-weight: 700; }
+    .btn.acc:hover:not(:disabled) { background: #f59a4f; }
+    .btn.ghost { background: transparent; border-color: transparent; color: var(--t2); }
+    .btn.ghost:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+    .btn.danger { color: var(--fail); }
+    .btn.danger-fill { background: var(--fail); border-color: var(--fail); color: #fff; font-weight: 700; }
+    .btn.sm { height: 26px; padding: 0 9px; font-size: 12px; }
+    .kbd { font-family: var(--mono); font-size: 10.5px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--line-2); color: var(--t3); font-weight: 400; line-height: 16px; }
 
-    .session-list {
-      flex: 1;
-      overflow-y: auto;
-      padding: 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
+    select {
+      appearance: none; height: 30px; padding: 0 28px 0 10px; border-radius: 7px;
+      background: var(--raised) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2377736B' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 9px center;
+      border: 1px solid var(--line-2); font-size: 12.5px; cursor: pointer;
     }
-    .session-item {
-      padding: 10px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--card);
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-    }
-    .session-item:hover { border-color: #4b5563; }
-    .session-item.selected { border-color: var(--working); background: #1f2937; }
-    .session-item.status-NEEDS_REVIEW { border-left: 3px solid var(--needs); }
-    .session-item.status-WORKING { border-left: 3px solid var(--working); }
-    .session-item.status-UNREAD { border-left: 3px solid var(--unread); }
-    .session-item.status-FAILED { border-left: 3px solid var(--failed); }
-    .session-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .session-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .session-meta { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
-    .session-meta span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    select:disabled { opacity: 0.5; cursor: not-allowed; }
+    option { background: var(--panel); }
 
-    .badge {
-      font-size: 10px;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 999px;
-      flex-shrink: 0;
-    }
-    .badge-NEEDS_REVIEW { background: var(--needs-bg); color: var(--needs); border: 1px solid var(--needs); }
-    .badge-WORKING { background: var(--working-bg); color: var(--working); }
-    .badge-UNREAD { background: var(--unread-bg); color: var(--unread); }
-    .badge-FAILED { background: var(--failed-bg); color: var(--failed); }
-    .badge-DONE, .badge-CANCELLED { background: rgba(139,148,158,0.16); color: var(--muted); }
+    /* ---------- 에이전트 표시 + 상태 점 ---------- */
+    .ag { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-size: 10px; font-weight: 800; position: relative; flex-shrink: 0; }
+    .ag.cl { background: #3A2419; color: #F0A07A; }
+    .ag.cx { background: #2A2A2A; color: #E8E8E8; }
+    .ag.an { background: #1E2640; color: #9DB2FF; }
+    .ag.demo { background: #262420; color: var(--t2); }
+    .ag.big { width: 36px; height: 36px; border-radius: 10px; font-size: 15px; }
+    .ag .st { position: absolute; right: -3px; bottom: -3px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--side); }
+    .st.acc { background: var(--acc); }
+    .st.fail { background: var(--fail); }
+    .st.unread { background: var(--text); }
+    .st.work { background: var(--side); }
+    .st.work::after { content: ""; position: absolute; inset: -1px; border-radius: 50%; border: 1.5px solid var(--work); border-top-color: transparent; animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
 
-    section.detail {
-      padding: 20px 24px;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-      min-height: 0;
-    }
-    .empty-state {
-      margin: auto;
-      text-align: center;
-      color: var(--muted);
-      max-width: 420px;
-      line-height: 1.6;
-    }
-    .detail-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 12px;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 14px;
-    }
-    .detail-title { margin: 0 0 6px 0; font-size: 18px; }
-    .detail-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    .banner {
-      padding: 12px 14px;
-      border-radius: 8px;
-      font-size: 13px;
-      line-height: 1.5;
-    }
-    .banner.needs { background: var(--needs-bg); border: 1px solid var(--needs); color: var(--needs); }
-    .banner.failed { background: var(--failed-bg); border: 1px solid var(--failed); color: var(--failed); }
-    .banner.result { background: var(--card); border: 1px solid var(--border); color: var(--text); white-space: pre-wrap; }
+    /* ---------- 사이드바 ---------- */
+    .side { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+    .s-top { padding: 14px 12px 8px; display: flex; flex-direction: column; gap: 12px; }
+    .brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; }
+    .logo { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 14px; letter-spacing: 0.04em; }
+    .mark { width: 22px; height: 22px; border-radius: 6px; background: var(--acc); color: #1d1006; display: grid; place-items: center; font-size: 9.5px; font-weight: 900; letter-spacing: 0; }
+    .repo { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--t2); padding: 2px 7px; border-radius: 6px; border: 1px solid var(--line); max-width: 140px; }
+    .repo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .new-btn { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line-2); font-weight: 600; width: 100%; }
+    .new-btn:hover { background: var(--hover); }
+    .new-btn .kbd { margin-left: auto; }
+    .nav { display: flex; flex-direction: column; gap: 1px; }
+    .nav button { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 7px; color: var(--t2); font-weight: 500; width: 100%; text-align: left; }
+    .nav button:hover { background: var(--hover); color: var(--text); }
+    .nav button.on { background: var(--raised); color: var(--text); }
+    .nav .cnt { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--t3); }
+    .nav .cnt.acc { color: #1d1006; background: var(--acc); border-radius: 999px; padding: 0 6px; font-weight: 700; }
+    .s-list { flex: 1; overflow-y: auto; padding: 4px 8px 10px; border-top: 1px solid var(--line); }
+    .gh { display: flex; align-items: center; gap: 6px; padding: 12px 6px 4px; font-size: 11.5px; font-weight: 600; color: var(--t3); width: 100%; text-align: left; }
+    .gh.acc { color: var(--acc); }
+    .gh.fail { color: var(--fail); }
+    .gh .svg { width: 12px; height: 12px; margin-left: auto; }
+    .row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 1px 8px; align-items: center; padding: 6px; border-radius: 7px; width: 100%; text-align: left; }
+    .row:hover { background: var(--hover); }
+    .row.sel { background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-2); }
+    .row .t { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row .tm { font-size: 11px; color: var(--t3); font-variant-numeric: tabular-nums; }
+    .row .sb { grid-column: 2 / 4; font-size: 11.5px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row .sb.acc { color: var(--acc); }
+    .row .sb.fail { color: var(--fail); }
+    .row.dim .t { color: var(--t2); }
+    .s-empty { color: var(--t3); font-size: 12px; padding: 14px 8px; line-height: 1.6; }
+    .s-foot { border-top: 1px solid var(--line); padding: 10px 14px; display: flex; align-items: center; gap: 7px; color: var(--t3); font-size: 11.5px; }
+    .s-foot .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--t3); }
+    .s-foot .dot.live { background: var(--add); }
 
-    .timeline { display: flex; flex-direction: column; gap: 8px; }
-    .log-row {
-      padding: 9px 12px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      background: var(--panel);
-      font-size: 12px;
-      display: grid;
-      grid-template-columns: 115px 1fr 72px;
-      gap: 10px;
-      align-items: start;
-    }
-    .log-row.err { border-color: rgba(248, 81, 73, 0.45); background: rgba(248, 81, 73, 0.08); }
-    .log-type { font-weight: 700; color: var(--working); font-family: ui-monospace, Consolas, monospace; }
-    .log-row.err .log-type { color: var(--failed); }
-    .log-summary { white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
-    .log-time { color: var(--muted); text-align: right; font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+    /* ---------- 메인 공통 ---------- */
+    #main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+    .page { flex: 1; overflow-y: auto; padding: 30px 36px 40px; }
+    .sec-h { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; margin-bottom: 10px; }
+    .sec-h .n { color: var(--t3); font-weight: 500; }
+    .sec-h .more { margin-left: auto; }
+    .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+    .empty-card { padding: 22px; color: var(--t2); display: flex; gap: 12px; align-items: flex-start; line-height: 1.6; }
+    .empty-card .svg { width: 20px; height: 20px; color: var(--t3); margin-top: 1px; }
+    .empty-card b { color: var(--text); display: block; font-weight: 650; }
+    .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 5px; white-space: nowrap; color: var(--t2); background: var(--raised); }
+    .chip.acc { color: var(--acc); background: var(--acc-bg); }
+    .chip.fail { color: var(--fail); background: var(--fail-bg); }
+    .chip.ok { color: var(--add); background: var(--add-bg); }
+    .chip.work { color: var(--work); background: rgba(143, 179, 255, 0.10); }
+    .plus { color: var(--add); } .minus { color: var(--del); }
 
-    section.detail.terminal-mode { overflow: hidden; }
-    .terminal-host {
-      flex: 1;
-      min-height: 320px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      background: #000;
-      padding: 6px;
-      overflow: hidden;
-    }
+    /* ---------- 홈 ---------- */
+    .hello .d { color: var(--t3); font-size: 12.5px; }
+    .hello h1 { margin-top: 8px; font-size: 26px; line-height: 1.38; font-weight: 700; letter-spacing: -0.02em; }
+    .hello h1 em { font-style: normal; color: var(--acc); }
+    .hello p { margin-top: 6px; color: var(--t2); font-size: 13.5px; }
+    .hello .btn { margin-top: 16px; }
+    .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 24px; }
+    .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; }
+    .stat .l { color: var(--t3); font-size: 12px; font-weight: 500; display: flex; align-items: center; gap: 6px; }
+    .stat .l .svg { width: 14px; height: 14px; }
+    .stat .v { margin-top: 6px; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+    .stat .v small { font-size: 12.5px; font-weight: 500; color: var(--t3); margin-left: 6px; letter-spacing: 0; }
+    .stat.acc { border-color: var(--acc-line); background: var(--acc-bg); }
+    .stat.acc .l, .stat.acc .v { color: var(--acc); }
+    .hgrid { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 24px; margin-top: 26px; align-items: start; }
+    .queue { display: flex; flex-direction: column; gap: 10px; }
+    .dcard { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; display: flex; flex-direction: column; gap: 9px; }
+    .dcard.acc { border-color: var(--acc-line); }
+    .dc-h { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .dc-h .ttl { font-weight: 650; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dc-h .tm { margin-left: auto; color: var(--t3); font-size: 11.5px; white-space: nowrap; }
+    .dcard .ag .st { border-color: var(--panel); }
+    .dc-why { color: var(--t2); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+    .dc-f { display: flex; align-items: center; gap: 6px; }
+    .dc-f .meta { color: var(--t3); font-size: 11.5px; font-family: var(--mono); margin-right: auto; display: flex; gap: 10px; min-width: 0; overflow: hidden; white-space: nowrap; }
+    .mini { display: flex; flex-direction: column; gap: 2px; margin-bottom: 22px; }
+    .mrow { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 2px 9px; align-items: center; padding: 7px 8px; border-radius: 8px; width: 100%; text-align: left; }
+    .mrow:hover { background: var(--hover); }
+    .mrow .t { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mrow .r { color: var(--t3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+    .mrow .sb { grid-column: 2 / 4; color: var(--t3); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mrow .ag .st { border-color: var(--bg); }
+    .mrow.dim .t { color: var(--t2); }
+    .mini-empty { color: var(--t3); font-size: 12px; padding: 6px 8px; }
+
+    /* ---------- 세션 화면 ---------- */
+    .sess { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+    .s-head { padding: 16px 22px 0; display: flex; gap: 14px; align-items: flex-start; }
+    .s-head .ttlb { flex: 1; min-width: 0; }
+    .s-head h1 { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .s-head h1 .tx { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pill { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--t2); white-space: nowrap; }
+    .pill.acc { color: var(--acc); background: var(--acc-bg); border-color: var(--acc-line); }
+    .pill.fail { color: var(--fail); background: var(--fail-bg); border-color: var(--fail-line); }
+    .pill.work { color: var(--work); border-color: rgba(143, 179, 255, 0.35); }
+    .pill.unread { color: var(--text); }
+    .s-head .sub { margin-top: 4px; color: var(--t3); font-size: 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .s-head .sub .mono { font-size: 11.5px; color: var(--t2); }
+    .s-head .acts { display: flex; gap: 6px; flex-shrink: 0; }
+    .bar { margin: 14px 22px 0; padding: 9px 10px 9px 13px; border-radius: 10px; display: flex; align-items: center; gap: 10px; font-size: 13px; }
+    .bar .svg { width: 17px; height: 17px; }
+    .bar .tx { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }
+    .bar .tx b { font-weight: 650; margin-right: 6px; }
+    .bar.acc { border: 1px solid var(--acc-line); background: var(--acc-bg); }
+    .bar.acc > .svg { color: var(--acc); }
+    .bar.fail { border: 1px solid var(--fail-line); background: var(--fail-bg); }
+    .bar.fail > .svg { color: var(--fail); }
+    .bar.note { border: 1px solid var(--line); background: var(--panel); color: var(--t2); max-height: 120px; overflow-y: auto; align-items: flex-start; }
+    .bar.note > .svg { color: var(--t3); }
+    .tabs { display: flex; gap: 22px; padding: 0 22px; margin-top: 14px; border-bottom: 1px solid var(--line); }
+    .tab { padding: 9px 0 10px; color: var(--t3); font-weight: 600; display: flex; align-items: center; gap: 6px; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+    .tab:hover { color: var(--t2); }
+    .tab .c { font-weight: 500; font-size: 11.5px; color: var(--t3); }
+    .tab.on { color: var(--text); border-bottom-color: var(--acc); }
+    .s-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+    /* 변경 사항 */
+    .changes { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px minmax(0, 1fr); }
+    .flist { border-right: 1px solid var(--line); padding: 12px 10px; overflow-y: auto; }
+    .flist .hd { display: flex; align-items: center; gap: 6px; color: var(--t3); font-size: 11.5px; font-weight: 600; padding: 0 6px 8px; }
+    .flist .hd .sum { margin-left: auto; font-family: var(--mono); font-weight: 500; }
+    .f { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 7px 8px; border-radius: 7px; width: 100%; text-align: left; }
+    .f:hover { background: var(--hover); }
+    .f.on { background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-2); }
+    .f .svg { width: 15px; height: 15px; color: var(--t3); }
+    .f .p { font-family: var(--mono); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .f .p span { color: var(--t3); }
+    .f .n { font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+    .f .n .minus { margin-left: 4px; }
+    .f .st-a { color: var(--add); } .f .st-d { color: var(--del); }
+    .viewer { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .v-h { display: flex; align-items: center; gap: 10px; padding: 9px 18px; border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 12px; min-height: 42px; }
+    .v-h .path { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .v-h .r { margin-left: auto; font-family: var(--sans); color: var(--t3); font-size: 12px; display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+    .code { flex: 1; overflow: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.7; padding: 6px 0 20px; }
+    .ln { display: grid; grid-template-columns: 52px 22px max-content; padding-right: 18px; min-width: 100%; }
+    .ln .no { color: #57534c; text-align: right; padding-right: 10px; user-select: none; }
+    .ln .sg { color: var(--t3); text-align: center; user-select: none; }
+    .ln .tx { white-space: pre; }
+    .ln.a { background: var(--add-bg); } .ln.a .sg, .ln.a .no { color: var(--add); }
+    .ln.d { background: var(--del-bg); } .ln.d .sg, .ln.d .no { color: var(--del); }
+    .ln.h { color: var(--t3); background: rgba(255, 255, 255, 0.02); margin: 6px 0; }
+    .code .trunc { padding: 12px 18px; color: var(--t3); }
+    .state { margin: auto; text-align: center; color: var(--t2); max-width: 420px; line-height: 1.7; padding: 40px 20px; }
+    .state b { color: var(--text); display: block; font-size: 14px; margin-bottom: 4px; }
+    .state .btn { margin-top: 14px; }
+
+    /* 터미널 */
+    .termv { flex: 1; min-height: 0; padding: 14px 22px 16px; display: flex; flex-direction: column; gap: 8px; }
+    .terminal-host { flex: 1; min-height: 240px; border: 1px solid var(--line); border-radius: 10px; background: #0A0908; padding: 8px 4px 8px 10px; overflow: hidden; }
     .terminal-host .xterm { height: 100%; }
-    .terminal-note { font-size: 12px; color: var(--muted); }
-    .wt-bar {
-      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-      padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px;
-      background: var(--card); font-size: 12px;
+    .t-note { color: var(--t3); font-size: 12px; }
+
+    /* 기록 */
+    .logv { flex: 1; overflow-y: auto; padding: 14px 22px 30px; }
+    .prefs { display: flex; gap: 8px; align-items: center; color: var(--t3); font-size: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+    .result { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; white-space: pre-wrap; word-break: break-word; margin-bottom: 16px; line-height: 1.6; }
+    .result .lb { display: block; color: var(--t3); font-size: 11.5px; font-weight: 600; margin-bottom: 4px; }
+    .tl { display: flex; flex-direction: column; }
+    .tl-i { display: grid; grid-template-columns: 64px 14px 92px minmax(0, 1fr); gap: 10px; padding: 7px 0; align-items: start; position: relative; }
+    .tl-i time { color: var(--t3); font-family: var(--mono); font-size: 11.5px; text-align: right; padding-top: 1px; }
+    .tl-i .k { width: 7px; height: 7px; border-radius: 50%; background: var(--line-2); margin: 6px 0 0 3px; position: relative; z-index: 1; }
+    .tl-i::before { content: ""; position: absolute; left: 80px; top: 20px; bottom: -6px; width: 1px; background: var(--line); }
+    .tl-i:last-child::before { display: none; }
+    .tl-i .ty { color: var(--t2); font-weight: 600; font-size: 12px; }
+    .tl-i .sm { white-space: pre-wrap; word-break: break-word; color: var(--text); }
+    .tl-i.err .k { background: var(--fail); } .tl-i.err .ty { color: var(--fail); }
+    .tl-i.ask .k { background: var(--acc); } .tl-i.ask .ty { color: var(--acc); }
+
+    /* ---------- 작업 폴더 화면 ---------- */
+    .wt-list { display: flex; flex-direction: column; margin-top: 20px; }
+    .wt { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 14px 4px; border-top: 1px solid var(--line); }
+    .wt:last-child { border-bottom: 1px solid var(--line); }
+    .wt .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .wt .meta { grid-column: 2; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .wt .meta .mono { color: var(--t2); font-size: 11.5px; margin-right: 4px; }
+    .wt .path { grid-column: 2; font-family: var(--mono); font-size: 11px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .wt .acts { grid-column: 3; grid-row: 1 / 4; display: flex; gap: 6px; }
+    .wt .ic { grid-row: 1 / 4; align-self: start; color: var(--t3); margin-top: 1px; }
+
+    /* ---------- 새 세션 창 · 확인 창 · 알림 ---------- */
+    .scrim { position: fixed; inset: 0; background: rgba(5, 5, 4, 0.62); display: grid; place-items: center; z-index: 40; padding: 24px; }
+    .scrim[hidden] { display: none; }
+    .composer { width: min(640px, 100%); background: var(--raised); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); overflow: hidden; }
+    .c-top { padding: 18px 20px 4px; }
+    .c-l { font-size: 12px; color: var(--t3); font-weight: 600; margin-bottom: 8px; }
+    .c-top textarea { width: 100%; min-height: 120px; max-height: 320px; resize: vertical; background: transparent; border: none; outline: none; font-size: 15px; line-height: 1.6; }
+    .c-top textarea::placeholder, .c-more input::placeholder { color: var(--t3); }
+    .c-opts { display: flex; gap: 8px; padding: 10px 20px 4px; flex-wrap: wrap; align-items: center; }
+    .c-opts label { display: inline-flex; align-items: center; gap: 6px; color: var(--t3); font-size: 12px; }
+    .c-desc { padding: 4px 20px 12px; color: var(--t3); font-size: 12px; }
+    .c-more { padding: 12px 20px 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
+    .c-more[hidden] { display: none; }
+    .c-more input { height: 32px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--panel); padding: 0 10px; outline: none; }
+    .c-more .r { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--t3); font-size: 12px; }
+    .c-bottom { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--panel); }
+    .c-bottom .hint { color: var(--t3); font-size: 12px; display: flex; gap: 6px; align-items: center; margin-right: auto; }
+    .c-err { color: var(--fail); font-size: 12.5px; }
+    .dialog { width: min(440px, 100%); background: var(--raised); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); padding: 20px; display: flex; flex-direction: column; gap: 10px; }
+    .dialog h2 { font-size: 15px; font-weight: 700; }
+    .dialog p { color: var(--t2); line-height: 1.6; white-space: pre-wrap; }
+    .dialog .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+    .diff-modal { width: min(1100px, 100%); height: min(760px, 100%); background: var(--bg); border: 1px solid var(--line-2); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; }
+    .diff-modal .mh { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); font-weight: 650; }
+    .diff-modal .mh .btn { margin-left: auto; }
+    .toast { position: fixed; right: 20px; bottom: 20px; z-index: 60; max-width: 420px; background: var(--raised); border: 1px solid var(--line-2); border-radius: 10px; padding: 11px 14px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); line-height: 1.55; }
+    .toast.err { border-color: var(--fail-line); }
+    .toast[hidden] { display: none; }
+
+    /* 창을 좁히면 홈은 한 줄로, 변경 사항의 파일 목록은 좁게 */
+    @media (max-width: 1100px) {
+      .hgrid { grid-template-columns: minmax(0, 1fr); }
+      .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .changes { grid-template-columns: 210px minmax(0, 1fr); }
+      .page { padding: 24px 24px 32px; }
     }
-    .wt-bar .wt-info { flex: 1; min-width: 200px; color: var(--muted); }
-    .wt-bar .wt-info strong { color: var(--text); }
-    .wt-bar button { padding: 4px 10px; font-size: 12px; }
-    .wt-chip { white-space: nowrap; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); font-size: 11px; }
-    .wt-chip.dirty { color: var(--needs); border-color: var(--needs); }
-    .wt-chip.merged { color: var(--unread); border-color: var(--unread); }
-    .wt-chip.running { color: var(--working); border-color: var(--working); }
-    .wt-chip.gone { color: var(--muted); }
-    .modal-back {
-      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55);
-      display: flex; align-items: center; justify-content: center; z-index: 50;
-    }
-    .modal {
-      width: min(1100px, 92vw); height: min(780px, 88vh); display: flex; flex-direction: column; gap: 10px;
-      background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px;
-    }
-    .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .modal-files { font-size: 12px; color: var(--muted); max-height: 120px; overflow: auto; }
-    .modal pre {
-      flex: 1; margin: 0; overflow: auto; background: var(--bg); border: 1px solid var(--border);
-      border-radius: 8px; padding: 10px; font: 12px/1.45 Consolas, "D2Coding", monospace; white-space: pre;
-    }
-    .diff-add { color: var(--unread); }
-    .diff-del { color: var(--failed); }
-    .diff-hunk { color: var(--working); }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <span>FIT Control Room</span>
-      <span class="brand-tag">M3 · 로컬 관제실</span>
-    </div>
-    <div class="ws-pill">
-      <span id="wsDot" class="dot"></span>
-      <span id="wsText">연결 중...</span>
-    </div>
-  </header>
-
-  <main>
-    <aside>
-      <div class="launcher">
-        <div class="row">
-          <select id="adapterSelect" title="에이전트 어댑터"></select>
-          <select id="modelSelect" title="모델 (비우면 어댑터 기본값)"></select>
+  <div class="app">
+    <aside class="side">
+      <div class="s-top">
+        <div class="brand">
+          <div class="logo"><div class="mark">FIT</div>FIT</div>
+          <div id="repoChip" class="repo" hidden></div>
         </div>
-        <div class="row">
-          <select id="autonomySelect" title="자율성 수준">
-            <option value="ASSISTED">자율성: 보조 (ASSISTED)</option>
-            <option value="MANUAL">자율성: 수동 승인 (MANUAL)</option>
-            <option value="AUTO">자율성: 완전 자율 (AUTO)</option>
-          </select>
-          <select id="notifSelect" title="알림 수준">
-            <option value="ERRORS_AND_APPROVALS">알림: 에러·승인</option>
-            <option value="NEEDS_REVIEW_ONLY">알림: 확인 필요만</option>
-            <option value="ALL">알림: 전체</option>
-          </select>
-        </div>
-        <input id="titleInput" type="text" placeholder="세션 이름 (비워두면 프롬프트로 자동 지정)">
-        <textarea id="promptInput" placeholder="에이전트에게 맡길 작업을 입력하세요..."></textarea>
-        <div class="quick-presets">
-          <button type="button" class="ghost" onclick="fillPreset('워크스페이스 파일 구조 확인해 줘', 'ASSISTED')">체험: 정상 조회</button>
-          <button type="button" class="ghost" onclick="fillPreset('.env 파일 내용 확인해 줘', 'ASSISTED')">체험: 보안 차단</button>
-          <button type="button" class="ghost" onclick="fillPreset('배포 승인 검토가 필요해 (막힘 테스트)', 'MANUAL')">체험: 확인 필요</button>
-        </div>
-        <button id="startBtn" type="button" class="primary">세션 시작</button>
+        <button id="newBtn" type="button" class="new-btn"></button>
+        <nav class="nav" id="nav"></nav>
       </div>
-
-      <div class="filter-bar">
-        <button id="filterAll" type="button" class="filter-btn active" onclick="setFilter(false)">
-          전체 <span id="allCount" class="count-badge">0</span>
-        </button>
-        <button id="filterNeeds" type="button" class="filter-btn needs" onclick="setFilter(true)">
-          확인 필요 <span id="needsCount" class="count-badge">0</span>
-        </button>
-        <button id="filterWorktrees" type="button" class="filter-btn" onclick="setFilter('worktrees')" title="세션마다 만든 작업 폴더(git worktree)">
-          작업 폴더 <span id="worktreeCount" class="count-badge">0</span>
-        </button>
-      </div>
-
-      <div id="sessionList" class="session-list"></div>
+      <div id="sessionList" class="s-list"></div>
+      <div class="s-foot"><span id="wsDot" class="dot"></span><span id="wsText">연결 중…</span></div>
     </aside>
+    <div id="main"></div>
+  </div>
 
-    <section id="detailPanel" class="detail">
-      <div class="empty-state">
-        <h3>FIT 관제실 준비 완료</h3>
-        <p>왼쪽에서 새 세션을 시작하면 <strong>확인 필요 → 작업 중 → 안 읽음 → 완료</strong> 순으로 자동 정렬되며, 실시간 이벤트 스트림이 여기에 표시됩니다.</p>
+  <div id="composer" class="scrim" hidden>
+    <div class="composer" role="dialog" aria-label="새 세션">
+      <div class="c-top">
+        <div class="c-l" id="composerLabel">새 세션</div>
+        <textarea id="promptInput" placeholder="에이전트에게 맡길 일을 적어 주세요. 예: 로그인 화면에서 에러 문구가 안 보이는 버그 고쳐 줘"></textarea>
       </div>
-    </section>
-  </main>
+      <div class="c-opts">
+        <label>에이전트 <select id="adapterSelect"></select></label>
+        <label>모델 <select id="modelSelect"></select></label>
+        <button id="moreBtn" type="button" class="btn sm ghost"></button>
+      </div>
+      <div class="c-desc" id="adapterDesc"></div>
+      <div class="c-more" id="composerMore" hidden>
+        <input id="titleInput" type="text" placeholder="세션 이름 (비우면 맡긴 일로 정해요)">
+        <div class="r">
+          <label>자율성 <select id="autonomySelect">
+            <option value="ASSISTED">보조</option>
+            <option value="MANUAL">수동 승인</option>
+            <option value="AUTO">완전 자율</option>
+          </select></label>
+          <label>알림 <select id="notifSelect">
+            <option value="ERRORS_AND_APPROVALS">에러·확인 필요</option>
+            <option value="NEEDS_REVIEW_ONLY">확인 필요만</option>
+            <option value="ALL">전체</option>
+          </select></label>
+        </div>
+        <div class="r" id="presetRow">
+          체험 예시
+          <button type="button" class="btn sm" data-preset="워크스페이스 파일 구조 확인해 줘|ASSISTED">정상 조회</button>
+          <button type="button" class="btn sm" data-preset=".env 파일 내용 확인해 줘|ASSISTED">보안 차단</button>
+          <button type="button" class="btn sm" data-preset="배포 승인 검토가 필요해 (막힘 테스트)|MANUAL">확인 필요</button>
+        </div>
+      </div>
+      <div class="c-bottom">
+        <span class="hint"><span class="kbd">Ctrl Enter</span> 시작 <span class="kbd" style="margin-left:8px">Esc</span> 닫기</span>
+        <span id="composerError" class="c-err"></span>
+        <button id="startBtn" type="button" class="btn acc">세션 시작</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
 
   <script>
+    // ================= 상수 · 상태 =================
     const STATUS_ORDER = { NEEDS_REVIEW: 0, WORKING: 1, FAILED: 2, UNREAD: 3, DONE: 4, CANCELLED: 5 };
-    const STATUS_LABEL = {
-      NEEDS_REVIEW: '확인 필요',
-      WORKING: '작업 중',
-      UNREAD: '안 읽음',
-      DONE: '완료',
-      FAILED: '실패',
-      CANCELLED: '취소됨'
+    const STATUS_LABEL = { NEEDS_REVIEW: '내 차례', WORKING: '작업 중', UNREAD: '안 읽음', DONE: '완료', FAILED: '실패', CANCELLED: '취소됨' };
+    const STATUS_MARK = { NEEDS_REVIEW: 'acc', FAILED: 'fail', UNREAD: 'unread', WORKING: 'work' };
+    const EVENT_LABEL = {
+      TurnStarted: '턴 시작', TurnRetried: '다시 시도', ToolRequested: '도구 요청', ToolBlocked: '도구 막힘',
+      ToolExecuted: '도구 실행', NeedsUserInput: '확인 필요', TurnCompleted: '끝남', TurnFailed: '실패',
+      AdapterError: '실행 오류', CancelRequested: '멈춤 요청'
     };
 
     const sessions = new Map();
     const adapterById = new Map();
-    let selectedId = null;
-    let needsReviewOnly = false;
-    // 지금 열려 있는 터미널 화면 (세션 하나만). 다시 그릴 때마다 새로 만들지 않고 그대로 옮겨 붙인다.
-    let termView = null;
     // 세션 작업 폴더(git worktree) 상태. 세션 기록이 없는 폴더(FIT를 다시 켠 경우)도 들어 있다.
     const worktrees = new Map();
-    let worktreeMode = false;
-    let selectedWorktreeId = null;
+    // 세션별 변경 내용(diff). 탭을 열 때 불러오고, 작업 폴더 상태가 바뀌면 버린다.
+    const diffCache = new Map();
+    const ui = { view: 'home', selectedId: null, tabBySession: new Map(), pastOpen: readPref('fit.pastOpen') === '1' };
+    // 지금 열려 있는 터미널 화면 (세션 하나만). 다시 그릴 때마다 새로 만들지 않고 그대로 옮겨 붙인다.
+    let termView = null;
+    // 세션 화면 아래쪽(탭 내용)을 마지막으로 그린 기준. 같으면 다시 그리지 않아 스크롤·선택이 유지된다.
+    let bodyKey = null;
 
+    // ================= 작은 도구 =================
+    const $ = (id) => document.getElementById(id);
+    function el(tag, cls, text) {
+      const node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    }
+    function button(cls, label, onClick, iconName) {
+      const b = el('button', cls);
+      b.type = 'button';
+      // 화살표는 글자 뒤, 나머지 아이콘은 글자 앞에 둔다.
+      if (iconName && iconName !== 'arrow') b.appendChild(icon(iconName));
+      if (label) b.appendChild(document.createTextNode(label));
+      if (iconName === 'arrow') b.appendChild(icon(iconName));
+      if (onClick) b.onclick = (e) => { e.stopPropagation(); onClick(e); };
+      return b;
+    }
+    const ICONS = {
+      home: '<path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/>',
+      folders: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+      plus: '<path d="M12 5v14M5 12h14"/>',
+      terminal: '<path d="M5 7l5 5-5 5"/><path d="M12 18h7"/>',
+      diff: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 11v6M9 14h6"/>',
+      file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+      list: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>',
+      stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+      trash: '<path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4h6v3"/>',
+      keep: '<path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z"/>',
+      check: '<path d="M5 12l5 5L20 7"/>',
+      x: '<path d="M6 6l12 12M18 6L6 18"/>',
+      alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4.5M12 16h.01"/>',
+      arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+      refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
+      right: '<path d="M9 6l6 6-6 6"/>',
+      down: '<path d="M6 9l6 6 6-6"/>',
+      branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10"/><path d="M18 8c0 5-6 4-10 9"/>',
+      clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+      done: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
+      loader: '<path d="M12 3a9 9 0 1 0 9 9"/>',
+      hand: '<path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12"/><path d="M11 11.5v-7a1.5 1.5 0 0 1 3 0V12"/><path d="M14 11.5V6a1.5 1.5 0 0 1 3 0v6"/><path d="M17 9.5a1.5 1.5 0 0 1 3 0V14a7 7 0 0 1-7 7h-1a7 7 0 0 1-5.6-2.8L3.6 15a1.6 1.6 0 0 1 2.5-2l1.9 2"/>',
+      sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+      sparkle: '<path d="M12 4l1.8 4.6L18 10l-4.2 1.4L12 16l-1.8-4.6L6 10l4.2-1.4z"/>'
+    };
+    function icon(name) {
+      const span = document.createElement('span');
+      span.style.display = 'contents';
+      span.innerHTML = `<svg class="svg" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+      return span.firstChild;
+    }
+    function readPref(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
+    function writePref(key, value) { try { localStorage.setItem(key, value); } catch (_) { /* 저장 못 해도 화면은 그대로 */ } }
+
+    function ago(iso) {
+      if (!iso) return '';
+      const sec = (Date.now() - new Date(iso).getTime()) / 1000;
+      if (sec < 45) return '방금';
+      if (sec < 3600) return `${Math.max(1, Math.round(sec / 60))}분`;
+      if (sec < 86400) return `${Math.floor(sec / 3600)}시간`;
+      return `${Math.floor(sec / 86400)}일`;
+    }
+    function agoText(iso) { const a = ago(iso); return a === '방금' ? a : `${a} 전`; }
+    function clock(iso) { return iso ? new Date(iso).toTimeString().slice(0, 5) : ''; }
+
+    function agentOf(adapterId) {
+      if (adapterId.startsWith('claude')) return { cls: 'cl', letter: 'C' };
+      if (adapterId.startsWith('codex')) return { cls: 'cx', letter: 'X' };
+      if (adapterId.startsWith('agy')) return { cls: 'an', letter: 'A' };
+      return { cls: 'demo', letter: 'F' };
+    }
+    function agentBadge(s, big) {
+      const a = agentOf(s.adapterId);
+      const badge = el('span', `ag ${a.cls}${big ? ' big' : ''}`, a.letter);
+      const mark = STATUS_MARK[s.status];
+      if (mark && !big) badge.appendChild(el('span', `st ${mark}`));
+      return badge;
+    }
+    function adapterName(s) { return adapterById.get(s.adapterId)?.displayName || s.adapterId; }
+    function modelLabel(s) {
+      if (s.model) return s.model;
+      return adapterById.get(s.adapterId)?.models?.length ? 'CLI 기본 모델' : null;
+    }
+    function isTerminalSession(s) { return Boolean(adapterById.get(s.adapterId)?.terminal); }
+    function lastLog(s) { return s.logs?.length ? s.logs[s.logs.length - 1].summary : ''; }
+    function repoName() {
+      for (const w of worktrees.values()) {
+        const parts = w.path.split(/[\\/]/).filter(Boolean);
+        if (parts.length >= 2) return parts[parts.length - 2];
+      }
+      return null;
+    }
+    function sortedSessions() {
+      return [...sessions.values()].sort((a, b) =>
+        (STATUS_ORDER[a.status] ?? 99) - (STATUS_ORDER[b.status] ?? 99) || new Date(b.updatedAt) - new Date(a.updatedAt));
+    }
+    function byStatus(...statuses) {
+      return sortedSessions().filter(s => statuses.includes(s.status));
+    }
+
+    // 한 줄 설명: 사이드바·홈 목록에서 세션 제목 아래에 붙는 말
+    function sessionLine(s) {
+      const w = worktrees.get(s.id);
+      switch (s.status) {
+        case 'NEEDS_REVIEW': return { text: s.attentionReason || '확인이 필요해요', cls: 'acc' };
+        case 'FAILED': return { text: s.attentionReason || '실패했어요', cls: 'fail' };
+        case 'WORKING': return { text: lastLog(s) || '작업 중', cls: '' };
+        case 'UNREAD': return { text: ['끝남', worktreeText(w)].filter(Boolean).join(' · '), cls: '' };
+        case 'CANCELLED': return { text: ['멈춤', worktreeText(w)].filter(Boolean).join(' · '), cls: '' };
+        default: return { text: worktreeText(w) || '끝남', cls: '' };
+      }
+    }
+    function worktreeText(w) {
+      if (!w) return '';
+      if (w.running) return '터미널 실행 중';
+      if (!w.exists) return w.merged ? `${w.baseBranch}에 합쳐짐 · 폴더 정리됨` : '폴더 정리됨 · 브랜치만 남음';
+      if (w.merged) return `${w.baseBranch}에 합쳐짐`;
+      if (w.dirty) return '커밋 안 한 변경 있음';
+      if (w.commitsAhead > 0) return `커밋 ${w.commitsAhead}개`;
+      return '변경 없음';
+    }
+
+    // ================= 데이터 불러오기 =================
     async function init() {
+      setupStatic();
       await loadAdapters();
       await loadSessions();
       await loadWorktrees();
       setInterval(loadWorktrees, 10000);
+      setInterval(() => { renderSidebar(); if (ui.view === 'home') renderMain(); }, 30000);
       connectWebSocket();
-      document.getElementById('startBtn').addEventListener('click', startSession);
-      document.getElementById('adapterSelect').addEventListener('change', renderModelOptions);
     }
 
     async function loadAdapters() {
-      const res = await fetch('/api/adapters');
-      const adapters = await res.json();
-      const select = document.getElementById('adapterSelect');
+      const adapters = await (await fetch('/api/adapters')).json();
+      const select = $('adapterSelect');
       select.replaceChildren();
       adapters.forEach(a => {
         adapterById.set(a.id, a);
-        const opt = document.createElement('option');
+        const opt = el('option', null, a.displayName);
         opt.value = a.id;
-        opt.textContent = a.displayName;
-        opt.title = a.description;
         select.appendChild(opt);
       });
       // 기본은 진짜 CLI 터미널 세션. 체험용(fit-demo)은 직접 골랐을 때만.
@@ -393,521 +548,733 @@
       renderModelOptions();
     }
 
-    function renderModelOptions() {
-      const adapter = adapterById.get(document.getElementById('adapterSelect').value);
-      const models = adapter?.models || [];
-      const select = document.getElementById('modelSelect');
-      select.replaceChildren();
-      select.disabled = models.length === 0;
-      const defaultOpt = document.createElement('option');
-      defaultOpt.value = '';
-      defaultOpt.textContent = models.length === 0
-        ? '모델: 선택 없음'
-        : `모델: 기본값 (${adapter.defaultModel || 'CLI 설정'})`;
-      select.appendChild(defaultOpt);
-      models.forEach(m => {
-        const opt = document.createElement('option');
-        opt.value = m;
-        opt.textContent = `모델: ${m}`;
-        select.appendChild(opt);
-      });
-    }
-
-    function modelLabel(s) {
-      if (s.model) return s.model;
-      const adapter = adapterById.get(s.adapterId);
-      return adapter?.models?.length ? 'CLI 기본 모델' : null;
-    }
-
     async function loadSessions() {
-      const res = await fetch('/api/sessions');
-      const list = await res.json();
+      const list = await (await fetch('/api/sessions')).json();
       sessions.clear();
       list.forEach(s => sessions.set(s.id, s));
       render();
     }
-
-    function connectWebSocket() {
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${location.host}/ws/sessions`);
-      const dot = document.getElementById('wsDot');
-      const text = document.getElementById('wsText');
-
-      ws.onopen = () => {
-        dot.classList.add('live');
-        text.textContent = '실시간 연결됨';
-      };
-      ws.onmessage = (event) => {
-        const snapshot = JSON.parse(event.data);
-        const before = sessions.get(snapshot.id);
-        sessions.set(snapshot.id, snapshot);
-        // 터미널 세션이 시작·종료되면 작업 폴더 상태도 바뀐다.
-        if (isTerminalSession(snapshot) && before?.status !== snapshot.status) loadWorktrees();
-        render();
-      };
-      ws.onclose = () => {
-        dot.classList.remove('live');
-        text.textContent = '재연결 중...';
-        setTimeout(connectWebSocket, 2000);
-      };
-    }
-
-    function fillPreset(prompt, autonomy) {
-      document.getElementById('adapterSelect').value = 'fit-demo';
-      renderModelOptions();
-      document.getElementById('autonomySelect').value = autonomy;
-      document.getElementById('promptInput').value = prompt;
-      document.getElementById('titleInput').value = '';
-    }
-
-    async function startSession() {
-      const prompt = document.getElementById('promptInput').value.trim();
-      if (!prompt) {
-        alert('프롬프트를 입력해 주세요.');
-        return;
-      }
-      const payload = {
-        adapterId: document.getElementById('adapterSelect').value,
-        model: document.getElementById('modelSelect').value,
-        title: document.getElementById('titleInput').value.trim(),
-        prompt,
-        autonomyLevel: document.getElementById('autonomySelect').value,
-        notificationLevel: document.getElementById('notifSelect').value
-      };
-      const res = await fetch('/api/sessions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (!res.ok) {
-        const err = await res.json();
-        alert(err.error || '세션 시작 실패');
-        return;
-      }
-      const created = await res.json();
-      sessions.set(created.id, created);
-      selectedId = created.id;
-      document.getElementById('promptInput').value = '';
-      document.getElementById('titleInput').value = '';
-      render();
-    }
-
-    function setFilter(mode) {
-      worktreeMode = mode === 'worktrees';
-      needsReviewOnly = mode === true;
-      document.getElementById('filterAll').classList.toggle('active', mode === false);
-      document.getElementById('filterNeeds').classList.toggle('active', mode === true);
-      document.getElementById('filterWorktrees').classList.toggle('active', worktreeMode);
-      if (worktreeMode) loadWorktrees();
-      render();
-    }
-
-    // ---- 작업 폴더 (git worktree) ----
 
     async function loadWorktrees() {
       try {
         const res = await fetch('/api/worktrees');
         if (!res.ok) return;
         const list = await res.json();
+        const before = new Map(worktrees);
         worktrees.clear();
         list.forEach(w => worktrees.set(w.sessionId, w));
+        // 폴더 상태가 바뀐 세션의 변경 내용은 다시 불러오게 한다.
+        for (const [id, old] of before) {
+          const now = worktrees.get(id);
+          if (!now || wtSignature(now) !== wtSignature(old)) diffCache.delete(id);
+        }
         render();
       } catch (_) { /* 서버 재시작 중이면 다음 주기에 다시 */ }
     }
+    function wtSignature(w) { return [w.exists, w.running, w.dirty, w.commitsAhead, w.merged].join(); }
 
-    async function worktreeAction(id, action) {
-      if (action === 'discard' && !confirm(`작업 폴더와 브랜치 fit/${id}를 모두 지웁니다. 커밋했든 안 했든 그 안의 변경은 되돌릴 수 없어요. 계속할까요?`)) return;
-      const res = await fetch(`/api/worktrees/${encodeURIComponent(id)}/${action}`, { method: 'POST' });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        alert(body.error || `처리하지 못했습니다 (${res.status})`);
-      } else if (action === 'keep') {
-        alert(body.committed
-          ? `변경을 브랜치 ${body.branch}에 커밋하고 작업 폴더를 정리했어요.`
-          : `남길 변경이 없어 커밋 없이 작업 폴더만 정리했어요. 브랜치 ${body.branch}는 남아 있어요.`);
-      }
-      if (action === 'discard' && selectedWorktreeId === id) selectedWorktreeId = null;
-      await loadWorktrees();
-    }
-
-    async function showWorktreeDiff(id) {
-      const res = await fetch(`/api/worktrees/${encodeURIComponent(id)}/diff`);
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) { alert(body.error || `변경 내용을 읽지 못했습니다 (${res.status})`); return; }
-
-      const back = document.createElement('div');
-      back.className = 'modal-back';
-      back.onclick = (e) => { if (e.target === back) back.remove(); };
-      const modal = document.createElement('div');
-      modal.className = 'modal';
-      const head = document.createElement('div');
-      head.className = 'modal-head';
-      const title = document.createElement('strong');
-      title.textContent = `변경 내용 · fit/${id} (${body.files.length}개 파일)`;
-      const close = document.createElement('button');
-      close.className = 'ghost';
-      close.textContent = '닫기';
-      close.onclick = () => back.remove();
-      head.append(title, close);
-
-      const files = document.createElement('div');
-      files.className = 'modal-files';
-      files.textContent = body.files.length
-        ? body.files.map(f => `${f.status}  ${f.path}`).join('\n')
-        : '작업을 시작한 뒤로 바뀐 파일이 없어요.';
-      files.style.whiteSpace = 'pre';
-
-      const pre = document.createElement('pre');
-      body.diff.split('\n').forEach(line => {
-        const span = document.createElement('span');
-        if (line.startsWith('+') && !line.startsWith('+++')) span.className = 'diff-add';
-        else if (line.startsWith('-') && !line.startsWith('---')) span.className = 'diff-del';
-        else if (line.startsWith('@@')) span.className = 'diff-hunk';
-        span.textContent = line + '\n';
-        pre.appendChild(span);
-      });
-      if (body.truncated) pre.appendChild(document.createTextNode('\n… 너무 길어서 여기까지만 보여 줘요.'));
-
-      modal.append(head, files, pre);
-      back.appendChild(modal);
-      document.body.appendChild(back);
-    }
-
-    function worktreeChips(w) {
-      const chips = [];
-      if (w.running) chips.push(['running', '터미널 실행 중']);
-      if (!w.exists) chips.push(['gone', '폴더 정리됨 · 브랜치만 남음']);
-      if (w.dirty) chips.push(['dirty', '커밋 안 한 변경 있음']);
-      if (w.commitsAhead > 0) chips.push(['', `커밋 ${w.commitsAhead}개`]);
-      if (w.merged) chips.push(['merged', `${w.baseBranch}에 합쳐짐`]);
-      if (w.exists && !w.dirty && w.commitsAhead === 0) chips.push(['', '변경 없음']);
-      return chips.map(([cls, text]) => {
-        const chip = document.createElement('span');
-        chip.className = `wt-chip ${cls}`;
-        chip.textContent = text;
-        return chip;
-      });
-    }
-
-    function worktreeBar(id) {
-      const w = worktrees.get(id);
-      const bar = document.createElement('div');
-      bar.className = 'wt-bar';
-      const info = document.createElement('div');
-      info.className = 'wt-info';
-      if (!w) {
-        info.textContent = '작업 폴더 정보를 불러오는 중이거나, 이미 버린 작업 폴더예요.';
-        bar.appendChild(info);
-        return bar;
-      }
-      const label = document.createElement('strong');
-      label.textContent = `작업 폴더 · ${w.branch}`;
-      const path = document.createElement('div');
-      path.textContent = w.exists ? w.path : '폴더는 정리됐고 브랜치만 남아 있어요. 필요 없으면 버리기로 브랜치까지 지우세요.';
-      path.title = '이 세션의 CLI가 일하는 폴더 (원본 저장소와 분리됨)';
-      info.append(label, document.createTextNode(' '), ...worktreeChips(w), path);
-      bar.appendChild(info);
-
-      const button = (text, cls, onClick, disabled, title) => {
-        const b = document.createElement('button');
-        b.className = cls;
-        b.textContent = text;
-        b.disabled = disabled;
-        if (title) b.title = title;
-        b.onclick = onClick;
-        bar.appendChild(b);
+    function connectWebSocket() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${location.host}/ws/sessions`);
+      ws.onopen = () => { $('wsDot').classList.add('live'); $('wsText').textContent = '실시간 연결됨'; };
+      ws.onmessage = (event) => {
+        const snapshot = JSON.parse(event.data);
+        const before = sessions.get(snapshot.id);
+        sessions.set(snapshot.id, snapshot);
+        // 터미널 세션이 시작·종료되면 작업 폴더 상태도 바뀐다.
+        if (isTerminalSession(snapshot) && before?.status !== snapshot.status) {
+          diffCache.delete(snapshot.id);
+          loadWorktrees();
+        }
+        render();
       };
-      const busy = w.running ? '터미널이 끝난 뒤에 할 수 있어요' : '';
-      button('변경 보기', 'ghost', () => showWorktreeDiff(id), !w.exists, w.exists ? '' : '폴더가 이미 정리됐어요');
-      button('남기기', 'primary', () => worktreeAction(id, 'keep'), w.running || !w.exists,
-        busy || (w.exists ? '변경을 브랜치에 커밋하고 폴더만 정리해요. 합치기(merge)는 직접 해요.' : '폴더가 이미 정리됐어요'));
-      button('버리기', 'danger', () => worktreeAction(id, 'discard'), w.running,
-        busy || '폴더와 브랜치를 모두 지워요. 원본 저장소는 그대로예요.');
-      return bar;
+      ws.onclose = () => {
+        $('wsDot').classList.remove('live');
+        $('wsText').textContent = '다시 연결하는 중…';
+        setTimeout(connectWebSocket, 2000);
+      };
     }
 
-    function renderWorktreeList(listEl) {
-      const list = [...worktrees.values()].sort((a, b) => Number(b.running) - Number(a.running) || b.sessionId.localeCompare(a.sessionId));
-      if (!list.length) {
-        const empty = document.createElement('div');
-        empty.className = 'terminal-note';
-        empty.style.padding = '12px';
-        empty.textContent = '남아 있는 작업 폴더가 없어요. 터미널 세션을 시작하면 세션마다 하나씩 생겨요. 브랜치가 main에 합쳐지면 폴더는 자동으로 정리돼요.';
-        listEl.appendChild(empty);
-        return;
-      }
-      list.forEach(w => {
-        const item = document.createElement('div');
-        item.className = `session-item${w.sessionId === selectedWorktreeId ? ' selected' : ''}`;
-        item.onclick = () => { selectedWorktreeId = w.sessionId; render(); };
-        const top = document.createElement('div');
-        top.className = 'session-top';
-        const title = document.createElement('span');
-        title.className = 'session-title';
-        title.textContent = sessions.get(w.sessionId)?.title || w.branch;
-        top.appendChild(title);
-        const meta = document.createElement('div');
-        meta.className = 'session-meta';
-        meta.style.flexWrap = 'wrap';
-        meta.style.gap = '4px';
-        meta.append(...worktreeChips(w));
-        item.append(top, meta);
-        listEl.appendChild(item);
+    // ================= 서버 동작 =================
+    async function postJson(url, method = 'POST', body) {
+      const res = await fetch(url, {
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `처리하지 못했어요 (${res.status})`);
+      return data;
     }
 
-    function renderWorktreeDetail(panel) {
-      const w = selectedWorktreeId ? worktrees.get(selectedWorktreeId) : null;
-      closeTerminalView();
-      panel.classList.remove('terminal-mode');
-      panel.replaceChildren();
-      if (!w) {
-        const empty = document.createElement('div');
-        empty.className = 'empty-state';
-        const h3 = document.createElement('h3');
-        h3.textContent = '작업 폴더';
-        const p = document.createElement('p');
-        p.textContent = '세션마다 원본 저장소와 분리된 작업 폴더(git worktree)와 브랜치 fit/<세션ID>가 생겨요. 끝난 작업은 남기기(브랜치에 커밋하고 폴더 정리) 또는 버리기(폴더와 브랜치 삭제)로 정리하세요. 브랜치가 main에 합쳐지면 폴더는 자동으로 정리돼요.';
-        empty.append(h3, p);
-        panel.appendChild(empty);
+    async function startSession() {
+      const prompt = $('promptInput').value.trim();
+      if (!prompt) {
+        $('composerError').textContent = '맡길 일을 먼저 적어 주세요.';
+        $('promptInput').focus();
         return;
       }
-      const h2 = document.createElement('h2');
-      h2.className = 'detail-title';
-      h2.textContent = sessions.get(w.sessionId)?.title || w.branch;
-      panel.append(h2, worktreeBar(w.sessionId));
-      if (sessions.has(w.sessionId)) {
-        const open = document.createElement('button');
-        open.className = 'ghost';
-        open.textContent = '세션 화면으로 가기';
-        open.onclick = () => { selectedId = w.sessionId; setFilter(false); };
-        panel.appendChild(open);
+      try {
+        const created = await postJson('/api/sessions', 'POST', {
+          adapterId: $('adapterSelect').value,
+          model: $('modelSelect').value,
+          title: $('titleInput').value.trim(),
+          prompt,
+          autonomyLevel: $('autonomySelect').value,
+          notificationLevel: $('notifSelect').value
+        });
+        sessions.set(created.id, created);
+        $('promptInput').value = '';
+        $('titleInput').value = '';
+        closeComposer();
+        openSession(created.id);
+      } catch (e) {
+        $('composerError').textContent = e.message;
       }
     }
 
-    async function markRead(id) {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/read`, { method: 'POST' });
-      if (res.ok) {
-        const updated = await res.json();
+    async function sessionAction(id, action) {
+      try {
+        const updated = await postJson(`/api/sessions/${encodeURIComponent(id)}/${action}`);
         sessions.set(updated.id, updated);
         render();
-      }
-    }
-
-    async function cancelSession(id) {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
-      if (res.ok) {
-        const updated = await res.json();
-        sessions.set(updated.id, updated);
-        render();
-      }
+      } catch (e) { toast(e.message, true); }
     }
 
     async function updatePrefs(id, autonomyLevel, notificationLevel) {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/preferences`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ autonomyLevel, notificationLevel })
-      });
-      if (res.ok) {
-        const updated = await res.json();
+      try {
+        const updated = await postJson(`/api/sessions/${encodeURIComponent(id)}/preferences`, 'PATCH', { autonomyLevel, notificationLevel });
         sessions.set(updated.id, updated);
         render();
-      }
+      } catch (e) { toast(e.message, true); }
     }
 
-    function sortedSessions() {
-      return Array.from(sessions.values()).sort((a, b) => {
-        const pDiff = (STATUS_ORDER[a.status] ?? 99) - (STATUS_ORDER[b.status] ?? 99);
-        if (pDiff !== 0) return pDiff;
-        return new Date(b.updatedAt) - new Date(a.updatedAt);
+    async function cancelSession(id) {
+      const s = sessions.get(id);
+      const ok = await confirmDialog({
+        title: '세션을 멈출까요?',
+        body: isTerminalSession(s)
+          ? '터미널과 그 안의 CLI를 끝내요. 작업 폴더와 지금까지 바꾼 파일은 그대로 남아요.'
+          : '진행 중인 작업을 멈춰요. 멈춘 세션은 다시 이어서 할 수 없어요.',
+        okLabel: '멈추기'
       });
+      if (ok) sessionAction(id, 'cancel');
+    }
+
+    async function worktreeAction(id, action) {
+      if (action === 'discard') {
+        const ok = await confirmDialog({
+          title: '작업 폴더를 버릴까요?',
+          body: `작업 폴더와 브랜치 fit/${id}를 모두 지워요.\n커밋했든 안 했든 그 안의 변경은 되돌릴 수 없어요. 원본 저장소는 그대로예요.`,
+          okLabel: '버리기',
+          danger: true
+        });
+        if (!ok) return;
+      }
+      try {
+        const body = await postJson(`/api/worktrees/${encodeURIComponent(id)}/${action}`);
+        if (action === 'keep') {
+          toast(body.committed
+            ? `변경을 브랜치 ${body.branch}에 커밋하고 작업 폴더를 정리했어요. 합치기(merge)는 직접 하면 돼요.`
+            : `남길 변경이 없어서 커밋 없이 작업 폴더만 정리했어요. 브랜치 ${body.branch}는 남아 있어요.`);
+        } else {
+          toast(`작업 폴더와 브랜치 fit/${id}를 지웠어요.`);
+        }
+      } catch (e) { toast(e.message, true); }
+      diffCache.delete(id);
+      await loadWorktrees();
+    }
+
+    async function loadDiff(id) {
+      if (diffCache.get(id)?.loading) return;
+      diffCache.set(id, { loading: true });
+      try {
+        const res = await fetch(`/api/worktrees/${encodeURIComponent(id)}/diff`);
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || `변경 내용을 읽지 못했어요 (${res.status})`);
+        const parsed = parseDiff(body.diff || '');
+        const files = body.files.map(f => {
+          const p = parsed.find(x => x.path === f.path) || { add: 0, del: 0, lines: [], binary: false };
+          return { status: f.status, path: f.path, add: p.add, del: p.del, lines: p.lines, binary: p.binary };
+        });
+        diffCache.set(id, { files, truncated: body.truncated, selected: files[0]?.path || null, loadedAt: Date.now() });
+      } catch (e) {
+        diffCache.set(id, { error: e.message, loadedAt: Date.now() });
+      }
+      renderAnyDiff(id);
+    }
+
+    // git diff 텍스트를 파일별 줄 목록으로 나눈다. 줄 번호는 새 파일 기준(지운 줄은 옛 파일 기준).
+    function parseDiff(text) {
+      const files = [];
+      let cur = null, inHunk = false, oldNo = 0, newNo = 0;
+      for (const line of text.split('\n')) {
+        if (line.startsWith('diff --git ')) {
+          const m = line.match(/^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/);
+          cur = { path: m ? m[2] : '', add: 0, del: 0, lines: [], binary: false };
+          files.push(cur);
+          inHunk = false;
+          continue;
+        }
+        if (!cur) continue;
+        if (!inHunk) {
+          if (line.startsWith('+++ b/')) cur.path = line.slice(6);
+          if (line.startsWith('Binary files')) cur.binary = true;
+          if (!line.startsWith('@@')) continue;
+        }
+        if (line.startsWith('@@')) {
+          const h = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+          if (h) { oldNo = Number(h[1]); newNo = Number(h[2]); }
+          inHunk = true;
+          cur.lines.push({ kind: 'h', text: line });
+        } else if (line.startsWith('+')) {
+          cur.add++; cur.lines.push({ kind: 'a', no: newNo++, text: line.slice(1) });
+        } else if (line.startsWith('-')) {
+          cur.del++; cur.lines.push({ kind: 'd', no: oldNo++, text: line.slice(1) });
+        } else if (line.startsWith(' ')) {
+          cur.lines.push({ kind: 'c', no: newNo++, text: line.slice(1) }); oldNo++;
+        }
+      }
+      return files;
+    }
+
+    // ================= 화면 이동 =================
+    function openSession(id, tab) {
+      ui.view = 'session';
+      ui.selectedId = id;
+      if (tab) ui.tabBySession.set(id, tab);
+      render();
+    }
+    function go(view) {
+      ui.view = view;
+      if (view !== 'session') ui.selectedId = null;
+      render();
     }
 
     function render() {
-      const all = sortedSessions();
-      const needsCount = all.filter(s => s.status === 'NEEDS_REVIEW').length;
-      document.getElementById('allCount').textContent = String(all.length);
-      const needsBadge = document.getElementById('needsCount');
-      needsBadge.textContent = String(needsCount);
-      needsBadge.classList.toggle('warn', needsCount > 0);
+      renderSidebar();
+      renderMain();
+    }
 
-      document.getElementById('worktreeCount').textContent = String(worktrees.size);
+    // ================= 사이드바 =================
+    function renderSidebar() {
+      const needs = byStatus('NEEDS_REVIEW');
+      const repo = repoName();
+      $('repoChip').hidden = !repo;
+      if (repo) $('repoChip').replaceChildren(icon('branch'), el('span', null, repo));
 
-      const visible = needsReviewOnly ? all.filter(s => s.status === 'NEEDS_REVIEW') : all;
-      const listEl = document.getElementById('sessionList');
-      listEl.replaceChildren();
-      if (worktreeMode) {
-        renderWorktreeList(listEl);
-        renderWorktreeDetail(document.getElementById('detailPanel'));
+      const nav = $('nav');
+      nav.replaceChildren();
+      const navItem = (view, label, iconName, count, accent) => {
+        const b = button(ui.view === view ? 'on' : '', label, () => go(view), iconName);
+        if (count) b.appendChild(el('span', `cnt${accent ? ' acc' : ''}`, String(count)));
+        nav.appendChild(b);
+      };
+      navItem('home', '홈', 'home', needs.length, true);
+      navItem('worktrees', '작업 폴더', 'folders', worktrees.size, false);
+
+      const list = $('sessionList');
+      list.replaceChildren();
+      if (!sessions.size) {
+        list.appendChild(el('div', 's-empty', '아직 세션이 없어요. 새 세션을 시작하면 여기에 "내 차례 · 작업 중 · 안 읽음" 순으로 모여요.'));
         return;
       }
+      const group = (title, items, cls) => {
+        if (!items.length) return;
+        list.appendChild(el('div', `gh${cls ? ' ' + cls : ''}`, `${title} ${items.length}`));
+        items.forEach(s => list.appendChild(sideRow(s)));
+      };
+      group('내 차례', needs, 'acc');
+      group('작업 중', byStatus('WORKING'));
+      group('안 읽음', byStatus('UNREAD'));
+      group('실패', byStatus('FAILED'), 'fail');
 
-      visible.forEach(s => {
-        const item = document.createElement('div');
-        item.className = `session-item status-${s.status}${s.id === selectedId ? ' selected' : ''}`;
-        item.onclick = () => { selectedId = s.id; render(); };
-
-        const top = document.createElement('div');
-        top.className = 'session-top';
-        const title = document.createElement('span');
-        title.className = 'session-title';
-        title.textContent = s.title;
-        const badge = document.createElement('span');
-        badge.className = `badge badge-${s.status}`;
-        badge.textContent = STATUS_LABEL[s.status] || s.status;
-        top.append(title, badge);
-
-        const meta = document.createElement('div');
-        meta.className = 'session-meta';
-        const left = document.createElement('span');
-        left.textContent = [s.adapterId, modelLabel(s), s.autonomyLevel].filter(Boolean).join(' · ');
-        const right = document.createElement('span');
-        right.textContent = formatTime(s.updatedAt);
-        meta.append(left, right);
-
-        item.append(top, meta);
-        listEl.appendChild(item);
-      });
-
-      renderDetail();
+      const past = byStatus('DONE', 'CANCELLED');
+      if (past.length) {
+        const head = button('gh', `지난 세션 ${past.length}`, () => {
+          ui.pastOpen = !ui.pastOpen;
+          writePref('fit.pastOpen', ui.pastOpen ? '1' : '0');
+          renderSidebar();
+        });
+        head.appendChild(icon(ui.pastOpen ? 'down' : 'right'));
+        list.appendChild(head);
+        if (ui.pastOpen) past.forEach(s => list.appendChild(sideRow(s, true)));
+      }
     }
 
-    function isTerminalSession(s) {
-      return Boolean(adapterById.get(s.adapterId)?.terminal);
+    function sideRow(s, dim) {
+      const row = button(`row${s.id === ui.selectedId && ui.view === 'session' ? ' sel' : ''}${dim ? ' dim' : ''}`, null, () => openSession(s.id));
+      const line = sessionLine(s);
+      row.append(agentBadge(s), el('span', 't', s.title), el('span', 'tm', ago(s.updatedAt)), el('span', `sb ${line.cls}`, line.text));
+      row.title = s.title;
+      return row;
     }
 
-    function renderDetail() {
-      const panel = document.getElementById('detailPanel');
-      const s = selectedId ? sessions.get(selectedId) : null;
-      if (!s) return;
-
-      const terminalMode = isTerminalSession(s);
-      if (!terminalMode || termView?.id !== s.id) closeTerminalView();
-      panel.classList.toggle('terminal-mode', terminalMode);
-      panel.replaceChildren();
-
-      const header = document.createElement('div');
-      header.className = 'detail-header';
-      const titleBox = document.createElement('div');
-      const h2 = document.createElement('h2');
-      h2.className = 'detail-title';
-      h2.textContent = s.title;
-      const sub = document.createElement('div');
-      sub.style.color = 'var(--muted)';
-      sub.style.fontSize = '12px';
-      sub.textContent = [s.id, s.adapterId, modelLabel(s), `알림 활성: ${s.shouldNotify ? 'ON' : 'OFF'}`]
-        .filter(Boolean).join(' · ');
-      titleBox.append(h2, sub);
-
-      const actions = document.createElement('div');
-      actions.className = 'detail-actions';
-
-      const statusBadge = document.createElement('span');
-      statusBadge.className = `badge badge-${s.status}`;
-      statusBadge.textContent = STATUS_LABEL[s.status] || s.status;
-      actions.appendChild(statusBadge);
-
-      const autoSel = createSelect([
-        ['MANUAL', 'MANUAL'], ['ASSISTED', 'ASSISTED'], ['AUTO', 'AUTO']
-      ], s.autonomyLevel, v => updatePrefs(s.id, v, s.notificationLevel));
-      const notifSel = createSelect([
-        ['ALL', '알림: 전체'], ['ERRORS_AND_APPROVALS', '알림: 에러·승인'], ['NEEDS_REVIEW_ONLY', '알림: 확인 필요만']
-      ], s.notificationLevel, v => updatePrefs(s.id, s.autonomyLevel, v));
-      actions.append(autoSel, notifSel);
-
-      if (s.status === 'UNREAD') {
-        const readBtn = document.createElement('button');
-        readBtn.className = 'primary';
-        readBtn.textContent = '읽음 처리';
-        readBtn.onclick = () => markRead(s.id);
-        actions.appendChild(readBtn);
+    // ================= 메인 =================
+    function renderMain() {
+      const main = $('main');
+      const s = ui.view === 'session' ? sessions.get(ui.selectedId) : null;
+      if (ui.view === 'session' && !s) ui.view = 'home';
+      if (ui.view !== 'session') {
+        closeTerminalView();
+        bodyKey = null;
+        main.replaceChildren(ui.view === 'worktrees' ? worktreesPage() : homePage());
+        return;
       }
-      if (s.status === 'WORKING') {
-        const cancelBtn = document.createElement('button');
-        cancelBtn.className = 'danger';
-        cancelBtn.textContent = '취소';
-        cancelBtn.onclick = () => cancelSession(s.id);
-        actions.appendChild(cancelBtn);
+      let shell = main.firstElementChild;
+      if (!shell || !shell.classList.contains('sess') || shell.dataset.id !== s.id) {
+        shell = el('section', 'sess');
+        shell.dataset.id = s.id;
+        shell.append(el('div'), el('div', 's-body'));
+        main.replaceChildren(shell);
+        bodyKey = null;
       }
+      const tab = currentTab(s);
+      shell.firstElementChild.replaceChildren(...sessionTop(s, tab));
+      if (tab !== 'terminal') closeTerminalView();
+      const key = tabKey(s, tab);
+      if (key !== bodyKey) {
+        // 같은 세션의 기록 탭을 다시 그릴 때는 보던 스크롤 위치를 지킨다.
+        const sameTab = bodyKey && bodyKey.startsWith(`${s.id}:${tab}:`);
+        const prevScroll = sameTab ? shell.querySelector('.logv')?.scrollTop : null;
+        bodyKey = key;
+        shell.lastElementChild.replaceChildren(sessionBody(s, tab));
+        if (prevScroll != null) shell.querySelector('.logv').scrollTop = prevScroll;
+        if (tab === 'terminal') requestAnimationFrame(() => termView?.fitNow());
+      }
+    }
 
-      header.append(titleBox, actions);
-      panel.appendChild(header);
+    // ---------- 홈 ----------
+    function homePage() {
+      const page = el('div', 'page');
+      const all = [...sessions.values()];
+      const needs = byStatus('NEEDS_REVIEW');
+      const working = byStatus('WORKING');
+      const failed = byStatus('FAILED');
+      const finished = byStatus('UNREAD', 'DONE', 'CANCELLED').sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+      const unread = byStatus('UNREAD');
 
-      if (s.status === 'NEEDS_REVIEW' && s.attentionReason) {
-        const banner = document.createElement('div');
-        banner.className = 'banner needs';
-        banner.textContent = `⚠ 확인 필요: ${s.attentionReason}`;
-        panel.appendChild(banner);
+      const hello = el('div', 'hello');
+      const date = new Date().toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' });
+      const repo = repoName();
+      hello.appendChild(el('div', 'd', repo ? `${date} · ${repo} 저장소` : date));
+      const h1 = el('h1');
+      const p = el('p');
+      if (!all.length) {
+        h1.textContent = '에이전트에게 첫 일을 맡겨 보세요.';
+        p.textContent = '세션마다 따로 작업 폴더를 만들어 진짜 터미널로 돌려요. 사람이 필요한 순간만 여기로 올라와요.';
+      } else if (needs.length) {
+        h1.append(`세션 ${all.length}개 중 `, el('em', null, `${needs.length}건이 내 차례예요.`));
+        p.textContent = '멈춘 것만 아래에 모았어요. 나머지는 각자 작업 폴더에서 돌고 있어요.';
+      } else if (working.length) {
+        h1.textContent = `에이전트 ${working.length}개가 일하는 중이에요.`;
+        p.textContent = '지금은 내 차례가 없어요. 확인이 필요해지면 여기에 올라와요.';
+      } else {
+        h1.textContent = '돌고 있는 세션이 없어요.';
+        p.textContent = unread.length ? `안 읽은 결과가 ${unread.length}개 있어요.` : '새 세션을 시작하거나 끝난 작업 폴더를 정리해 보세요.';
+      }
+      hello.append(h1, p);
+      if (!all.length) hello.appendChild(button('btn acc', '새 세션 시작', openComposer, 'plus'));
+      page.appendChild(hello);
+      if (!all.length) return page;
+
+      // 숫자 카드
+      const oldest = working.reduce((o, s) => (!o || new Date(s.createdAt) < new Date(o.createdAt) ? s : o), null);
+      const oldestText = oldest ? (ago(oldest.createdAt) === '방금' ? '방금 시작' : `가장 오래 ${ago(oldest.createdAt)}`) : null;
+      const pending = [...worktrees.values()].filter(w => w.exists && !w.running && !w.merged && (w.dirty || w.commitsAhead > 0)).length;
+      const stats = el('div', 'stats');
+      const stat = (label, iconName, value, small, accent) => {
+        const c = el('div', `stat${accent ? ' acc' : ''}`);
+        const l = el('div', 'l');
+        l.append(icon(iconName), label);
+        const v = el('div', 'v', String(value));
+        if (small) v.appendChild(el('small', null, small));
+        c.append(l, v);
+        stats.appendChild(c);
+      };
+      stat('내 차례', 'hand', needs.length, null, needs.length > 0);
+      stat('작업 중', 'loader', working.length, oldestText);
+      stat('끝난 세션', 'done', finished.length, unread.length ? `안 읽음 ${unread.length}` : null);
+      stat('작업 폴더', 'folders', worktrees.size, pending ? `정리 전 ${pending}` : null);
+      page.appendChild(stats);
+
+      const grid = el('div', 'hgrid');
+      // 왼쪽: 결정할 것
+      const left = el('div');
+      const decide = [...needs, ...failed.slice(0, 3)];
+      const head = el('div', 'sec-h', '결정할 것 ');
+      head.appendChild(el('span', 'n', String(decide.length)));
+      left.appendChild(head);
+      const queue = el('div', 'queue');
+      if (!decide.length) {
+        const empty = el('div', 'card empty-card');
+        const tx = el('div');
+        tx.append(el('b', null, '지금은 결정할 게 없어요'), '에이전트가 질문하거나 멈추면 여기에 카드로 올라와요.');
+        empty.append(icon('done'), tx);
+        queue.appendChild(empty);
+      }
+      decide.forEach(s => queue.appendChild(decisionCard(s)));
+      left.appendChild(queue);
+
+      // 오른쪽: 돌고 있는 세션 · 끝난 세션
+      const right = el('div');
+      const miniSection = (title, items, emptyText, dim) => {
+        const h = el('div', 'sec-h', `${title} `);
+        h.appendChild(el('span', 'n', String(items.length)));
+        right.appendChild(h);
+        const box = el('div', 'mini');
+        if (!items.length) box.appendChild(el('div', 'mini-empty', emptyText));
+        items.slice(0, 6).forEach(s => {
+          const row = button(`mrow${dim && s.status !== 'UNREAD' ? ' dim' : ''}`, null, () => openSession(s.id));
+          const r = s.status === 'WORKING' ? ago(s.createdAt) : ago(s.updatedAt);
+          row.append(agentBadge(s), el('span', 't', s.title), el('span', 'r', r), el('span', 'sb', sessionLine(s).text));
+          box.appendChild(row);
+        });
+        right.appendChild(box);
+      };
+      miniSection('돌고 있는 세션', working, '지금 돌고 있는 세션이 없어요.');
+      miniSection('끝난 세션', finished, '아직 끝난 세션이 없어요.', true);
+
+      grid.append(left, right);
+      page.appendChild(grid);
+      return page;
+    }
+
+    function decisionCard(s) {
+      const needs = s.status === 'NEEDS_REVIEW';
+      const card = el('div', `dcard${needs ? ' acc' : ''}`);
+      const h = el('div', 'dc-h');
+      h.append(agentBadge(s, false), el('span', 'ttl', s.title), el('span', `chip ${needs ? 'acc' : 'fail'}`, needs ? '확인 필요' : '실패'), el('span', 'tm', agoText(s.updatedAt)));
+      card.appendChild(h);
+      card.appendChild(el('div', 'dc-why', s.attentionReason || (needs ? '사람의 확인이 필요해요.' : '세션이 실패로 끝났어요.')));
+      const f = el('div', 'dc-f');
+      const meta = el('span', 'meta');
+      const w = worktrees.get(s.id);
+      meta.append(el('span', null, adapterName(s)));
+      if (w) meta.append(el('span', null, `⎇ ${w.branch}`));
+      f.appendChild(meta);
+      if (needs) f.appendChild(button('btn sm', '멈추기', () => cancelSession(s.id)));
+      if (needs && isTerminalSession(s)) {
+        f.appendChild(button('btn sm acc', '터미널에서 답하기', () => openSession(s.id, 'terminal'), 'terminal'));
+      } else {
+        f.appendChild(button(`btn sm${needs ? ' acc' : ''}`, '세션 열기', () => openSession(s.id), 'arrow'));
+      }
+      card.appendChild(f);
+      return card;
+    }
+
+    // ---------- 세션 화면 ----------
+    function tabsFor(s) { return isTerminalSession(s) ? ['changes', 'terminal', 'log'] : ['log']; }
+    function currentTab(s) {
+      const tabs = tabsFor(s);
+      const saved = ui.tabBySession.get(s.id);
+      if (saved && tabs.includes(saved)) return saved;
+      if (!isTerminalSession(s)) return 'log';
+      return s.status === 'WORKING' || s.status === 'NEEDS_REVIEW' ? 'terminal' : 'changes';
+    }
+    function tabKey(s, tab) {
+      if (tab === 'terminal') return `${s.id}:terminal`;
+      if (tab === 'changes') {
+        const d = diffCache.get(s.id);
+        return `${s.id}:changes:${d ? (d.loading ? 'loading' : d.loadedAt) : 'none'}:${worktrees.has(s.id)}`;
+      }
+      return `${s.id}:log:${s.logs.length}:${s.status}:${s.autonomyLevel}:${s.notificationLevel}`;
+    }
+
+    function sessionTop(s, tab) {
+      const parts = [];
+      const w = worktrees.get(s.id);
+      const head = el('div', 's-head');
+      const ttlb = el('div', 'ttlb');
+      const h1 = el('h1');
+      const pillCls = { NEEDS_REVIEW: 'acc', FAILED: 'fail', WORKING: 'work', UNREAD: 'unread' }[s.status] || '';
+      h1.append(el('span', 'tx', s.title), el('span', `pill ${pillCls}`, STATUS_LABEL[s.status] || s.status));
+      const sub = el('div', 'sub');
+      sub.append(el('span', null, [adapterName(s), modelLabel(s)].filter(Boolean).join(' · ')));
+      if (w) sub.append('·', el('span', 'mono', `⎇ ${w.branch}`));
+      sub.append('·', el('span', null, `${agoText(s.createdAt)} 시작`));
+      ttlb.append(h1, sub);
+
+      const acts = el('div', 'acts');
+      if (w && !w.running) {
+        if (w.exists) acts.appendChild(button('btn', '남기기', () => worktreeAction(s.id, 'keep'), 'keep'));
+        acts.appendChild(button('btn', '버리기', () => worktreeAction(s.id, 'discard'), 'trash'));
+      }
+      if (s.status === 'UNREAD') acts.appendChild(button('btn acc', '읽음 처리', () => sessionAction(s.id, 'read'), 'check'));
+      if (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW') acts.appendChild(button('btn ghost', '멈추기', () => cancelSession(s.id), 'stop'));
+      head.append(agentBadge(s, true), ttlb, acts);
+      parts.push(head);
+
+      if (s.status === 'NEEDS_REVIEW') {
+        const bar = el('div', 'bar acc');
+        const tx = el('div', 'tx');
+        tx.append(el('b', null, '확인이 필요해요'), s.attentionReason || '');
+        bar.append(icon('hand'), tx);
+        if (isTerminalSession(s) && tab !== 'terminal') bar.appendChild(button('btn sm acc', '터미널에서 답하기', () => switchTab(s.id, 'terminal'), 'terminal'));
+        parts.push(bar);
       } else if (s.status === 'FAILED' && s.attentionReason) {
-        const banner = document.createElement('div');
-        banner.className = 'banner failed';
-        banner.textContent = `✕ 실패 사유: ${s.attentionReason}`;
-        panel.appendChild(banner);
+        const bar = el('div', 'bar fail');
+        const tx = el('div', 'tx');
+        tx.append(el('b', null, '실패했어요'), s.attentionReason);
+        bar.append(icon('alert'), tx);
+        parts.push(bar);
+      } else if (s.finalMessage && isTerminalSession(s)) {
+        const bar = el('div', 'bar note');
+        bar.append(icon('done'), el('div', 'tx', s.finalMessage));
+        parts.push(bar);
       }
 
-      if (s.finalMessage) {
-        const resBox = document.createElement('div');
-        resBox.className = 'banner result';
-        resBox.textContent = s.finalMessage;
-        panel.appendChild(resBox);
-      }
-
-      if (terminalMode) {
-        const note = document.createElement('div');
-        note.className = 'terminal-note';
-        note.textContent = '진짜 터미널입니다. 클릭하고 바로 입력할 수 있어요. 승인·질문도 여기서 답하면 됩니다.';
-        panel.append(worktreeBar(s.id), note);
-        if (!termView) termView = openTerminalView(s.id);
-        panel.appendChild(termView.host);
-        requestAnimationFrame(() => termView?.fitNow());
-        return;
-      }
-
-      const timelineTitle = document.createElement('div');
-      timelineTitle.style.fontWeight = '700';
-      timelineTitle.style.fontSize = '13px';
-      timelineTitle.textContent = `실시간 이벤트 타임라인 (${s.logs.length}건)`;
-      panel.appendChild(timelineTitle);
-
-      const timeline = document.createElement('div');
-      timeline.className = 'timeline';
-      s.logs.forEach(log => {
-        const row = document.createElement('div');
-        row.className = `log-row${log.isError ? ' err' : ''}`;
-        const t = document.createElement('div');
-        t.className = 'log-type';
-        t.textContent = log.eventType;
-        const msg = document.createElement('div');
-        msg.className = 'log-summary';
-        msg.textContent = log.summary;
-        const ts = document.createElement('div');
-        ts.className = 'log-time';
-        ts.textContent = formatTime(log.timestamp);
-        row.append(t, msg, ts);
-        timeline.appendChild(row);
+      const tabs = el('div', 'tabs');
+      const d = diffCache.get(s.id);
+      const labels = { changes: ['변경 사항', 'diff', d?.files ? d.files.length : null], terminal: ['터미널', 'terminal', null], log: ['기록', 'list', s.logs.length] };
+      tabsFor(s).forEach(t => {
+        const [label, iconName, count] = labels[t];
+        const b = button(`tab${t === tab ? ' on' : ''}`, label, () => switchTab(s.id, t), iconName);
+        if (count != null) b.appendChild(el('span', 'c', String(count)));
+        tabs.appendChild(b);
       });
-      panel.appendChild(timeline);
+      parts.push(tabs);
+      return parts;
     }
 
+    function switchTab(id, tab) {
+      if (tab === 'changes') diffCache.delete(id);
+      ui.tabBySession.set(id, tab);
+      renderMain();
+    }
+
+    function sessionBody(s, tab) {
+      if (tab === 'terminal') return terminalBody(s);
+      if (tab === 'changes') return changesBody(s.id, true);
+      return logBody(s);
+    }
+
+    function terminalBody(s) {
+      const wrap = el('div', 'termv');
+      if (!termView || termView.id !== s.id) {
+        closeTerminalView();
+        termView = openTerminalView(s.id);
+      }
+      wrap.append(termView.host, el('div', 't-note', '진짜 터미널이에요. 클릭하면 바로 입력할 수 있고, 승인이나 질문에도 여기서 답하면 돼요.'));
+      return wrap;
+    }
+
+    // 변경 사항: 왼쪽 파일 목록 + 오른쪽 diff. 작업 폴더 화면의 "변경 보기" 창에서도 같이 쓴다.
+    function changesBody(id, inSession) {
+      const w = worktrees.get(id);
+      const d = diffCache.get(id);
+      const state = (title, text, action) => {
+        const box = el('div', 'state');
+        box.append(el('b', null, title), text);
+        if (action) box.appendChild(action);
+        return box;
+      };
+      if (!w && inSession) return state('작업 폴더가 없어요', '이미 버렸거나, 작업 폴더 없이 실행한 세션이에요.');
+      if (w && !w.exists) return state('작업 폴더는 정리됐어요', `바뀐 내용은 브랜치 ${w.branch}에 남아 있어요.`);
+      if (!d) { loadDiff(id); return state('변경 내용을 불러오는 중…', ''); }
+      if (d.loading) return state('변경 내용을 불러오는 중…', '');
+      if (d.error) return state('변경 내용을 읽지 못했어요', d.error, button('btn', '다시 시도', () => { diffCache.delete(id); renderAnyDiff(id); }, 'refresh'));
+      if (!d.files.length) return state('바뀐 파일이 없어요', '작업을 시작한 뒤로 아직 바뀐 파일이 없어요.', button('btn', '새로고침', () => { diffCache.delete(id); renderAnyDiff(id); }, 'refresh'));
+
+      const box = el('div', 'changes');
+      const fl = el('div', 'flist');
+      const add = d.files.reduce((n, f) => n + f.add, 0);
+      const del = d.files.reduce((n, f) => n + f.del, 0);
+      const hd = el('div', 'hd', '바뀐 파일');
+      const refresh = button('btn sm ghost', null, () => { diffCache.delete(id); renderAnyDiff(id); }, 'refresh');
+      refresh.title = '새로고침';
+      const sum = el('span', 'sum');
+      sum.append(el('span', 'plus', `+${add}`), ' ', el('span', 'minus', `−${del}`));
+      hd.append(sum, refresh);
+      fl.appendChild(hd);
+      const viewer = el('div', 'viewer');
+      const showFile = (path) => {
+        d.selected = path;
+        fl.querySelectorAll('.f').forEach(n => n.classList.toggle('on', n.dataset.path === path));
+        viewer.replaceChildren(...fileViewer(d.files.find(f => f.path === path), d.truncated, w));
+      };
+      d.files.forEach(f => {
+        const row = button('f', null, () => showFile(f.path), f.status.startsWith('A') ? 'plus' : 'file');
+        row.dataset.path = f.path;
+        const name = f.path.split('/');
+        const p = el('span', 'p');
+        const file = name.pop();
+        p.append(name.length ? el('span', null, name.join('/') + '/') : '', file);
+        p.title = `${f.status} ${f.path}`;
+        const n = el('span', 'n');
+        if (f.status.startsWith('D')) n.appendChild(el('span', 'st-d', '삭제'));
+        else if (f.binary) n.appendChild(el('span', null, '바이너리'));
+        else { n.append(el('span', 'plus', `+${f.add}`)); if (f.del) n.append(el('span', 'minus', `−${f.del}`)); }
+        row.append(p, n);
+        fl.appendChild(row);
+      });
+      box.append(fl, viewer);
+      showFile(d.files.some(f => f.path === d.selected) ? d.selected : d.files[0].path);
+      return box;
+    }
+
+    function fileViewer(f, truncated, w) {
+      const head = el('div', 'v-h');
+      head.append(icon('file'), el('span', 'path', f.path));
+      const r = el('span', 'r');
+      r.append(el('span', 'plus', `+${f.add}`));
+      if (f.del) r.append(el('span', 'minus', `−${f.del}`));
+      if (w?.baseBranch) r.append(el('span', null, `· 기준 ${w.baseBranch}`));
+      head.appendChild(r);
+      const code = el('div', 'code');
+      if (f.binary) code.appendChild(el('div', 'trunc', '바이너리 파일이라 내용을 보여 주지 않아요.'));
+      else if (!f.lines.length) code.appendChild(el('div', 'trunc', '보여 줄 줄 변경이 없어요 (이름·권한만 바뀌었거나 diff가 잘렸어요).'));
+      const frag = document.createDocumentFragment();
+      f.lines.forEach(line => {
+        const row = el('div', `ln ${line.kind}`);
+        if (line.kind === 'h') {
+          row.append(el('span', 'no'), el('span', 'sg'), el('span', 'tx', line.text));
+        } else {
+          row.append(el('span', 'no', String(line.no)), el('span', 'sg', line.kind === 'a' ? '+' : line.kind === 'd' ? '−' : ''), el('span', 'tx', line.text || ' '));
+        }
+        frag.appendChild(row);
+      });
+      code.appendChild(frag);
+      if (truncated) code.appendChild(el('div', 'trunc', '변경이 너무 길어서 앞부분만 보여 줘요.'));
+      return [head, code];
+    }
+
+    // diff를 다시 불러온 뒤, 지금 보고 있는 곳(세션 화면 또는 변경 보기 창)을 다시 그린다.
+    function renderAnyDiff(id) {
+      const modal = document.querySelector('.diff-modal');
+      if (modal && modal.dataset.id === id) {
+        modal.lastElementChild.replaceChildren(changesBody(id, false));
+      } else {
+        renderMain();
+      }
+    }
+
+    function logBody(s) {
+      const wrap = el('div', 'logv');
+      if (!isTerminalSession(s)) {
+        const prefs = el('div', 'prefs');
+        const sel = (options, value, onChange) => {
+          const node = el('select');
+          options.forEach(([v, label]) => { const o = el('option', null, label); o.value = v; node.appendChild(o); });
+          node.value = value;
+          node.onchange = () => onChange(node.value);
+          return node;
+        };
+        const a = el('label', null, '자율성 ');
+        a.appendChild(sel([['ASSISTED', '보조'], ['MANUAL', '수동 승인'], ['AUTO', '완전 자율']], s.autonomyLevel, v => updatePrefs(s.id, v, s.notificationLevel)));
+        const n = el('label', null, '알림 ');
+        n.appendChild(sel([['ERRORS_AND_APPROVALS', '에러·확인 필요'], ['NEEDS_REVIEW_ONLY', '확인 필요만'], ['ALL', '전체']], s.notificationLevel, v => updatePrefs(s.id, s.autonomyLevel, v)));
+        prefs.append(a, n);
+        wrap.appendChild(prefs);
+        if (s.finalMessage) {
+          const res = el('div', 'result');
+          res.append(el('span', 'lb', '결과'), s.finalMessage);
+          wrap.appendChild(res);
+        }
+      }
+      const tl = el('div', 'tl');
+      if (!s.logs.length) tl.appendChild(el('div', 'muted', '아직 기록이 없어요.'));
+      s.logs.forEach(log => {
+        const ask = log.eventType === 'NeedsUserInput';
+        const row = el('div', `tl-i${ask ? ' ask' : log.isError ? ' err' : ''}`);
+        const t = el('time', null, clock(log.timestamp));
+        t.title = new Date(log.timestamp).toLocaleString('ko-KR');
+        const ty = el('span', 'ty', EVENT_LABEL[log.eventType] || log.eventType);
+        ty.title = log.eventType;
+        row.append(t, el('span', 'k'), ty, el('span', 'sm', log.summary));
+        tl.appendChild(row);
+      });
+      wrap.appendChild(tl);
+      return wrap;
+    }
+
+    // ---------- 작업 폴더 화면 ----------
+    function worktreesPage() {
+      const page = el('div', 'page');
+      const hello = el('div', 'hello');
+      hello.appendChild(el('h1', null, '작업 폴더'));
+      hello.appendChild(el('p', null, '세션마다 원본 저장소와 분리된 작업 폴더(git worktree)와 브랜치 fit/<세션ID>가 생겨요. 끝난 작업은 남기기(브랜치에 커밋하고 폴더 정리)나 버리기(폴더와 브랜치 삭제)로 정리하세요. 브랜치가 기준 브랜치에 합쳐지면 폴더는 자동으로 정리돼요.'));
+      page.appendChild(hello);
+      const list = [...worktrees.values()].sort((a, b) => Number(b.running) - Number(a.running) || b.sessionId.localeCompare(a.sessionId));
+      if (!list.length) {
+        const empty = el('div', 'card empty-card');
+        empty.style.marginTop = '20px';
+        const tx = el('div');
+        tx.append(el('b', null, '남아 있는 작업 폴더가 없어요'), '터미널 세션을 시작하면 세션마다 하나씩 생겨요.');
+        empty.append(icon('folders'), tx);
+        page.appendChild(empty);
+        return page;
+      }
+      const box = el('div', 'wt-list');
+      list.forEach(w => {
+        const s = sessions.get(w.sessionId);
+        const row = el('div', 'wt');
+        const ic = s ? agentBadge(s) : el('span', 'ic');
+        if (!s) ic.appendChild(icon('branch'));
+        const meta = el('div', 'meta');
+        meta.appendChild(el('span', 'mono', `⎇ ${w.branch}`));
+        if (w.running) meta.appendChild(el('span', 'chip work', '터미널 실행 중'));
+        if (!w.exists) meta.appendChild(el('span', 'chip', '폴더 정리됨 · 브랜치만 남음'));
+        if (w.dirty) meta.appendChild(el('span', 'chip acc', '커밋 안 한 변경 있음'));
+        if (w.commitsAhead > 0) meta.appendChild(el('span', 'chip', `커밋 ${w.commitsAhead}개`));
+        if (w.merged) meta.appendChild(el('span', 'chip ok', `${w.baseBranch}에 합쳐짐`));
+        if (w.exists && !w.dirty && w.commitsAhead === 0) meta.appendChild(el('span', 'chip', '변경 없음'));
+        const path = el('div', 'path', w.exists ? w.path : '폴더는 정리됐고 브랜치만 남아 있어요. 필요 없으면 버리기로 브랜치까지 지우세요.');
+        path.title = w.path;
+        const acts = el('div', 'acts');
+        const busy = w.running ? '터미널이 끝난 뒤에 할 수 있어요' : '';
+        const see = button('btn sm ghost', '변경 보기', () => (s ? openSession(w.sessionId, 'changes') : openDiffModal(w.sessionId)), 'diff');
+        see.disabled = !w.exists;
+        const keep = button('btn sm', '남기기', () => worktreeAction(w.sessionId, 'keep'), 'keep');
+        keep.disabled = w.running || !w.exists;
+        keep.title = busy || (w.exists ? '변경을 브랜치에 커밋하고 폴더만 정리해요. 합치기(merge)는 직접 해요.' : '폴더가 이미 정리됐어요');
+        const discard = button('btn sm danger', '버리기', () => worktreeAction(w.sessionId, 'discard'), 'trash');
+        discard.disabled = w.running;
+        discard.title = busy || '폴더와 브랜치를 모두 지워요. 원본 저장소는 그대로예요.';
+        acts.append(see, keep, discard);
+        const title = el('span', 't', s ? s.title : w.branch);
+        if (s) { title.style.cursor = 'pointer'; title.onclick = () => openSession(w.sessionId); }
+        row.append(ic, title, acts, meta, path);
+        box.appendChild(row);
+      });
+      page.appendChild(box);
+      return page;
+    }
+
+    function openDiffModal(id) {
+      const back = el('div', 'scrim');
+      const modal = el('div', 'diff-modal');
+      modal.dataset.id = id;
+      const mh = el('div', 'mh');
+      mh.append(icon('diff'), `변경 내용 · fit/${id}`);
+      const close = () => back.remove();
+      back.closeScrim = close;
+      mh.appendChild(button('btn sm ghost', '닫기', close, 'x'));
+      const body = el('div', 's-body');
+      modal.append(mh, body);
+      back.appendChild(modal);
+      back.onclick = (e) => { if (e.target === back) close(); };
+      document.body.appendChild(back);
+      diffCache.delete(id);
+      body.appendChild(changesBody(id, false));
+    }
+
+    // ================= 터미널 =================
     function openTerminalView(id) {
-      const host = document.createElement('div');
-      host.className = 'terminal-host';
+      const host = el('div', 'terminal-host');
       const term = new Terminal({
         cursorBlink: true,
         fontFamily: 'Consolas, "D2Coding", "Malgun Gothic", monospace',
         fontSize: 13,
         scrollback: 5000,
-        theme: { background: '#000000' }
+        theme: { background: '#0A0908', foreground: '#DCD7CF', cursor: '#F28C38', selectionBackground: '#3a332b' }
       });
       const fit = new FitAddon.FitAddon();
       term.loadAddon(fit);
       term.open(host);
 
       const view = { id, host, term, ws: null, closed: false, opened: false };
-      const send = (msg) => {
-        if (view.ws?.readyState === WebSocket.OPEN) view.ws.send(JSON.stringify(msg));
-      };
+      const send = (msg) => { if (view.ws?.readyState === WebSocket.OPEN) view.ws.send(JSON.stringify(msg)); };
       view.fitNow = () => {
         if (!host.isConnected || host.clientWidth === 0) return;
         try { fit.fit(); } catch (_) { return; }
@@ -932,9 +1299,7 @@
         ws.onmessage = (event) => {
           if (typeof event.data === 'string') {
             const msg = JSON.parse(event.data);
-            if (msg.type === 'exit') {
-              term.write(`\r\n\x1b[90m[터미널 종료: 코드 ${msg.code ?? '알 수 없음'}]\x1b[0m\r\n`);
-            }
+            if (msg.type === 'exit') term.write(`\r\n\x1b[90m[터미널 종료: 코드 ${msg.code ?? '알 수 없음'}]\x1b[0m\r\n`);
             return;
           }
           term.write(new Uint8Array(event.data));
@@ -942,9 +1307,7 @@
         ws.onclose = () => {
           // 터미널이 아직 안 떴으면(세션 준비 중) 잠시 뒤 다시 붙는다. 한 번 열린 뒤 끊기면 기록은 남겨 둔다.
           const s = sessions.get(id);
-          if (!view.opened && !view.closed && s && (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW')) {
-            setTimeout(connect, 700);
-          }
+          if (!view.opened && !view.closed && s && (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW')) setTimeout(connect, 700);
         };
       };
       term.write('\x1b[90m터미널 준비 중...\x1b[0m');
@@ -961,23 +1324,99 @@
       termView = null;
     }
 
-    function createSelect(options, value, onChange) {
-      const sel = document.createElement('select');
-      options.forEach(([val, label]) => {
-        const opt = document.createElement('option');
-        opt.value = val;
-        opt.textContent = label;
-        sel.appendChild(opt);
+    // ================= 새 세션 창 · 확인 창 · 알림 =================
+    function setupStatic() {
+      const nb = $('newBtn');
+      nb.append(icon('plus'), '새 세션', el('span', 'kbd', 'Ctrl N'));
+      nb.onclick = openComposer;
+      const more = $('moreBtn');
+      more.append(icon('sliders'), '세부 설정');
+      more.onclick = () => { $('composerMore').hidden = !$('composerMore').hidden; };
+      $('startBtn').onclick = startSession;
+      $('adapterSelect').onchange = renderModelOptions;
+      $('promptInput').oninput = () => { $('composerError').textContent = ''; };
+      $('composer').onclick = (e) => { if (e.target === $('composer')) closeComposer(); };
+      document.querySelectorAll('[data-preset]').forEach(b => {
+        b.onclick = () => {
+          const [prompt, autonomy] = b.dataset.preset.split('|');
+          if (adapterById.has('fit-demo')) $('adapterSelect').value = 'fit-demo';
+          renderModelOptions();
+          $('autonomySelect').value = autonomy;
+          $('promptInput').value = prompt;
+          $('titleInput').value = '';
+          $('composerError').textContent = '';
+        };
       });
-      sel.value = value;
-      sel.onchange = () => onChange(sel.value);
-      return sel;
+      document.addEventListener('keydown', (e) => {
+        const inTerminal = document.activeElement?.closest?.('.xterm');
+        if (e.key === 'Escape') {
+          if (!$('composer').hidden) { closeComposer(); e.preventDefault(); return; }
+          const scrims = document.querySelectorAll('.scrim:not(#composer)');
+          const top = scrims[scrims.length - 1];
+          if (top?.closeScrim) { top.closeScrim(); e.preventDefault(); }
+          return;
+        }
+        if (e.ctrlKey && e.key === 'Enter' && !$('composer').hidden) { e.preventDefault(); startSession(); return; }
+        if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === 'n' || e.key === 'N') && !inTerminal) { e.preventDefault(); openComposer(); }
+      });
     }
 
-    function formatTime(iso) {
-      if (!iso) return '';
-      const d = new Date(iso);
-      return d.toTimeString().slice(0, 8);
+    function renderModelOptions() {
+      const adapter = adapterById.get($('adapterSelect').value);
+      const models = adapter?.models || [];
+      const select = $('modelSelect');
+      select.replaceChildren();
+      select.disabled = models.length === 0;
+      const def = el('option', null, models.length === 0 ? '선택 없음' : `기본값 (${adapter.defaultModel || 'CLI 설정'})`);
+      def.value = '';
+      select.appendChild(def);
+      models.forEach(m => { const o = el('option', null, m); o.value = m; select.appendChild(o); });
+      $('adapterDesc').textContent = adapter?.description || '';
+      $('presetRow').hidden = !adapterById.has('fit-demo');
+      updateComposerLabel();
+    }
+
+    function updateComposerLabel() {
+      const repo = repoName();
+      $('composerLabel').textContent = adapterById.get($('adapterSelect').value)?.terminal
+        ? `새 세션 · ${repo ? repo + ' 저장소에서 ' : ''}새 작업 폴더를 만들어 시작해요`
+        : '새 세션';
+    }
+
+    function openComposer() {
+      updateComposerLabel();
+      $('composerError').textContent = '';
+      $('composer').hidden = false;
+      setTimeout(() => $('promptInput').focus(), 0);
+    }
+    function closeComposer() { $('composer').hidden = true; }
+
+    function confirmDialog({ title, body, okLabel, danger }) {
+      return new Promise(resolve => {
+        const back = el('div', 'scrim');
+        const box = el('div', 'dialog');
+        box.setAttribute('role', 'alertdialog');
+        const done = (value) => { back.remove(); resolve(value); };
+        back.closeScrim = () => done(false);
+        const acts = el('div', 'acts');
+        const ok = button(danger ? 'btn danger-fill' : 'btn acc', okLabel, () => done(true));
+        acts.append(button('btn', '그만두기', () => done(false)), ok);
+        box.append(el('h2', null, title), el('p', null, body), acts);
+        back.appendChild(box);
+        back.onclick = (e) => { if (e.target === back) done(false); };
+        document.body.appendChild(back);
+        ok.focus();
+      });
+    }
+
+    let toastTimer = null;
+    function toast(text, isError) {
+      const t = $('toast');
+      t.textContent = text;
+      t.className = `toast${isError ? ' err' : ''}`;
+      t.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { t.hidden = true; }, isError ? 7000 : 4500);
     }
 
     init();
