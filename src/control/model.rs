@@ -61,7 +61,7 @@ pub enum NotificationLevel {
 }
 
 /// 관제실 타임라인에 보이는 이벤트 한 줄.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionLogEntry {
     pub event_type: String,
@@ -71,7 +71,8 @@ pub struct SessionLogEntry {
 }
 
 /// UI·API로 내보내는 세션 상태 스냅샷. model이 None이면 CLI 자체 기본 모델로 실행된 세션이다.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// 세션 기록 파일(`control::session_store`)에도 이 모양 그대로 저장한다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSnapshot {
     pub id: String,

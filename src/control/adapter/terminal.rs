@@ -5,6 +5,9 @@
 //!   응답 끝 → 안 읽음). `claude`에는 `--settings <파일>`로, `codex`에는 `-c hooks.…` 실행 옵션으로 FIT hook을 넣는다
 //!   ([`crate::control::hooks`]). 같은 hook에 안전장치(`fit guard`)도 들어간다.
 //! - worktree는 세션이 끝나도 남겨 둔다. 변경 보기·남기기·버리기는 사람이 고른다.
+//! - 이어 가기(`AdapterRun::resume`): 새 worktree를 만들지 않고 세션의 worktree에서 CLI의 "이전 대화 이어 가기"를 띄운다.
+//!   worktree가 세션마다 따로라서 그 폴더의 가장 최근 대화가 곧 이 세션의 대화다
+//!   (`claude --continue`, `codex resume --last` — 둘 다 지금 폴더의 대화만 고른다).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,6 +34,8 @@ pub struct TerminalAgentAdapter {
     worktrees: Arc<WorktreeManager>,
     terminals: Arc<TerminalRegistry>,
     build_command: Box<CommandBuilderFn>,
+    /// 이어 가기 명령. None이면 이어 가기를 지원하지 않는다.
+    resume_command: Option<Box<CommandBuilderFn>>,
     hooks: Option<CliHooks>,
     /// hook을 어떤 CLI 방식으로 넣을지.
     hook_style: HookStyle,
@@ -71,10 +76,20 @@ impl TerminalAgentAdapter {
             worktrees,
             terminals,
             build_command: Box::new(build_command),
+            resume_command: None,
             hooks: None,
             hook_style: HookStyle::Claude,
             projects: None,
         }
+    }
+
+    /// 끝난 세션을 같은 worktree에서 이어 갈 때 띄울 명령 (CLI의 "이전 대화 이어 가기").
+    pub fn with_resume(
+        mut self,
+        resume_command: impl Fn(&AdapterRun, &Worktree) -> TerminalSpec + Send + Sync + 'static,
+    ) -> Self {
+        self.resume_command = Some(Box::new(resume_command));
+        self
     }
 
     /// hook을 넣는 방식을 바꾼다 (기본은 claude 방식).
@@ -110,6 +125,7 @@ impl TerminalAgentAdapter {
         terminals: Arc<TerminalRegistry>,
     ) -> Self {
         let executable = executable.to_string();
+        let resume_executable = executable.clone();
         Self::new(
             "claude-terminal",
             "Claude Code (터미널)",
@@ -125,6 +141,13 @@ impl TerminalAgentAdapter {
             },
         )
         .with_models(models, default_model)
+        .with_resume(move |run, worktree| {
+            TerminalSpec::new(
+                &resume_executable,
+                claude_resume_args(run.model.as_deref()),
+                worktree.path.clone(),
+            )
+        })
     }
 
     /// `codex`를 터미널로 띄우는 어댑터 (검토자 등). 모델은 `-m`.
@@ -136,6 +159,7 @@ impl TerminalAgentAdapter {
         terminals: Arc<TerminalRegistry>,
     ) -> Self {
         let executable = executable.to_string();
+        let resume_executable = executable.clone();
         Self::new(
             "codex-terminal",
             "Codex (터미널)",
@@ -151,6 +175,12 @@ impl TerminalAgentAdapter {
         )
         .with_models(models, default_model)
         .with_hook_style(HookStyle::Codex)
+        .with_resume(move |run, worktree| {
+            let (program, mut args) = npm_shim_target(&resume_executable, CODEX_NPM_SCRIPT)
+                .unwrap_or_else(|| (resume_executable.clone(), Vec::new()));
+            args.extend(codex_resume_args(run.model.as_deref()));
+            TerminalSpec::new(&program, args, worktree.path.clone())
+        })
     }
 }
 
@@ -256,6 +286,27 @@ pub fn codex_args(model: Option<&str>, prompt: &str) -> Vec<String> {
     args
 }
 
+/// `codex resume --last [-m <모델>]`: 지금 폴더(세션 worktree)의 가장 최근 대화를 이어 간다.
+/// 프롬프트 구분자(`--`)가 없어서 hook 옵션은 맨 뒤에 붙는다.
+pub fn codex_resume_args(model: Option<&str>) -> Vec<String> {
+    let mut args = vec!["resume".to_string(), "--last".to_string()];
+    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+        args.push("-m".to_string());
+        args.push(model.to_string());
+    }
+    args
+}
+
+/// `claude --continue [--model <모델>]`: 지금 폴더(세션 worktree)의 가장 최근 대화를 이어 간다.
+pub fn claude_resume_args(model: Option<&str>) -> Vec<String> {
+    let mut args = vec!["--continue".to_string()];
+    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+        args.push("--model".to_string());
+        args.push(model.to_string());
+    }
+    args
+}
+
 /// `claude [--model <모델>] -- <프롬프트>`. `--` 뒤에 두어 `-`로 시작하는 프롬프트가 옵션으로 읽히지 않게 한다.
 pub fn claude_args(model: Option<&str>, prompt: &str) -> Vec<String> {
     let mut args = Vec::new();
@@ -293,18 +344,26 @@ impl AgentAdapter for TerminalAgentAdapter {
         true
     }
 
+    /// 작업 폴더가 남아 있는지 확인하고, 끝난 옛 터미널을 보관소에서 내린다.
+    /// 그래야 이어 가기를 누른 직후 화면이 옛 터미널(기록 + 종료)에 붙지 않고 새 터미널을 기다린다.
+    fn prepare_resume(&self, session_id: &str, project_id: Option<&str>) -> Result<(), String> {
+        self.resume_worktree(session_id, project_id)?;
+        self.terminals.remove_exited(session_id);
+        Ok(())
+    }
+
     fn execute(&self, run: AdapterRun) -> Result<AgentLoopResult, String> {
-        let manager = match &self.projects {
-            Some(projects) => {
-                projects
-                    .get(run.project_id.as_deref())
-                    .map_err(|e| e.message().to_string())?
-                    .1
-            }
-            None => self.worktrees.clone(),
+        let (worktree, mut spec) = if run.resume {
+            let (worktree, resume_command) =
+                self.resume_worktree(&run.session_id, run.project_id.as_deref())?;
+            let spec = resume_command(&run, &worktree);
+            (worktree, spec)
+        } else {
+            let manager = self.worktree_manager(run.project_id.as_deref())?;
+            let worktree = manager.create_from(&run.session_id, run.base_ref.as_deref())?;
+            let spec = (self.build_command)(&run, &worktree);
+            (worktree, spec)
         };
-        let worktree = manager.create_from(&run.session_id, run.base_ref.as_deref())?;
-        let mut spec = (self.build_command)(&run, &worktree);
         let hooked = self.prepare_hooks(&run, &worktree.path);
         if let Some(hook_args) = &hooked {
             // 옵션은 프롬프트 구분자(`--`) 앞에 둔다. 구분자가 없으면 맨 뒤.
@@ -361,6 +420,39 @@ impl AgentAdapter for TerminalAgentAdapter {
 }
 
 impl TerminalAgentAdapter {
+    /// 세션 프로젝트의 worktree 관리자 (프로젝트 목록이 없으면 어댑터에 준 하나).
+    fn worktree_manager(&self, project_id: Option<&str>) -> Result<Arc<WorktreeManager>, String> {
+        match &self.projects {
+            Some(projects) => Ok(projects
+                .get(project_id)
+                .map_err(|e| e.message().to_string())?
+                .1),
+            None => Ok(self.worktrees.clone()),
+        }
+    }
+
+    /// 이어 갈 세션의 worktree와 이어 가기 명령. 이어 가기를 지원하지 않거나 폴더가 정리됐으면 Err(사유).
+    fn resume_worktree(
+        &self,
+        session_id: &str,
+        project_id: Option<&str>,
+    ) -> Result<(Worktree, &CommandBuilderFn), String> {
+        let resume_command = self.resume_command.as_deref().ok_or_else(|| {
+            format!(
+                "{}는 세션 이어 가기를 지원하지 않습니다.",
+                self.display_name
+            )
+        })?;
+        let worktree = self.worktree_manager(project_id)?.open(session_id)?;
+        if !worktree.path.is_dir() {
+            return Err(format!(
+                "작업 폴더가 정리돼서 이어 갈 수 없습니다. 바뀐 내용은 브랜치 {}에 남아 있습니다.",
+                worktree.branch
+            ));
+        }
+        Ok((worktree, resume_command))
+    }
+
     /// hook 수신처에 세션을 등록하고 CLI에 붙일 hook 옵션을 돌려준다. hook을 못 넣으면 경고만 남기고 None.
     fn prepare_hooks(&self, run: &AdapterRun, worktree: &Path) -> Option<Vec<String>> {
         let hooks = self.hooks.as_ref()?;

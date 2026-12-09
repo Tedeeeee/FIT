@@ -2,6 +2,8 @@
 //! - 모든 세션 상태를 소유하고 스레드 안전하게 바꾸며, 밖으로는 스냅샷 복사본만 내보낸다.
 //! - 세션마다 별도 스레드에서 어댑터를 실행하고, 이벤트가 올 때마다 상태를 갱신해 브로드캐스트한다.
 //! - 로그 기록·브로드캐스트 오류는 격리해서 세션 실행을 멈추지 않는다.
+//! - FIT를 다시 켜면 저장해 둔 세션을 `restore`로 목록에 다시 넣는다 (저장은 `control::session_store`).
+//!   끝난 터미널 세션은 `resume_session`으로 같은 작업 폴더에서 이어 가고, `remove_session`으로 목록에서 뺀다.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -162,8 +164,79 @@ impl SessionManager {
         self.lock_sessions().insert(id, managed.clone());
         let initial = managed.snapshot();
         safe_broadcast(&self.broadcaster, &initial);
-        self.spawn_run(managed, adapter);
+        managed.running.store(true, Ordering::SeqCst);
+        self.spawn_run(managed, adapter, false);
         Ok(initial)
+    }
+
+    /// FIT를 다시 켰을 때 저장해 둔 세션을 목록에 다시 넣는다. 다시 넣은 세션(바뀐 상태)을 돌려준다.
+    /// - 그때 돌던 터미널은 FIT와 함께 꺼졌으므로 일하는 중·확인 필요였던 세션은 취소로 바꾸고 이유를 남긴다.
+    /// - 기록(logs)은 그대로 살린다. 이미 목록에 있는 ID는 건너뛴다.
+    pub fn restore(&self, saved: Vec<SessionSnapshot>) -> Vec<SessionSnapshot> {
+        let mut restored = Vec::new();
+        let mut sessions = self.lock_sessions();
+        for snapshot in saved {
+            if sessions.contains_key(&snapshot.id) {
+                continue;
+            }
+            let managed = Arc::new(ManagedSession::from_saved(snapshot));
+            restored.push(managed.snapshot());
+            sessions.insert(managed.id.clone(), managed);
+        }
+        drop(sessions);
+        for snapshot in &restored {
+            safe_broadcast(&self.broadcaster, snapshot);
+        }
+        restored
+    }
+
+    /// 끝난 터미널 세션을 같은 작업 폴더에서 이어 간다 (CLI의 "이전 대화 이어 가기"로 터미널을 다시 띄운다).
+    /// - 터미널이 아직 돌고 있거나, 어댑터가 이어 가기를 못 하거나, 작업 폴더가 정리됐으면 거절한다.
+    pub fn resume_session(&self, id: &str) -> Result<SessionSnapshot, SessionError> {
+        let managed = self.require(id)?;
+        let adapter = self
+            .adapters
+            .iter()
+            .find(|a| a.id() == managed.adapter_id)
+            .cloned()
+            .ok_or_else(|| {
+                SessionError::BadRequest(format!(
+                    "이 세션을 띄운 실행 방식({})이 지금 설정에 없어 이어 갈 수 없습니다.",
+                    managed.adapter_id
+                ))
+            })?;
+        if managed
+            .running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(SessionError::BadRequest(
+                "터미널이 아직 돌고 있습니다. 끝난 뒤에 이어 갈 수 있습니다.".to_string(),
+            ));
+        }
+        if let Err(reason) = adapter.prepare_resume(&managed.id, managed.project_id.as_deref()) {
+            managed.running.store(false, Ordering::SeqCst);
+            return Err(SessionError::BadRequest(reason));
+        }
+        let resumed = managed.begin_resume();
+        safe_broadcast(&self.broadcaster, &resumed);
+        self.spawn_run(managed, adapter, true);
+        Ok(resumed)
+    }
+
+    /// 끝난 세션을 목록에서 뺀다. 작업 폴더와 브랜치는 그대로 남는다 (작업 폴더 화면에서 정리).
+    pub fn remove_session(&self, id: &str) -> Result<(), SessionError> {
+        let mut sessions = self.lock_sessions();
+        let managed = sessions
+            .get(id)
+            .ok_or_else(|| SessionError::NotFound(format!("세션을 찾을 수 없습니다: {id}")))?;
+        if managed.running.load(Ordering::SeqCst) {
+            return Err(SessionError::BadRequest(
+                "터미널이 아직 돌고 있습니다. 먼저 끈 뒤에 목록에서 뺄 수 있습니다.".to_string(),
+            ));
+        }
+        sessions.remove(id);
+        Ok(())
     }
 
     pub fn list_sessions(&self, needs_review_only: bool) -> Vec<SessionSnapshot> {
@@ -206,14 +279,21 @@ impl SessionManager {
         Ok(updated)
     }
 
-    fn spawn_run(&self, managed: Arc<ManagedSession>, adapter: Arc<dyn AgentAdapter>) {
+    /// `resume`이면 새 작업 폴더를 만들지 않고 세션의 작업 폴더에서 이어 간다. 부르기 전에 `running`을 켜 둔다.
+    fn spawn_run(
+        &self,
+        managed: Arc<ManagedSession>,
+        adapter: Arc<dyn AgentAdapter>,
+        resume: bool,
+    ) {
         let persistence = self.persistence.clone();
         let broadcaster = self.broadcaster.clone();
         let thread_session = managed.clone();
         let spawned = thread::Builder::new()
             .name(format!("fit-{}", managed.id))
-            .spawn(move || run_adapter(thread_session, adapter, persistence, broadcaster));
+            .spawn(move || run_adapter(thread_session, adapter, persistence, broadcaster, resume));
         if let Err(e) = spawned {
+            managed.running.store(false, Ordering::SeqCst);
             let failed = managed
                 .mark_unexpected_failure(&format!("세션 실행 스레드를 만들지 못했습니다: {e}"));
             safe_broadcast(&self.broadcaster, &failed);
@@ -238,6 +318,7 @@ fn run_adapter(
     adapter: Arc<dyn AgentAdapter>,
     persistence: Arc<dyn AgentEventListener>,
     broadcaster: Arc<dyn SessionBroadcaster>,
+    resume: bool,
 ) {
     let listener_session = managed.clone();
     let listener_broadcaster = broadcaster.clone();
@@ -255,6 +336,7 @@ fn run_adapter(
         session_id: managed.id.clone(),
         project_id: managed.project_id.clone(),
         base_ref: managed.base_ref.clone(),
+        resume,
         prompt: managed.prompt.clone(),
         model: managed.model.clone(),
         autonomy_level: managed.lock().autonomy_level,
@@ -265,6 +347,7 @@ fn run_adapter(
         Ok(Ok(result)) => managed.reconcile(&result),
         Ok(Err(reason)) | Err(reason) => managed.mark_unexpected_failure(&reason),
     };
+    managed.running.store(false, Ordering::SeqCst);
     safe_broadcast(&broadcaster, &final_snapshot);
 }
 
@@ -311,6 +394,8 @@ struct ManagedSession {
     prompt: String,
     created_at: Timestamp,
     cancel: Arc<AtomicBool>,
+    /// 어댑터 실행(터미널)이 아직 돌고 있는지. 이어 가기·목록에서 빼기는 꺼져 있을 때만 된다.
+    running: AtomicBool,
     state: Mutex<SessionState>,
 }
 
@@ -347,6 +432,7 @@ impl ManagedSession {
             prompt,
             created_at: now,
             cancel: Arc::new(AtomicBool::new(false)),
+            running: AtomicBool::new(false),
             state: Mutex::new(SessionState {
                 autonomy_level,
                 notification_level,
@@ -357,6 +443,65 @@ impl ManagedSession {
                 logs: Vec::new(),
             }),
         }
+    }
+
+    /// 저장해 둔 스냅샷에서 다시 만든다. 터미널은 없으므로 일하는 중·확인 필요였으면 취소로 바꾼다.
+    fn from_saved(saved: SessionSnapshot) -> Self {
+        let mut status = saved.status;
+        let mut attention_reason = saved.attention_reason;
+        let mut updated_at = saved.updated_at;
+        let mut logs = saved.logs;
+        if !status.is_terminal() {
+            let reason = "FIT가 꺼지면서 터미널도 닫혔어요. 이어 가기로 같은 작업 폴더에서 다시 열 수 있어요.";
+            status = SessionStatus::Cancelled;
+            attention_reason = Some(reason.to_string());
+            updated_at = Utc::now();
+            logs.push(SessionLogEntry {
+                event_type: "TerminalClosedWithFit".into(),
+                summary: reason.into(),
+                is_error: false,
+                timestamp: updated_at,
+            });
+        }
+        Self {
+            id: saved.id,
+            title: saved.title,
+            adapter_id: saved.adapter_id,
+            project_id: saved.project_id,
+            base_ref: None,
+            model: saved.model,
+            prompt: saved.prompt,
+            created_at: saved.created_at,
+            cancel: Arc::new(AtomicBool::new(false)),
+            running: AtomicBool::new(false),
+            state: Mutex::new(SessionState {
+                autonomy_level: saved.autonomy_level,
+                notification_level: saved.notification_level,
+                status,
+                attention_reason,
+                final_message: saved.final_message,
+                updated_at,
+                logs,
+            }),
+        }
+    }
+
+    /// 이어 가기 시작: 일하는 중으로 바꾸고 지난 결과·이유를 비운다 (지난 기록은 logs에 그대로 남는다).
+    fn begin_resume(&self) -> SessionSnapshot {
+        let mut state = self.lock();
+        self.cancel.store(false, Ordering::SeqCst);
+        state.status = SessionStatus::Working;
+        state.attention_reason = None;
+        state.final_message = None;
+        state.updated_at = Utc::now();
+        let at = state.updated_at;
+        state.logs.push(SessionLogEntry {
+            event_type: "Resumed".into(),
+            summary: "같은 작업 폴더에서 이어 가기".into(),
+            is_error: false,
+            timestamp: at,
+        });
+        self.snapshot_of(&state)
     }
 
     fn lock(&self) -> MutexGuard<'_, SessionState> {

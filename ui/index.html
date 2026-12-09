@@ -620,7 +620,9 @@
       loader: '<path d="M12 3a9 9 0 1 0 9 9"/>',
       hand: '<path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12"/><path d="M11 11.5v-7a1.5 1.5 0 0 1 3 0V12"/><path d="M14 11.5V6a1.5 1.5 0 0 1 3 0v6"/><path d="M17 9.5a1.5 1.5 0 0 1 3 0V14a7 7 0 0 1-7 7h-1a7 7 0 0 1-5.6-2.8L3.6 15a1.6 1.6 0 0 1 2.5-2l1.9 2"/>',
       sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
-      sparkle: '<path d="M12 4l1.8 4.6L18 10l-4.2 1.4L12 16l-1.8-4.6L6 10l4.2-1.4z"/>'
+      sparkle: '<path d="M12 4l1.8 4.6L18 10l-4.2 1.4L12 16l-1.8-4.6L6 10l4.2-1.4z"/>',
+      play: '<path d="M8 5.5v13l10-6.5z"/>',
+      archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>'
     };
     function icon(name) {
       const span = document.createElement('span');
@@ -1034,6 +1036,8 @@
       ws.onopen = () => { $('wsDot').classList.add('live'); $('wsText').textContent = '실시간 연결됨'; };
       ws.onmessage = (event) => {
         const snapshot = JSON.parse(event.data);
+        // 목록에서 뺀 세션은 {removedId}로 온다.
+        if (snapshot.removedId) { forgetSession(snapshot.removedId); return; }
         const before = sessions.get(snapshot.id);
         sessions.set(snapshot.id, snapshot);
         // 터미널 세션이 시작·종료되면 작업 폴더 상태도 바뀐다.
@@ -1123,6 +1127,43 @@
       await sessionAction(id, 'cancel');
       // 터미널이 꺼지면 작업 폴더가 "실행 중"에서 풀리므로 바로 다시 읽는다.
       loadWorktrees();
+    }
+
+    // 끝난 터미널 세션을 같은 작업 폴더에서 이어 간다 (claude --continue · codex resume --last).
+    async function resumeSession(id) {
+      // 끝난 터미널에 붙어 있던 화면은 먼저 닫고, 본문을 새로 그리게 한다.
+      // 그 뒤 새 화면은 서버가 옛 터미널을 내린 상태에서 열려, 새 터미널이 뜰 때까지 기다렸다 붙는다.
+      if (termView?.id === id) { closeTerminalView(); bodyKey = null; }
+      ui.tabBySession.set(id, 'terminal');
+      try {
+        const updated = await postJson(`/api/sessions/${encodeURIComponent(id)}/resume`);
+        sessions.set(updated.id, updated);
+        loadWorktrees();
+      } catch (e) { toast(e.message, true); }
+      render();
+    }
+
+    // 세션 줄만 목록에서 뺀다. 작업 폴더·브랜치는 남는다.
+    async function removeSession(id) {
+      const ok = await confirmDialog({
+        title: '목록에서 뺄까요?',
+        body: `세션 줄과 기록만 지워요.\n작업 폴더와 브랜치 fit/${id}는 그대로 남아서, 작업 폴더 화면에서 남기거나 버릴 수 있어요.`,
+        okLabel: '목록에서 빼기'
+      });
+      if (!ok) return;
+      try {
+        await postJson(`/api/sessions/${encodeURIComponent(id)}`, 'DELETE');
+        forgetSession(id);
+        toast('목록에서 뺐어요. 작업 폴더는 남아 있어요.');
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function forgetSession(id) {
+      if (!sessions.delete(id)) return;
+      if (termView?.id === id) closeTerminalView();
+      ui.tabBySession.delete(id);
+      if (ui.selectedId === id) { go('home'); return; }
+      render();
     }
 
     async function worktreeAction(id, action) {
@@ -1676,6 +1717,11 @@
       ttlb.append(h1, sub);
 
       const acts = el('div', 'acts');
+      const live = s.status === 'WORKING' || s.status === 'NEEDS_REVIEW';
+      // 터미널이 꺼졌고 작업 폴더가 남아 있으면 같은 폴더에서 대화를 이어 갈 수 있다.
+      if (isTerminalSession(s) && !live && w?.exists && !w.running) {
+        acts.appendChild(button('btn', '이어 가기', () => resumeSession(s.id), 'play'));
+      }
       if (w && !w.running) {
         if (w.exists) acts.appendChild(button('btn', '남기기', () => worktreeAction(s.id, 'keep'), 'keep'));
         acts.appendChild(button('btn', '버리기', () => worktreeAction(s.id, 'discard'), 'trash'));
@@ -1686,6 +1732,10 @@
       } else if (w?.running) {
         // 응답을 끝내 "안 읽음"이어도 claude는 터미널에서 다음 말을 기다리고 있다.
         acts.appendChild(button('btn ghost', '터미널 끄기', () => cancelSession(s.id), 'stop'));
+      } else {
+        const rm = button('btn ghost', '목록에서 빼기', () => removeSession(s.id), 'archive');
+        rm.title = '세션 줄만 지워요. 작업 폴더와 브랜치는 남아요.';
+        acts.appendChild(rm);
       }
       head.append(agentBadge(s, true), ttlb, acts);
       parts.push(head);
@@ -1702,6 +1752,10 @@
         const tx = el('div', 'tx');
         tx.append(el('b', null, '실패했어요'), s.attentionReason);
         bar.append(icon('alert'), tx);
+        parts.push(bar);
+      } else if (s.status === 'CANCELLED' && s.attentionReason) {
+        const bar = el('div', 'bar note');
+        bar.append(icon('stop'), el('div', 'tx', s.attentionReason));
         parts.push(bar);
       } else if (s.finalMessage && isTerminalSession(s)) {
         const bar = el('div', 'bar note');
@@ -1993,7 +2047,13 @@
         ws.onclose = () => {
           // 터미널이 아직 안 떴으면(세션 준비 중) 잠시 뒤 다시 붙는다. 한 번 열린 뒤 끊기면 기록은 남겨 둔다.
           const s = sessions.get(id);
-          if (!view.opened && !view.closed && s && (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW')) setTimeout(connect, 700);
+          if (view.opened || view.closed || !s) return;
+          if (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW') { setTimeout(connect, 700); return; }
+          // FIT를 다시 켜면 예전 터미널 화면은 없다. 작업 폴더가 남아 있으면 이어 가기로 다시 열 수 있다.
+          term.reset();
+          term.write(worktrees.get(id)?.exists
+            ? '\x1b[90m이 터미널은 닫혔어요. 위의 [이어 가기]를 누르면 같은 작업 폴더에서 대화를 다시 열어요.\x1b[0m'
+            : '\x1b[90m이 터미널은 닫혔어요.\x1b[0m');
         };
       };
       term.write('\x1b[90m터미널 준비 중...\x1b[0m');

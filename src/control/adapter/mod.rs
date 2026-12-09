@@ -10,8 +10,8 @@ use std::sync::atomic::AtomicBool;
 pub use cli::CliAgentAdapter;
 pub use demo::DemoHarnessAdapter;
 pub use terminal::{
-    CODEX_NPM_SCRIPT, HookStyle, TerminalAgentAdapter, claude_args, codex_args, npm_shim_target,
-    startup_question,
+    CODEX_NPM_SCRIPT, HookStyle, TerminalAgentAdapter, claude_args, claude_resume_args, codex_args,
+    codex_resume_args, npm_shim_target, startup_question,
 };
 
 use super::model::AutonomyLevel;
@@ -25,6 +25,8 @@ pub struct AdapterRun {
     pub project_id: Option<String>,
     /// 작업 폴더를 만들 시작점(브랜치·커밋). None이면 저장소의 현재 HEAD.
     pub base_ref: Option<String>,
+    /// true면 새 작업 폴더를 만들지 않고, 세션의 작업 폴더에서 CLI의 "이전 대화 이어 가기"로 띄운다.
+    pub resume: bool,
     pub prompt: String,
     /// SessionManager가 검증·확정한 모델 (None이면 어댑터 기본 동작)
     pub model: Option<String>,
@@ -52,6 +54,15 @@ pub trait AgentAdapter: Send + Sync {
     /// 진짜 터미널로 실행하는 어댑터인지 (UI가 터미널 화면을 띄울지 정한다).
     fn is_terminal(&self) -> bool {
         false
+    }
+
+    /// 끝난 세션을 이어 가기 전에 확인·준비한다 (`AdapterRun::resume`). 안 되면 `Err(사유)`. 기본은 지원하지 않음.
+    /// 세션 관리자는 이게 성공해야 상태를 "일하는 중"으로 바꾸고 실행을 시작한다.
+    fn prepare_resume(&self, _session_id: &str, _project_id: Option<&str>) -> Result<(), String> {
+        Err(format!(
+            "{}는 세션 이어 가기를 지원하지 않습니다.",
+            self.display_name()
+        ))
     }
 
     fn execute(&self, run: AdapterRun) -> Result<AgentLoopResult, String>;

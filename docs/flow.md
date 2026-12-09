@@ -182,6 +182,12 @@ sequenceDiagram
 - hook: `UserPromptSubmit`·`PostToolUse`·`PermissionRequest`·`Stop` → `fit hook`, `PreToolUse`(`Bash`·`apply_patch`) → `fit guard`. codex는 hook 명령을 셸 문자열로 실행하므로(Windows는 PowerShell) `& '경로' '인자'` 꼴로 만든다. 개인 `~/.codex` 설정 파일은 쓰지 않는다.
 - 응답 끝 hook의 `last_assistant_message`를 결과로 바로 쓴다 (claude처럼 대화 기록을 기다리지 않음).
 
+**세션 기록 저장·이어 가기** (`control::session_store`, claude·codex 공통)
+- FIT에서 띄운 세션만 `%LOCALAPPDATA%\FIT\sessions\<세션ID>.json`에 스냅샷 그대로 저장한다. 상태가 바뀌면 "바뀜" 표시만 하고, 쓰는 스레드가 그때의 최신 상태를 세션 관리자에게 다시 물어 쓴다(옛 상태가 새 상태를 덮지 않음). 임시 파일에 쓴 뒤 이름을 바꾼다.
+- 다시 켜면 불러와 목록에 넣는다. 작업 중·확인 필요였던 세션은 `취소` + 이유("FIT가 꺼지면서 터미널도 닫혔어요…"), 나머지 상태와 기록(logs)은 그대로.
+- 이어 가기 (`POST /api/sessions/{id}/resume`): 실행이 끝났고 작업 폴더가 남아 있을 때만. 끝난 옛 터미널을 보관소에서 내린 뒤 같은 작업 폴더에서 `claude --continue [--model]` / `codex resume --last [-m]`(+ hook 옵션)을 띄운다. 작업 폴더가 세션마다 따로라 그 폴더의 가장 최근 대화가 곧 이 세션의 대화다. 기록은 이어 붙인다(`Resumed`).
+- 목록에서 빼기 (`DELETE /api/sessions/{id}`): 실행이 끝난 세션만. 저장 파일을 지우고 `/ws/sessions`로 `{"removedId": …}`를 알린다. 작업 폴더·브랜치는 남는다.
+
 **시작 질문 감시** (claude·codex 공통): 첫 프롬프트 hook이 오기 전(최대 120초) 터미널 화면에 폴더 신뢰 질문이 보이면 `확인 필요`로 올린다. 답은 사람이 터미널에서 한다.
 
 **안전장치** (`control::guard`, `fit.exe guard <작업 폴더> <hook 주소> <토큰>`)
@@ -216,7 +222,7 @@ sequenceDiagram
 | --- | --- | --- |
 | 사이드바 | 새 세션(`Ctrl N`), 홈·작업 폴더 메뉴, 세션 묶음 `내 차례 / 작업 중 / 안 읽음 / 실패 / 지난 세션(접힘)` | `/api/sessions`, `/ws/sessions` |
 | 홈 | "세션 N개 중 M건이 내 차례" 요약, 숫자 카드 4개, 결정할 것(확인 필요 + 최근 실패) 카드, 돌고 있는·끝난 세션 | 위 + `/api/worktrees` |
-| 세션 화면 | 헤더(에이전트·모델·브랜치·남기기·버리기·읽음·멈추기), 확인 필요·실패·결과 줄, 탭 `변경 사항 · 터미널 · 기록` (headless 세션은 `기록`만) | `/api/worktrees/{id}/diff`, `/ws/terminals/{id}`, `/api/sessions/{id}/read·cancel·preferences` |
+| 세션 화면 | 헤더(에이전트·모델·브랜치·이어 가기·남기기·버리기·읽음·멈추기·목록에서 빼기), 확인 필요·실패·취소 이유·결과 줄, 탭 `변경 사항 · 터미널 · 기록` (headless 세션은 `기록`만). FIT를 다시 켜서 터미널이 없으면 터미널 탭에 "닫혔어요" 안내 | `/api/worktrees/{id}/diff`, `/ws/terminals/{id}`, `/api/sessions/{id}/read·cancel·resume·preferences`, `DELETE /api/sessions/{id}` |
 | 작업 폴더 | git에 등록된 세션 worktree 전부(세션 기록이 없는 것 포함), 상태 칩, 변경 보기·남기기·버리기 | `/api/worktrees/*` |
 | 새 세션 입력칸 (홈 위쪽) | 맡길 일, 에이전트·모델, 세부 설정(이름·자율성·알림·체험 예시). 따로 뜨는 창 없이 그 자리에서 쓰고 `Ctrl Enter`로 시작. `새 세션`·`Ctrl N`은 홈으로 와서 이 칸에 커서를 둔다 | `POST /api/sessions` |
 
@@ -260,6 +266,7 @@ src/
     log.rs                JSONL 이벤트 로그
   control/                위층 관제실
     session_manager.rs    세션 SSOT (2절)
+    session_store.rs      세션 기록 저장·불러오기 (6-2절)
     state_machine.rs      상태 규칙 (3절)
     adapter/              fit-demo, CLI 어댑터
     config.rs             fit.toml → 어댑터 목록

@@ -282,6 +282,18 @@ impl TerminalRegistry {
     pub fn get(&self, session_id: &str) -> Option<Arc<Terminal>> {
         lock(&self.terminals).get(session_id).cloned()
     }
+
+    /// 끝난 터미널이면 보관소에서 내린다 (세션을 이어 가기 전에, 화면이 옛 터미널에 붙지 않게). 내렸으면 true.
+    pub fn remove_exited(&self, session_id: &str) -> bool {
+        let mut terminals = lock(&self.terminals);
+        let exited = terminals
+            .get(session_id)
+            .is_some_and(|t| t.exit_code().is_some());
+        if exited {
+            terminals.remove(session_id);
+        }
+        exited
+    }
 }
 
 fn spawn_reader(

@@ -3,6 +3,8 @@
 //! - 잘못된 요청은 400, 없는 세션은 404로 `{"error": "..."}` 본문을 돌려준다.
 //! - WebSocket은 localhost·127.0.0.1 출처(또는 Origin 없는 로컬 도구)만 받는다.
 //! - `/ws/terminals/{id}`: 터미널 세션의 화면 출력(바이너리 프레임)과 키 입력·크기 변경(JSON 텍스트 프레임)을 주고받는다.
+//! - 프로젝트 목록을 저장하는 FIT 데이터 폴더가 있으면 세션 기록도 `<FIT 데이터>\sessions`에 저장하고, 다시 켤 때 불러온다.
+//!   `/ws/sessions`는 세션 스냅샷 말고도, 목록에서 뺀 세션을 `{"removedId": "<세션ID>"}`로 알린다.
 
 use std::sync::Arc;
 
@@ -26,6 +28,7 @@ use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
 use super::model::{AutonomyLevel, NotificationLevel, SessionSnapshot};
 use super::projects::{FoundRepo, Project, ProjectError, ProjectRegistry};
 use super::session_manager::{NewSession, SessionBroadcaster, SessionError, SessionManager};
+use super::session_store::SessionStore;
 use super::terminal::{Terminal, TerminalEvent, TerminalRegistry};
 use super::worktree_service::{WorktreeError, WorktreeService};
 use crate::harness::event::AgentEventListener;
@@ -47,6 +50,8 @@ pub struct AppState {
     hooks: Option<Arc<HookRegistry>>,
     projects: Option<Arc<ProjectRegistry>>,
     flows: Option<Arc<FlowManager>>,
+    /// 세션 기록 저장소. FIT 데이터 폴더가 없으면(테스트 등) None — 그때는 메모리에만 둔다.
+    session_store: Option<Arc<SessionStore>>,
 }
 
 /// 어댑터와 이벤트 영구 기록기로 SessionManager와 WebSocket 브로드캐스트를 묶어 라우터를 만든다.
@@ -87,7 +92,15 @@ pub fn build_app_full(
 ) -> Router {
     let (events, _) = broadcast::channel::<String>(BROADCAST_BUFFER);
     let sender = events.clone();
+    let session_store = projects
+        .as_ref()
+        .and_then(|p| p.data_dir())
+        .map(|dir| SessionStore::new(dir.join("sessions")));
+    let dirty = session_store.clone();
     let broadcaster: Arc<dyn SessionBroadcaster> = Arc::new(move |snapshot: &SessionSnapshot| {
+        if let Some(store) = &dirty {
+            store.mark_dirty(&snapshot.id);
+        }
         if sender.receiver_count() == 0 {
             return;
         }
@@ -99,6 +112,13 @@ pub fn build_app_full(
         }
     });
     let manager = Arc::new(SessionManager::new(adapters, persistence, broadcaster));
+    if let Some(store) = &session_store {
+        let restored = manager.restore(store.load());
+        if !restored.is_empty() {
+            tracing::info!("저장해 둔 세션 {}개를 불러왔습니다", restored.len());
+        }
+        store.start(Arc::downgrade(&manager));
+    }
     let flows = projects.as_ref().map(|projects| {
         FlowManager::new(
             manager.clone(),
@@ -117,6 +137,7 @@ pub fn build_app_full(
         hooks,
         projects,
         flows,
+        session_store,
     })
 }
 
@@ -126,7 +147,11 @@ pub fn router(state: AppState) -> Router {
         .route("/index.html", get(index))
         .route("/api/adapters", get(list_adapters))
         .route("/api/sessions", get(list_sessions).post(create_session))
-        .route("/api/sessions/{id}", get(get_session))
+        .route(
+            "/api/sessions/{id}",
+            get(get_session).delete(remove_session),
+        )
+        .route("/api/sessions/{id}/resume", post(resume_session))
         .route("/api/flows", get(list_flows).post(start_flow))
         .route("/api/flows/defaults", get(flow_defaults))
         .route("/api/flows/{id}", get(get_flow))
@@ -551,6 +576,46 @@ async fn cancel_session(
     Path(id): Path<String>,
 ) -> ApiResult<SessionSnapshot> {
     Ok(Json(state.manager.cancel_session(&id)?))
+}
+
+/// 끝난 터미널 세션을 같은 작업 폴더에서 이어 간다. 작업 폴더를 확인하느라 git을 부르므로 블로킹 스레드에서 한다.
+async fn resume_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
+    }
+    let manager = state.manager.clone();
+    match tokio::task::spawn_blocking(move || manager.resume_session(&id)).await {
+        Ok(Ok(snapshot)) => Json(snapshot).into_response(),
+        Ok(Err(e)) => ApiError::from(e).into_response(),
+        Err(e) => ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("세션을 이어 가지 못했습니다: {e}"),
+        )
+        .into_response(),
+    }
+}
+
+/// 끝난 세션을 목록(과 저장된 기록)에서 뺀다. 작업 폴더·브랜치는 그대로 남는다.
+async fn remove_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
+    }
+    if let Err(e) = state.manager.remove_session(&id) {
+        return ApiError::from(e).into_response();
+    }
+    if let Some(store) = &state.session_store {
+        store.mark_dirty(&id);
+    }
+    let _ = state.events.send(json!({ "removedId": id }).to_string());
+    StatusCode::NO_CONTENT.into_response()
 }
 
 #[derive(Debug, Default, Deserialize)]

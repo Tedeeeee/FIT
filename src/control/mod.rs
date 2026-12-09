@@ -8,6 +8,7 @@ pub mod hooks;
 pub mod model;
 pub mod projects;
 pub mod session_manager;
+pub mod session_store;
 pub mod state_machine;
 pub mod terminal;
 pub mod usage;
