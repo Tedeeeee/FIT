@@ -2428,26 +2428,28 @@
       a.value = choice?.adapterId || (allowNone ? '' : agents[0]?.id || '');
       const m = el('select');
       m.title = '모델';
+      // 모델 칸: 모델 이름만 (기본 모델 항목 없음). 모델 목록이 없는 AI는 칸을 숨긴다.
       const fillModels = () => {
         const ad = adapterById.get(a.value);
-        m.replaceChildren(opt('', ad?.defaultModel ? `기본 (${ad.defaultModel})` : '기본 모델'));
+        m.replaceChildren();
         (ad?.models || []).forEach(x => m.appendChild(opt(x, x)));
         m.disabled = !ad || !ad.models.length;
       };
       fillModels();
-      m.value = choice?.model || '';
+      m.value = resolveChoice(a.value ? { adapterId: a.value, model: choice?.model } : null)?.model || '';
       let ic = choiceIcon(a.value ? { adapterId: a.value } : null);
       const aWrap = enhanceSelect(a);
       const mWrap = enhanceSelect(m);
-      mWrap.hidden = !a.value;
+      const hideModel = () => { mWrap.hidden = !a.value || !(adapterById.get(a.value)?.models || []).length; };
+      hideModel();
       const emit = () => onChange(a.value ? { adapterId: a.value, model: m.value || null } : null);
       a.onchange = () => {
         fillModels();
-        setSelectValue(m, '');
+        setSelectValue(m, pickModel(adapterById.get(a.value)));
         const next = choiceIcon(a.value ? { adapterId: a.value } : null);
         ic.replaceWith(next);
         ic = next;
-        mWrap.hidden = !a.value;
+        hideModel();
         emit();
       };
       m.onchange = emit;
@@ -2795,7 +2797,7 @@
 
     async function approveGate1(f) {
       const d = g1Draft(f);
-      const tasks = d.tasks.map(t => ({ title: t.title.trim(), detail: t.detail.trim(), files: splitFiles(t.files), doneWhen: t.doneWhen.trim(), agent: t.agent }));
+      const tasks = d.tasks.map(t => ({ title: t.title.trim(), detail: t.detail.trim(), files: splitFiles(t.files), doneWhen: t.doneWhen.trim(), agent: resolveChoice(t.agent) }));
       if (!tasks.length) { toast('작업이 하나도 없어요.', true); return; }
       const empty = tasks.findIndex(t => !t.title);
       if (empty >= 0) { toast(`${empty + 1}번 작업에 제목을 적어 주세요.`, true); return; }
@@ -3118,7 +3120,8 @@
       if (!goal) { toast('목표를 먼저 적어 주세요.', true); return; }
       try {
         const f = await postJson('/api/flows', 'POST', {
-          goal, projectId: currentProject()?.id, planner: nf.planner, planReviewer: nf.planReviewer, resultReviewer: nf.resultReviewer
+          goal, projectId: currentProject()?.id, planner: resolveChoice(nf.planner),
+          planReviewer: resolveChoice(nf.planReviewer), resultReviewer: resolveChoice(nf.resultReviewer)
         });
         writePref('fit.flowWorker', JSON.stringify(nf.worker));
         flows.set(f.id, f);
@@ -3317,6 +3320,7 @@
       C.moreBtn.onclick = () => { C.more.hidden = !C.more.hidden; };
       C.start.onclick = startSession;
       C.adapter.onchange = renderModelOptions;
+      C.model.onchange = () => rememberModel(C.adapter.value, C.model.value);
       C.prompt.oninput = () => { C.error.textContent = ''; growPrompt(); };
       C.prompt.onkeydown = (e) => {
         if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); startSession(); }
@@ -3485,17 +3489,38 @@
     }, true);
     window.addEventListener('resize', closeMenu);
 
+    // 모델: 에이전트마다 마지막에 고른 모델을 이 PC에 기억한다. 없으면 서버가 정한 기본 모델, 그것도 없으면 목록 첫 번째.
+    function rememberedModels() {
+      try { return JSON.parse(readPref('fit.models') || '{}') || {}; } catch (_) { return {}; }
+    }
+    function rememberModel(adapterId, model) {
+      if (!adapterId || !model) return;
+      writePref('fit.models', JSON.stringify({ ...rememberedModels(), [adapterId]: model }));
+    }
+    function pickModel(adapter) {
+      const models = adapter?.models || [];
+      const saved = rememberedModels()[adapter?.id];
+      if (models.includes(saved)) return saved;
+      if (models.includes(adapter?.defaultModel)) return adapter.defaultModel;
+      return models[0] || '';
+    }
+    // 고른 AI의 모델을 정한다: 고른 모델이 목록에 있으면 그대로, 아니면 pickModel. 모델 목록이 없는 AI는 null.
+    function resolveChoice(choice) {
+      if (!choice?.adapterId) return null;
+      const adapter = adapterById.get(choice.adapterId);
+      const models = adapter?.models || [];
+      return { adapterId: choice.adapterId, model: models.includes(choice.model) ? choice.model : (pickModel(adapter) || null) };
+    }
+
     function renderModelOptions() {
       const adapter = adapterById.get(C.adapter.value);
       const models = adapter?.models || [];
       const select = C.model;
       select.replaceChildren();
       select.disabled = models.length === 0;
-      const def = el('option', null, models.length === 0 || !adapter.defaultModel ? '기본 모델' : `기본 모델 (${adapter.defaultModel})`);
-      def.value = '';
-      select.appendChild(def);
       models.forEach(m => { const o = el('option', null, m); o.value = m; select.appendChild(o); });
-      // 모델을 고를 수 없는 에이전트(체험 하네스)는 모델 칸을 숨긴다.
+      if (models.length) setSelectValue(select, pickModel(adapter));
+      // 모델을 고를 수 없는 에이전트는 모델 칸을 숨긴다.
       select.closest('.dd').hidden = models.length === 0;
       C.presets.hidden = !adapterById.has('fit-demo');
       renderProjectChip();
