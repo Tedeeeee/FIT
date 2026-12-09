@@ -3,9 +3,9 @@
 > 새 PC나 새 세션에서 작업을 이어받을 때 가장 먼저 읽는 인수인계 파일입니다.
 
 ## 현재 위치
-- **현재 단계**: **마일스톤 2 완료 + 백엔드 Rust 전환 완료** ([ADR-0002](adr/0002-rust-migration.md)) → 다음: 마일스톤 3 Gate 1 설계
+- **현재 단계**: **마일스톤 2 완료 + 백엔드 Rust 전환 완료** ([ADR-0002](adr/0002-rust-migration.md)) → 로드맵을 Hide·Orca 기준으로 조정 ([ADR-0003](adr/0003-terminal-sessions.md)) → 다음: 마일스톤 3(터미널 세션) Gate 1 설계
 - **흐름 문서**: 코드를 읽지 않고 동작을 파악하려면 [`docs/flow.md`](flow.md)부터 본다.
-- **빌드·실행**: `cargo test` (77건) · `cargo run --release` (`http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
+- **빌드·실행**: `cargo test` (91건) · `cargo run --release` (`http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
 - **최종 갱신**: 2026-12-09
 
 ## 완료된 항목
@@ -28,6 +28,8 @@
   - 전환 중 고친 점: WebSocket 종료 시 Close 응답을 보내 정상 종료(1000)되게 함, Origin 헤더가 UTF-8이 아니면 거부, JSONL 시각을 `Z` 형식으로 통일
   - 재검증 (push된 상태 기준): GitHub에서 새로 clone해 `cargo fmt --check`·`clippy`(경고 0)·`cargo test`(77건) 통과, Java 테스트 68건이 Rust 테스트와 1:1 대응함을 이름으로 대조, release 바이너리를 실제 Edge로 조작한 UI E2E 9개 시나리오 통과(읽음 처리·확인 필요 필터·설정 변경·CLI 3종 실행·취소 버튼), `fit.toml` 없는 폴더에서 내장 기본값으로 실행, Ctrl+C 종료가 WebSocket 연결 중·CLI 실행 중에도 1초 안에 되고 자식 CLI까지 정리됨
   - 미검증: macOS/Linux 프로세스 그룹 종료 경로(Windows에서만 실행해 봄), 동시 세션 다수·장시간 실행
+- [x] 새 PC(Windows 11) 준비 확인: rustup + VS Build Tools C++ 워크로드·Windows SDK 설치 후 `cargo test` 77건 통과, release 서버에서 `fit-demo` 3종 시나리오와 실제 `claude-cli`(`haiku`) 세션 완료 확인
+- [x] **로드맵 조정** ([ADR-0003](adr/0003-terminal-sessions.md)): 목표인 Hide·Orca는 CLI를 진짜 터미널로 띄우고 자기 도구로 일하게 한 뒤 hook으로 세션을 읽는 구조임을 확인 → M3를 "터미널 세션 + Worktree + CLI hook 상태 연동"으로 바꾸고, 기존 M3 후반(메모리)·M4(오케스트레이션)를 M4·M5로 미룸. API 키 연동은 하지 않고 구독 CLI만 쓴다
 
 ## 마일스톤 체크리스트
 
@@ -62,19 +64,26 @@
 > - `codex`가 막힌 도구 시도는 `--json`이 아니라 stderr에만 남아서, 2차 방어는 실제로 실행된 도구(`command_execution`·`file_change`·`mcp_tool_call`·`web_search`)만 잡는다. 호출 1회 입력이 약 3~4만 토큰으로 무겁다.
 > - 세션 로그 무제한 누적, 실행 중 자율성 변경 미반영은 남아 있다.
 
-### 마일스톤 3: 격리와 공용 기억
-- [ ] 세션별 Git Worktree 자동 생성·정리·롤백
+### 마일스톤 3: 터미널 세션과 격리 ([ADR-0003](adr/0003-terminal-sessions.md))
+- [x] 세션별 Git Worktree 생성·변경 보기·남기기·버리기(롤백) 모듈 (`control::worktree::WorktreeManager`) — 임시 git 저장소 통합 테스트 14건 추가, **전체 91건 통과** (세션 실행과의 연결은 다음 단계)
+- [ ] CLI를 PTY(ConPTY) 대화형 터미널로 실행하고 웹 UI에 터미널 화면 표시·입력
+- [ ] CLI hook으로 상태 판정(멈춤·질문 → 확인 필요, 완료 → 안 읽음)을 기존 상태 머신에 연결 (`claude` 먼저)
+- [ ] 가드레일 hook(PreToolUse): worktree 밖 경로·`.env`·위험 git 명령 차단
+- [ ] 끝난 세션의 변경 내용(diff) 보기 · 남기기 · 버리기
+
+### 마일스톤 4: 공용 기억
 - [ ] 벤더 중립 Project Memory 카드(마크다운, LLM Wiki) + UI 편집/삭제
 - [ ] SQLite FTS5(BM25) 과거 세션·메모리 통합 검색
 
-### 마일스톤 4: 멀티 오케스트레이션
+### 마일스톤 5: 멀티 오케스트레이션
 - [ ] 역할별 전문화 (`중앙 관리자(Supervisor)` + `워커` + `리뷰어(Critic)`)
 - [ ] SQLite Mission DAG 상태 머신(`nodes` + `dependencies`)
 - [ ] `Gate 1` 계획 승인 · 실패 노드 단독 재실행 · `Gate 2` 최종 검수
 
 ## 다음 세션에서 바로 할 일
 0. **새 PC 준비**: Rust 설치(`rustup` → `stable-x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 필요) 후 저장소 루트에서 `cargo test`(77건 통과 확인) → `cargo run --release`(`http://127.0.0.1:8080`). `cargo`를 못 찾으면 `%USERPROFILE%\.cargo\bin`을 PATH에 추가. 실제 CLI 어댑터를 쓰려면 그 PC에 `claude`·`agy`·`codex`(npm 설치본, `codex.cmd`)가 설치·로그인돼 있어야 한다.
-1. **마일스톤 3 — 격리와 공용 기억 (Gate 1 설계 합의 후 진행)**:
-   - 세션별 Git Worktree 자동 생성·정리·롤백
-   - **Worktree 격리가 생기면 그 안에서 CLI 내장 도구 허용 재검토** (Orca·Hide 방식: CLI가 자기 도구로 일하고 관제실은 세션·격리만 담당)
-   - 벤더 중립 Project Memory 카드 + SQLite FTS5 검색
+1. **마일스톤 3 — 터미널 세션과 격리 (Gate 1 설계 합의 후 진행)**:
+   - ~~1단계 Worktree 모듈~~ 완료 → **다음: 2단계 터미널 세션** (`claude`를 PTY로 띄워 웹 UI에 연결, 세션 생성 시 worktree 생성·`fit.toml`에 worktree 폴더 설정 추가)
+   - 대상 저장소는 FIT 레포 자신부터 시작 (FIT로 FIT를 고친다)
+   - CLI는 `claude` 먼저, `codex`·`agy`는 그다음
+   - Gate 1에서 정할 것: PTY 크레이트, 웹 터미널 렌더링 방식, hook → FIT 전달 경로, worktree 위치·브랜치 이름, 기존 headless 어댑터 처리

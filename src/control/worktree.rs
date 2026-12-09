@@ -1,0 +1,234 @@
+//! 세션마다 독립된 Git Worktree를 만들고 정리한다 (마일스톤 3, [ADR-0003](../../docs/adr/0003-terminal-sessions.md)).
+//! - 세션 하나 = `fit/<세션ID>` 브랜치 + 저장소 밖 별도 폴더. 만들 때의 HEAD 커밋을 기준점(base)으로 기억한다.
+//! - 원본 작업 폴더와 원래 브랜치는 건드리지 않는다. 에이전트는 worktree 안에서만 일한다.
+//! - 끝난 뒤에는 둘 중 하나를 고른다.
+//!   - 남기기: 커밋 안 된 변경을 커밋해 브랜치에 남기고 폴더만 정리한다 (병합은 사람이 직접).
+//!   - 버리기: 폴더와 브랜치를 모두 지운다 (즉시 롤백).
+//! - git은 실행 파일(`git`)을 직접 불러 쓴다. 실패하면 git의 오류 문구를 붙인 한국어 메시지를 돌려준다.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// FIT가 만드는 세션 브랜치 이름 앞부분.
+pub const BRANCH_PREFIX: &str = "fit/";
+
+/// 세션 하나에 딸린 worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    pub session_id: String,
+    /// worktree 폴더 (CLI가 일하는 곳)
+    pub path: PathBuf,
+    /// `fit/<세션ID>`
+    pub branch: String,
+    /// 만들 때의 HEAD 커밋. 변경 내용은 이 커밋과 비교한다.
+    pub base_commit: String,
+}
+
+/// worktree에서 바뀐 파일 하나. status는 git의 한 글자 표시(`A` 추가, `M` 수정, `D` 삭제, `R` 이름 변경 등).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub status: String,
+    pub path: String,
+}
+
+/// 남기기 결과. committed가 false면 남길 변경이 없어 커밋을 만들지 않은 것이다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeepOutcome {
+    pub branch: String,
+    pub committed: bool,
+}
+
+pub struct WorktreeManager {
+    repo_root: PathBuf,
+    worktrees_dir: PathBuf,
+}
+
+impl WorktreeManager {
+    /// `repo`가 속한 git 저장소의 최상위 폴더를 찾고, worktree는 `worktrees_dir/<세션ID>`에 만든다.
+    pub fn new(repo: &Path, worktrees_dir: &Path) -> Result<Self, String> {
+        let toplevel = git(repo, &["rev-parse", "--show-toplevel"])
+            .map_err(|e| format!("git 저장소가 아닙니다 ({}): {e}", repo.display()))?;
+        let repo_root = dunce::canonicalize(toplevel.trim())
+            .map_err(|e| format!("저장소 경로를 확인하지 못했습니다: {e}"))?;
+        let worktrees_dir = std::path::absolute(worktrees_dir)
+            .map_err(|e| format!("worktree 폴더 경로가 올바르지 않습니다: {e}"))?;
+        if worktrees_dir.starts_with(&repo_root) {
+            return Err(format!(
+                "worktree 폴더는 저장소 밖에 있어야 합니다: {}",
+                worktrees_dir.display()
+            ));
+        }
+        Ok(Self {
+            repo_root,
+            worktrees_dir,
+        })
+    }
+
+    pub fn repo_root(&self) -> &Path {
+        &self.repo_root
+    }
+
+    pub fn worktrees_dir(&self) -> &Path {
+        &self.worktrees_dir
+    }
+
+    /// 현재 HEAD에서 `fit/<세션ID>` 브랜치를 만들고 그 브랜치로 worktree를 연다.
+    pub fn create(&self, session_id: &str) -> Result<Worktree, String> {
+        validate_session_id(session_id)?;
+        let branch = format!("{BRANCH_PREFIX}{session_id}");
+        let path = self.worktrees_dir.join(session_id);
+        if path.exists() {
+            return Err(format!("이미 있는 worktree 폴더입니다: {}", path.display()));
+        }
+        if self.branch_exists(&branch)? {
+            return Err(format!("이미 있는 브랜치입니다: {branch}"));
+        }
+        let base_commit = git(&self.repo_root, &["rev-parse", "HEAD"])
+            .map_err(|e| format!("기준 커밋(HEAD)을 찾지 못했습니다: {e}"))?
+            .trim()
+            .to_string();
+        fs::create_dir_all(&self.worktrees_dir)
+            .map_err(|e| format!("worktree 폴더를 만들지 못했습니다: {e}"))?;
+        let path_text = path.to_string_lossy().into_owned();
+        git(
+            &self.repo_root,
+            &["worktree", "add", "-b", &branch, &path_text, &base_commit],
+        )
+        .map_err(|e| format!("worktree를 만들지 못했습니다: {e}"))?;
+        Ok(Worktree {
+            session_id: session_id.to_string(),
+            path,
+            branch,
+            base_commit,
+        })
+    }
+
+    /// 기준 커밋 이후 바뀐 파일 (커밋한 것 + 커밋 안 한 것 + 새 파일).
+    pub fn changed_files(&self, worktree: &Worktree) -> Result<Vec<ChangedFile>, String> {
+        mark_untracked(worktree)?;
+        let output = git(
+            &worktree.path,
+            &[
+                "diff",
+                "--name-status",
+                "--no-renames",
+                &worktree.base_commit,
+            ],
+        )
+        .map_err(|e| format!("변경 파일 목록을 읽지 못했습니다: {e}"))?;
+        Ok(output
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(status, path)| ChangedFile {
+                status: status.trim().to_string(),
+                path: path.trim().to_string(),
+            })
+            .collect())
+    }
+
+    /// 기준 커밋 이후의 전체 변경 내용 (unified diff).
+    pub fn diff(&self, worktree: &Worktree) -> Result<String, String> {
+        mark_untracked(worktree)?;
+        git(&worktree.path, &["diff", &worktree.base_commit])
+            .map_err(|e| format!("변경 내용을 읽지 못했습니다: {e}"))
+    }
+
+    /// 커밋 안 된 변경을 커밋해 브랜치에 남기고 worktree 폴더만 정리한다.
+    pub fn keep(&self, worktree: &Worktree) -> Result<KeepOutcome, String> {
+        git(&worktree.path, &["add", "-A"])
+            .map_err(|e| format!("변경을 커밋 대상으로 올리지 못했습니다: {e}"))?;
+        let dirty = !git(&worktree.path, &["status", "--porcelain"])
+            .map_err(|e| format!("작업 상태를 읽지 못했습니다: {e}"))?
+            .trim()
+            .is_empty();
+        if dirty {
+            let message = format!("chore: FIT 세션 {} 작업 내용", worktree.session_id);
+            git(&worktree.path, &["commit", "--no-verify", "-m", &message])
+                .map_err(|e| format!("변경을 커밋하지 못했습니다: {e}"))?;
+        }
+        self.remove_folder(worktree)?;
+        Ok(KeepOutcome {
+            branch: worktree.branch.clone(),
+            committed: dirty,
+        })
+    }
+
+    /// worktree 폴더와 브랜치를 모두 지운다. 이미 지워진 쪽은 건너뛴다.
+    pub fn discard(&self, worktree: &Worktree) -> Result<(), String> {
+        self.remove_folder(worktree)?;
+        if self.branch_exists(&worktree.branch)? {
+            git(&self.repo_root, &["branch", "-D", &worktree.branch])
+                .map_err(|e| format!("브랜치를 지우지 못했습니다: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// 사라진 worktree 폴더의 git 기록을 정리한다 (서버 시작 시 등).
+    pub fn prune(&self) -> Result<(), String> {
+        git(&self.repo_root, &["worktree", "prune"])
+            .map(|_| ())
+            .map_err(|e| format!("worktree 기록을 정리하지 못했습니다: {e}"))
+    }
+
+    fn remove_folder(&self, worktree: &Worktree) -> Result<(), String> {
+        if worktree.path.exists() {
+            let path_text = worktree.path.to_string_lossy().into_owned();
+            git(
+                &self.repo_root,
+                &["worktree", "remove", "--force", &path_text],
+            )
+            .map_err(|e| format!("worktree 폴더를 지우지 못했습니다: {e}"))?;
+        }
+        self.prune()
+    }
+
+    fn branch_exists(&self, branch: &str) -> Result<bool, String> {
+        let reference = format!("refs/heads/{branch}");
+        let output = Command::new("git")
+            .args(["show-ref", "--verify", "--quiet", &reference])
+            .current_dir(&self.repo_root)
+            .output()
+            .map_err(|e| format!("git을 실행하지 못했습니다: {e}"))?;
+        Ok(output.status.success())
+    }
+}
+
+/// 세션 ID는 영문·숫자·`-`·`_`만, 1~64자. 경로나 브랜치 이름을 벗어나는 값을 막는다.
+pub fn validate_session_id(session_id: &str) -> Result<(), String> {
+    let valid = !session_id.is_empty()
+        && session_id.len() <= 64
+        && session_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if valid {
+        Ok(())
+    } else {
+        Err(format!(
+            "세션 ID에는 영문·숫자·'-'·'_'만 쓸 수 있습니다 (1~64자): {session_id}"
+        ))
+    }
+}
+
+/// 새 파일도 diff에 보이도록 "추가 예정"으로 표시한다 (내용은 아직 올리지 않는다).
+fn mark_untracked(worktree: &Worktree) -> Result<(), String> {
+    git(&worktree.path, &["add", "-A", "--intent-to-add"])
+        .map(|_| ())
+        .map_err(|e| format!("새 파일을 확인하지 못했습니다: {e}"))
+}
+
+/// `dir`에서 git을 실행해 표준 출력을 돌려준다. 실패하면 git의 오류 문구를 돌려준다.
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(["-c", "core.quotepath=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| format!("git을 실행하지 못했습니다: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(stderr.trim().to_string())
+    }
+}

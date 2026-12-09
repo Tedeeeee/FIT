@@ -6,3 +6,4 @@ pub mod model;
 pub mod session_manager;
 pub mod state_machine;
 pub mod web;
+pub mod worktree;
