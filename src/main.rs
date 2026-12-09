@@ -152,8 +152,9 @@ async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
             (None, None)
         }
     };
-    let app = web::build_app_full(adapters, logger, terminals, worktrees, hooks.clone())
-        .merge(fit::control::usage::router(fit::control::usage::UsageService::from_config(&config.cli)));
+    let app = web::build_app_full(adapters, logger, terminals, worktrees, hooks.clone()).merge(
+        fit::control::usage::router(fit::control::usage::UsageService::from_config(&config.cli)),
+    );
     let listener = match TcpListener::bind(address).await {
         Ok(listener) => listener,
         Err(e) if !args.server_only => {

@@ -89,7 +89,27 @@
     .sb-item .dot.live { background: var(--add); }
     .sb-item b { color: var(--t2); font-weight: 600; }
     .sb-item b.acc { color: var(--acc); }
-    .sb-usage { margin-left: auto; display: flex; align-items: center; gap: 14px; }
+    .sb-usage { margin-left: auto; display: flex; align-items: center; gap: 12px; min-width: 0; overflow: hidden; }
+    .sb-usage .lbl { color: var(--t3); }
+    .u-prov { display: inline-flex; align-items: center; gap: 8px; }
+    .u-prov + .u-prov { padding-left: 12px; border-left: 1px solid var(--line); }
+    .u-prov .ag { width: 15px; height: 15px; border-radius: 4px; font-size: 8.5px; }
+    .u-prov.off { opacity: 0.6; }
+    .u-group { display: inline-flex; align-items: center; gap: 6px; }
+    .u-group .gn { color: var(--t3); }
+    .u-win { display: inline-flex; align-items: center; gap: 5px; cursor: default; }
+    .u-win + .u-win::before { content: "·"; color: var(--line-2); margin-right: 1px; }
+    .u-meter { width: 22px; height: 4px; border-radius: 2px; background: var(--line-2); overflow: hidden; }
+    .u-meter i { display: block; height: 100%; background: var(--t2); border-radius: 2px; }
+    .u-win.hi .u-meter i { background: var(--acc); }
+    .u-win.max .u-meter i { background: var(--fail); }
+    .u-win b { color: var(--t2); font-weight: 600; font-variant-numeric: tabular-nums; }
+    .u-win.hi b { color: var(--acc); }
+    .u-win.max b { color: var(--fail); }
+    .u-refresh { width: 22px; height: 22px; border-radius: 5px; display: grid; place-items: center; color: var(--t3); }
+    .u-refresh:hover { background: var(--hover); color: var(--text); }
+    .u-refresh .svg { width: 13px; height: 13px; }
+    .u-refresh.spin .svg { animation: spin 0.8s linear infinite; }
 
     /* ---------- 버튼 ---------- */
     .btn {
@@ -611,6 +631,7 @@
       setInterval(loadWorktrees, 10000);
       setInterval(() => { renderSidebar(); if (ui.view === 'home') renderMain(); }, 30000);
       connectWebSocket();
+      startUsagePolling();
     }
 
     async function loadAdapters() {
@@ -901,6 +922,86 @@
       part('작업 중', byStatus('WORKING').length);
       box.append(' · ');
       part('내 차례', needsCount, needsCount ? 'acc' : '');
+    }
+
+    // ---------- 상태 막대 오른쪽: CLI 구독 사용량 ----------
+    // 서버(/api/usage)가 Claude·Codex·Antigravity에 묻고 5분간 기억해 둔다. 화면은 켤 때, 창이 보이는 동안 15분마다, ⟳로 부른다.
+    const USAGE_POLL_MS = 15 * 60 * 1000;
+    const usage = { report: null, loading: false, lastAt: 0 };
+
+    async function loadUsage(force) {
+      if (usage.loading) return;
+      usage.loading = true;
+      renderUsage();
+      try {
+        const res = await fetch(`/api/usage${force ? '?refresh=1' : ''}`);
+        if (res.ok) usage.report = await res.json();
+      } catch (_) { /* 서버가 잠깐 없으면 다음에 다시 */ }
+      usage.loading = false;
+      usage.lastAt = Date.now();
+      renderUsage();
+    }
+
+    function untilText(iso) {
+      if (!iso) return null;
+      const mins = Math.round((new Date(iso).getTime() - Date.now()) / 60000);
+      if (mins <= 0) return '곧';
+      if (mins < 60) return `${mins}분`;
+      if (mins < 24 * 60) return `${Math.floor(mins / 60)}시간 ${mins % 60}분`;
+      return `${Math.floor(mins / (24 * 60))}일 ${Math.floor((mins % (24 * 60)) / 60)}시간`;
+    }
+
+    function usageWindow(provider, group, w) {
+      const pct = Math.round(w.usedPercent);
+      const box = el('span', `u-win${pct >= 95 ? ' max' : pct >= 80 ? ' hi' : ''}`);
+      const meter = el('span', 'u-meter');
+      const fill = el('i');
+      fill.style.width = `${Math.max(2, pct)}%`;
+      meter.appendChild(fill);
+      box.append(meter, el('b', null, `${pct}%`), w.label);
+      const until = untilText(w.resetsAt);
+      const at = w.resetsAt ? new Date(w.resetsAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' }) : null;
+      const who = group.name === provider.name ? provider.name : `${provider.name} · ${group.name}`;
+      box.title = `${who} ${w.label} 한도 ${pct}% 사용${until ? `\n${until} 뒤 리셋 (${at})` : ''}`;
+      return box;
+    }
+
+    function renderUsage() {
+      const bar = $('sbUsage');
+      bar.replaceChildren();
+      const providers = usage.report?.providers || [];
+      if (providers.length) bar.appendChild(el('span', 'lbl', '사용'));
+      providers.forEach(p => {
+        const box = el('span', `u-prov${p.status === 'ok' ? '' : ' off'}`);
+        const a = agentOf(p.id === 'agy' ? 'agy' : p.id);
+        box.appendChild(el('span', `ag ${a.cls}`, a.letter));
+        if (!p.groups.length) {
+          box.appendChild(el('span', 'gn', '확인 못 함'));
+        }
+        p.groups.forEach(g => {
+          const group = el('span', 'u-group');
+          if (g.name !== p.name) group.appendChild(el('span', 'gn', g.name));
+          g.windows.forEach(w => group.appendChild(usageWindow(p, g, w)));
+          box.appendChild(group);
+        });
+        const fetched = p.fetchedAt ? new Date(p.fetchedAt).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' }) : '';
+        box.title = [p.name, p.message, fetched && `${fetched}에 확인`].filter(Boolean).join('\n');
+        bar.appendChild(box);
+      });
+      const refresh = button(`u-refresh${usage.loading ? ' spin' : ''}`, null, () => loadUsage(true), 'refresh');
+      refresh.title = usage.loading ? '사용량을 확인하는 중…' : '사용량 새로 확인';
+      refresh.setAttribute('aria-label', '사용량 새로 확인');
+      bar.appendChild(refresh);
+    }
+
+    function startUsagePolling() {
+      loadUsage(false);
+      setInterval(() => { if (document.visibilityState === 'visible') loadUsage(false); }, USAGE_POLL_MS);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && Date.now() - usage.lastAt > 5 * 60 * 1000) loadUsage(false);
+      });
+      // 남은 시간 글자는 1분마다 다시 쓴다.
+      setInterval(renderUsage, 60 * 1000);
     }
 
     function sideRow(s, dim) {
