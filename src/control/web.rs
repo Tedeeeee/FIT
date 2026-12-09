@@ -19,6 +19,7 @@ use serde_json::json;
 use tokio::sync::broadcast;
 
 use super::adapter::AgentAdapter;
+use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
 use super::model::{AutonomyLevel, NotificationLevel, SessionSnapshot};
 use super::session_manager::{NewSession, SessionBroadcaster, SessionError, SessionManager};
 use super::terminal::{Terminal, TerminalEvent, TerminalRegistry};
@@ -39,6 +40,7 @@ pub struct AppState {
     events: broadcast::Sender<String>,
     terminals: Arc<TerminalRegistry>,
     worktrees: Option<Arc<WorktreeService>>,
+    hooks: Option<Arc<HookRegistry>>,
 }
 
 /// 어댑터와 이벤트 영구 기록기로 SessionManager와 WebSocket 브로드캐스트를 묶어 라우터를 만든다.
@@ -65,6 +67,17 @@ pub fn build_app_with_worktrees(
     terminals: Arc<TerminalRegistry>,
     worktrees: Option<Arc<WorktreeService>>,
 ) -> Router {
+    build_app_full(adapters, persistence, terminals, worktrees, None)
+}
+
+/// CLI hook 수신처까지 연결한다 (`POST /api/hooks/{id}`). None이면 그 API는 404를 돌려준다.
+pub fn build_app_full(
+    adapters: Vec<Arc<dyn AgentAdapter>>,
+    persistence: Arc<dyn AgentEventListener>,
+    terminals: Arc<TerminalRegistry>,
+    worktrees: Option<Arc<WorktreeService>>,
+    hooks: Option<Arc<HookRegistry>>,
+) -> Router {
     let (events, _) = broadcast::channel::<String>(BROADCAST_BUFFER);
     let sender = events.clone();
     let broadcaster: Arc<dyn SessionBroadcaster> = Arc::new(move |snapshot: &SessionSnapshot| {
@@ -84,6 +97,7 @@ pub fn build_app_with_worktrees(
         events,
         terminals,
         worktrees,
+        hooks,
     })
 }
 
@@ -99,6 +113,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sessions/{id}/preferences", patch(update_preferences))
         .route("/ws/sessions", get(session_socket))
         .route("/ws/terminals/{id}", get(terminal_socket))
+        .route("/api/hooks/{id}", post(receive_hook))
         .route("/api/worktrees", get(list_worktrees))
         .route("/api/worktrees/{id}", get(get_worktree))
         .route("/api/worktrees/{id}/diff", get(worktree_diff))
@@ -309,6 +324,52 @@ async fn relay_snapshots(mut socket: WebSocket, mut receiver: broadcast::Receive
                 Some(Ok(_)) => {}
             },
         }
+    }
+}
+
+/// CLI hook 수신: `fit.exe hook`이 보낸 hook JSON을 세션 상태로 바꾼다. 브라우저 요청·틀린 토큰은 거절한다.
+async fn receive_hook(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if headers.contains_key(header::ORIGIN) {
+        return (
+            StatusCode::FORBIDDEN,
+            "브라우저에서 보낸 hook은 받지 않습니다.",
+        )
+            .into_response();
+    }
+    let Some(hooks) = state.hooks.clone() else {
+        return (StatusCode::NOT_FOUND, "hook 수신이 꺼져 있습니다.").into_response();
+    };
+    let token = headers
+        .get(TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "hook JSON 형식이 올바르지 않습니다.",
+        )
+            .into_response();
+    };
+    let delivered = tokio::task::spawn_blocking(move || hooks.deliver(&id, &token, &payload)).await;
+    match delivered {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(HookError::NotFound)) => {
+            (StatusCode::NOT_FOUND, "hook을 받을 세션이 없습니다.").into_response()
+        }
+        Ok(Err(HookError::Forbidden)) => {
+            (StatusCode::FORBIDDEN, "hook 토큰이 맞지 않습니다.").into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("hook 처리 중 오류: {e}"),
+        )
+            .into_response(),
     }
 }
 

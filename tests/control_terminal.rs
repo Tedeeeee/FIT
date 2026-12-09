@@ -662,3 +662,45 @@ mod worktree_service {
         assert!(!wt.path.exists());
     }
 }
+
+#[test]
+fn hook을_켜면_프롬프트_구분자_앞에_settings를_넣고_끝나면_설정_파일을_지운다() {
+    use fit::control::hooks::{HookError, HookRegistry};
+
+    let repo = repo();
+    let terminals = TerminalRegistry::new();
+    let hooks_dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(hooks_dir.path().to_path_buf());
+    registry.set_base_url("http://127.0.0.1:9");
+    let worktrees = Arc::new(WorktreeManager::new(&repo.repo, &repo.worktrees).unwrap());
+    let adapter: Arc<dyn AgentAdapter> = Arc::new(
+        TerminalAgentAdapter::new(
+            "hooked",
+            "hook 테스트",
+            "테스트용",
+            worktrees,
+            terminals.clone(),
+            |_run, worktree| {
+                let (program, mut args) = shell("echo 시작");
+                args.extend(["--".to_string(), "프롬프트".to_string()]);
+                TerminalSpec::new(&program, args, worktree.path.clone())
+            },
+        )
+        .with_hooks(registry.clone(), PathBuf::from("C:/tools/fit.exe")),
+    );
+    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
+
+    let id = start(&manager, "hooked").id;
+    wait_status(&manager, &id, SessionStatus::Unread);
+
+    let output = terminals.get(&id).unwrap().history_text();
+    let settings = hooks_dir.path().join(format!("claude-hooks-{id}.json"));
+    let at_settings = output.find("--settings").expect(&output);
+    assert!(output[at_settings..].contains("claude-hooks-"), "{output}");
+    assert!(at_settings < output.find("프롬프트").unwrap(), "{output}");
+    assert!(!settings.exists(), "끝나면 설정 파일을 지운다");
+    assert_eq!(
+        registry.deliver(&id, "아무거나", &serde_json::json!({})),
+        Err(HookError::NotFound)
+    );
+}

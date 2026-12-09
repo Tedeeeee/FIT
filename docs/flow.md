@@ -138,8 +138,8 @@ sequenceDiagram
     UI->>SM: POST /api/sessions (claude-terminal, 모델, 프롬프트)
     SM->>AD: 세션 스레드에서 실행
     AD->>WT: worktree 만들기 (fit/<세션ID>)
-    AD->>T: worktree 안에서 claude --model <모델> -- <프롬프트>
-    AD-->>SM: TurnStarted → 작업 중
+    AD->>T: worktree 안에서 claude --model <모델> --settings <FIT hook 파일> -- <프롬프트>
+    T-->>SM: (hook) 프롬프트 → 작업 중, 질문·승인 요청 → 확인 필요, 응답 끝 → 안 읽음
     UI->>T: /ws/terminals/<세션ID> 연결
     T-->>UI: 지금까지의 화면 + 이후 출력 (바이너리)
     UI->>T: 키 입력 · 크기 변경 (JSON)
@@ -152,6 +152,20 @@ sequenceDiagram
 - 화면은 최근 1MB까지 보관해, 나중에 열거나 새로고침해도 이어서 보인다.
 - Windows ConPTY의 시작 커서 위치 질문(`ESC[6n`)은 FIT가 대신 답한다. 화면을 안 열어도 CLI가 멈추지 않는다.
 - 취소하면 PID를 묶은 Job Object로 손자 프로세스까지 끝낸다.
+
+**상태 읽기 (CLI hook, `control::hooks`)**
+- 세션을 시작할 때 세션별 토큰과 claude 설정 파일(`%LOCALAPPDATA%\FIT\hooks\claude-hooks-<세션ID>.json`)을 만들고 `--settings`로 넘긴다. 개인 `~/.claude` hook은 그대로 같이 돈다.
+- hook은 셸 없이 `fit.exe hook <주소> <토큰>`을 실행한다. 이 명령은 stdin의 hook JSON을 `POST /api/hooks/{id}`(토큰 헤더 `x-fit-hook-token`)로 보내고, 아무것도 출력하지 않고 항상 정상 종료한다.
+- | hook | 상태 |
+  |---|---|
+  | `UserPromptSubmit` | 작업 중 (턴 #n 시작) |
+  | `PostToolUse` | 작업 중 (도구 실행 기록) |
+  | `PreToolUse`(AskUserQuestion) | 확인 필요 ("질문: …") |
+  | `PermissionRequest` (질문 도구 제외) | 확인 필요 ("승인 대기: 도구 명령") |
+  | `Notification`(MCP 입력 요청) | 확인 필요 |
+  | `Stop` | 안 읽음 (마지막 답변을 결과로, 기록에 써질 때까지 최대 3초 대기) |
+  | `StopFailure` | 확인 필요 ("응답 중 오류") |
+- 토큰이 틀리면 403, 끝난 세션이면 404, 브라우저(Origin 헤더)에서 온 요청은 403. 세션이 끝나면 등록과 설정 파일을 지운다.
 - worktree는 세션이 끝나도 남긴다 (변경 보기·남기기·버리기는 6-1절).
 - 상태는 아직 "작업 중 → 끝"뿐이다. 승인 대기·질문을 `확인 필요`로 올리는 건 3단계(CLI hook).
 
@@ -213,6 +227,7 @@ src/
     web.rs                REST + WebSocket + 내장 UI
     worktree.rs           세션별 Git Worktree (6-1절)
     worktree_service.rs   작업 폴더 목록·남기기·버리기·자동 정리 (6-1절)
+    hooks.rs              CLI hook으로 터미널 세션 상태 읽기 (6-2절)
     terminal.rs           PTY 터미널 · 터미널 보관소 (6-2절)
     adapter/terminal.rs   터미널 세션 어댑터 (claude-terminal)
 ui/index.html             웹 관제실 화면 (바이너리에 내장)

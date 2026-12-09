@@ -1,0 +1,395 @@
+//! CLI hook으로 터미널 세션 상태 읽기 (마일스톤 3 상태 읽기, [ADR-0003](../../docs/adr/0003-terminal-sessions.md)).
+//! - FIT가 `claude`를 띄울 때 `--settings <파일>`로 hook을 넣는다. hook은 셸 없이 `fit.exe hook <주소> <토큰>`을 직접
+//!   실행하고(exec 형식), `fit.exe hook`은 claude가 stdin으로 준 hook JSON을 그대로 FIT 서버로 보낸다.
+//! - FIT 서버는 세션별 토큰을 확인한 뒤 hook을 기존 하네스 이벤트로 바꿔 상태 머신에 넣는다.
+//!   - 프롬프트 보냄 → 작업 중, 승인 요청·질문·입력 요청 → 확인 필요, 응답 끝 → 안 읽음(마지막 답변을 결과로).
+//! - 사용자의 개인 `~/.claude` hook은 그대로 함께 돈다 (Claude Code는 설정별 hook을 합친다).
+//! - `fit.exe hook`은 아무것도 출력하지 않고 항상 정상 종료한다. 프롬프트 제출 hook의 출력은 대화에 끼어들기 때문이다.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use chrono::Utc;
+use serde_json::{Map, Value, json};
+
+use crate::harness::event::{AgentEvent, AgentEventListener};
+
+/// FIT 서버에 hook을 보낼 때 쓰는 헤더 이름.
+pub const TOKEN_HEADER: &str = "x-fit-hook-token";
+/// claude가 hook 명령 하나를 기다리는 최대 시간(초). `fit.exe hook`은 보통 수십 ms 안에 끝난다.
+const HOOK_TIMEOUT_SECS: u32 = 10;
+/// 마지막 답변을 찾을 때 대화 기록(transcript) 끝에서 읽는 양.
+const TRANSCRIPT_TAIL: u64 = 512 * 1024;
+/// 결과로 보여 줄 마지막 답변의 최대 길이(글자).
+const FINAL_MESSAGE_LIMIT: usize = 4000;
+/// 응답 끝 hook 뒤 마지막 답변이 대화 기록에 써질 때까지 기다리는 최대 시간.
+const FINAL_MESSAGE_WAIT: Duration = Duration::from_secs(3);
+const NO_FINAL_MESSAGE: &str = "응답을 마쳤어요. 터미널에서 내용을 확인하세요.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HookError {
+    /// 등록된 세션이 없다 (이미 끝났거나 잘못된 주소)
+    NotFound,
+    /// 토큰이 맞지 않다
+    Forbidden,
+}
+
+struct HookTarget {
+    token: String,
+    listener: Arc<dyn AgentEventListener>,
+    turns: AtomicU32,
+}
+
+/// 터미널 세션별 hook 수신처. 세션이 시작될 때 등록하고 끝나면 지운다.
+pub struct HookRegistry {
+    targets: Mutex<HashMap<String, Arc<HookTarget>>>,
+    base_url: Mutex<Option<String>>,
+    settings_dir: PathBuf,
+}
+
+impl HookRegistry {
+    /// `settings_dir`: 세션별 claude 설정 파일(hook 포함)을 둘 폴더.
+    pub fn new(settings_dir: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            targets: Mutex::new(HashMap::new()),
+            base_url: Mutex::new(None),
+            settings_dir,
+        })
+    }
+
+    /// 서버가 실제로 연 주소 (`http://127.0.0.1:<포트>`). 서버를 열기 전에는 hook을 넣지 않는다.
+    pub fn set_base_url(&self, url: &str) {
+        *lock(&self.base_url) = Some(url.trim_end_matches('/').to_string());
+    }
+
+    pub fn base_url(&self) -> Option<String> {
+        lock(&self.base_url).clone()
+    }
+
+    /// 세션을 등록하고 새 토큰을 돌려준다. 같은 세션을 다시 등록하면 토큰이 바뀐다.
+    pub fn register(&self, session_id: &str, listener: Arc<dyn AgentEventListener>) -> String {
+        let token = new_token();
+        lock(&self.targets).insert(
+            session_id.to_string(),
+            Arc::new(HookTarget {
+                token: token.clone(),
+                listener,
+                turns: AtomicU32::new(0),
+            }),
+        );
+        token
+    }
+
+    pub fn unregister(&self, session_id: &str) {
+        lock(&self.targets).remove(session_id);
+        let _ = fs::remove_file(self.settings_path(session_id));
+    }
+
+    /// hook 하나를 받아 상태 이벤트로 바꿔 전달한다. 상태와 상관없는 hook이면 아무 일도 하지 않는다.
+    pub fn deliver(&self, session_id: &str, token: &str, payload: &Value) -> Result<(), HookError> {
+        let target = lock(&self.targets)
+            .get(session_id)
+            .cloned()
+            .ok_or(HookError::NotFound)?;
+        if !constant_time_eq(target.token.as_bytes(), token.as_bytes()) {
+            return Err(HookError::Forbidden);
+        }
+        let event_name = payload["hook_event_name"].as_str().unwrap_or_default();
+        let turn = if event_name == "UserPromptSubmit" {
+            target.turns.fetch_add(1, Ordering::SeqCst) + 1
+        } else {
+            target.turns.load(Ordering::SeqCst)
+        };
+        if event_name == "Stop" {
+            // claude는 응답 끝 hook을 부른 뒤에 마지막 답변을 대화 기록에 쓴다 (실측). hook에는 바로 답하고,
+            // 답변이 써질 때까지 잠깐 기다렸다가 안 읽음으로 바꾼다.
+            let session_id = session_id.to_string();
+            let transcript = payload["transcript_path"].as_str().map(PathBuf::from);
+            std::thread::spawn(move || {
+                let final_message = transcript
+                    .and_then(|path| wait_final_message(&path, FINAL_MESSAGE_WAIT))
+                    .unwrap_or_else(|| NO_FINAL_MESSAGE.to_string());
+                target.listener.on_event(&AgentEvent::TurnCompleted {
+                    session_id,
+                    final_message,
+                    turn_count: turn,
+                    timestamp: Utc::now(),
+                });
+            });
+            return Ok(());
+        }
+        if let Some(event) = map_hook(session_id, payload, turn) {
+            target.listener.on_event(&event);
+        }
+        Ok(())
+    }
+
+    /// claude 설정 파일을 써서 그 경로를 돌려준다. 서버 주소를 아직 모르면 None (hook 없이 실행).
+    pub fn write_claude_settings(
+        &self,
+        session_id: &str,
+        token: &str,
+        fit_exe: &Path,
+    ) -> Result<Option<PathBuf>, String> {
+        let Some(base_url) = self.base_url() else {
+            return Ok(None);
+        };
+        let url = format!("{base_url}/api/hooks/{session_id}");
+        let settings = claude_hook_settings(fit_exe, &url, token);
+        fs::create_dir_all(&self.settings_dir)
+            .map_err(|e| format!("hook 설정 폴더를 만들지 못했습니다: {e}"))?;
+        let path = self.settings_path(session_id);
+        let text = serde_json::to_string_pretty(&settings)
+            .map_err(|e| format!("hook 설정을 만들지 못했습니다: {e}"))?;
+        fs::write(&path, text).map_err(|e| format!("hook 설정 파일을 쓰지 못했습니다: {e}"))?;
+        Ok(Some(path))
+    }
+
+    fn settings_path(&self, session_id: &str) -> PathBuf {
+        self.settings_dir
+            .join(format!("claude-hooks-{session_id}.json"))
+    }
+}
+
+/// FIT가 claude에 넣는 hook 설정. 모든 hook은 셸 없이 `fit.exe hook <주소> <토큰>`을 실행한다.
+pub fn claude_hook_settings(fit_exe: &Path, url: &str, token: &str) -> Value {
+    let handler = json!([{
+        "type": "command",
+        "command": fit_exe.to_string_lossy(),
+        "args": ["hook", url, token],
+        "timeout": HOOK_TIMEOUT_SECS,
+    }]);
+    let all = json!([{ "hooks": handler }]);
+    let mut hooks = Map::new();
+    for event in [
+        "UserPromptSubmit",
+        "PostToolUse",
+        "PermissionRequest",
+        "Stop",
+        "StopFailure",
+    ] {
+        hooks.insert(event.to_string(), all.clone());
+    }
+    hooks.insert(
+        "PreToolUse".to_string(),
+        json!([{ "matcher": "AskUserQuestion", "hooks": handler }]),
+    );
+    hooks.insert(
+        "Notification".to_string(),
+        // 승인 대기는 PermissionRequest가 바로 알린다 (permission_prompt 알림은 약 6초 늦게 같은 일을 또 알림).
+        json!([{ "matcher": "elicitation_dialog|elicitation_url_dialog", "hooks": handler }]),
+    );
+    json!({ "hooks": hooks })
+}
+
+/// hook JSON → 하네스 이벤트. 상태와 상관없는 hook이면 None.
+pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEvent> {
+    let session_id = session_id.to_string();
+    let timestamp = Utc::now();
+    let needs = |reason: String| AgentEvent::NeedsUserInput {
+        session_id: session_id.clone(),
+        reason,
+        attempt_count: 1,
+        timestamp,
+    };
+    let tool = payload["tool_name"].as_str().unwrap_or("도구");
+    match payload["hook_event_name"].as_str()? {
+        "UserPromptSubmit" => Some(AgentEvent::TurnStarted {
+            session_id: session_id.clone(),
+            turn_index: turn,
+            timestamp,
+        }),
+        "PreToolUse" if tool == "AskUserQuestion" => Some(needs(format!(
+            "질문: {}",
+            question_text(&payload["tool_input"]).unwrap_or("에이전트가 선택지를 물어봤어요")
+        ))),
+        "PostToolUse" => Some(AgentEvent::ToolExecuted {
+            session_id: session_id.clone(),
+            tool_call_id: payload["tool_use_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            tool_name: tool.to_string(),
+            output: tool_brief(&payload["tool_input"]),
+            is_error: false,
+            duration_ms: 0,
+            timestamp,
+        }),
+        // 선택지 질문은 PreToolUse에서 질문 내용으로 이미 알렸다.
+        "PermissionRequest" if tool == "AskUserQuestion" => None,
+        "PermissionRequest" => Some(needs(format!(
+            "승인 대기: {tool} {}",
+            tool_brief(&payload["tool_input"])
+        ))),
+        "Notification" => match payload["notification_type"].as_str().unwrap_or_default() {
+            "permission_prompt" => Some(needs(format!(
+                "승인 대기: {}",
+                payload["message"].as_str().unwrap_or("권한 요청")
+            ))),
+            "elicitation_dialog" | "elicitation_url_dialog" => Some(needs(format!(
+                "입력 요청: {}",
+                payload["message"].as_str().unwrap_or("입력이 필요해요")
+            ))),
+            _ => None,
+        },
+        "Stop" => Some(AgentEvent::TurnCompleted {
+            session_id: session_id.clone(),
+            final_message: payload["transcript_path"]
+                .as_str()
+                .and_then(|path| last_assistant_text(Path::new(path)))
+                .unwrap_or_else(|| NO_FINAL_MESSAGE.to_string()),
+            turn_count: turn,
+            timestamp,
+        }),
+        "StopFailure" => Some(needs(
+            "응답 중 오류가 났어요. 터미널을 확인하세요.".to_string(),
+        )),
+        _ => None,
+    }
+}
+
+fn question_text(input: &Value) -> Option<&str> {
+    input["questions"][0]["question"]
+        .as_str()
+        .or_else(|| input["question"].as_str())
+}
+
+/// 도구 입력에서 사람이 알아볼 한 줄 (명령, 파일 경로, 검색어 등).
+fn tool_brief(input: &Value) -> String {
+    [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "description",
+        "prompt",
+    ]
+    .iter()
+    .find_map(|key| input[*key].as_str())
+    .map(|text| abbreviate(text.lines().next().unwrap_or_default(), 160))
+    .unwrap_or_default()
+}
+
+/// 마지막 답변이 대화 기록에 써질 때까지 최대 `wait` 동안 기다린다.
+pub fn wait_final_message(transcript: &Path, wait: Duration) -> Option<String> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Some(text) = last_assistant_text(transcript) {
+            return Some(text);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// 대화 기록(JSONL) 끝부분에서 **마지막 사용자 프롬프트 뒤의** 마지막 assistant 텍스트를 찾는다.
+/// 프롬프트 뒤에 답변이 아직 없으면(기록이 덜 써졌으면) None.
+pub fn last_assistant_text(transcript: &Path) -> Option<String> {
+    let mut file = fs::File::open(transcript).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(TRANSCRIPT_TAIL);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    for line in text.lines().rev() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let joined = message_text(&entry["message"]["content"]);
+        match entry["type"].as_str() {
+            Some("assistant") if !joined.trim().is_empty() => {
+                return Some(abbreviate(joined.trim(), FINAL_MESSAGE_LIMIT));
+            }
+            // 사용자 프롬프트(도구 결과가 아닌 글)를 만나면 그 뒤에는 답변이 없는 것이다.
+            Some("user") if !joined.trim().is_empty() => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 메시지 내용에서 글(text)만 이어 붙인다. 도구 호출·도구 결과는 뺀다.
+fn message_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter(|p| p["type"] == "text")
+            .filter_map(|p| p["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// `fit.exe hook <주소> <토큰>`: stdin의 hook JSON을 FIT 서버로 보낸다. 실패해도 조용히 넘어간다.
+pub fn forward_hook(url: &str, token: &str, body: &[u8]) -> Result<(), String> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or("http:// 주소만 지원합니다")?;
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let addr: SocketAddr = host
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .next()
+        .ok_or("주소를 찾지 못했습니다")?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(3)))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .map_err(|e| e.to_string())?;
+    let head = format!(
+        "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n{TOKEN_HEADER}: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|()| stream.write_all(body))
+        .map_err(|e| e.to_string())?;
+    let mut status = [0u8; 12];
+    stream.read_exact(&mut status).map_err(|e| e.to_string())?;
+    if status.starts_with(b"HTTP/1.1 2") {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&status).into_owned())
+    }
+}
+
+fn abbreviate(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        text.to_string()
+    } else {
+        let cut: String = text.chars().take(limit).collect();
+        format!("{cut}…")
+    }
+}
+
+fn new_token() -> String {
+    // UUID v4 두 개(운영체제 난수 244비트). 같은 PC의 다른 프로그램·브라우저가 세션 상태를 바꾸지 못하게 한다.
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}

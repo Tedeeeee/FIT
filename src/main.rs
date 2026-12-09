@@ -2,6 +2,8 @@
 //! 사용법: fit [--config <fit.toml 경로>] [--port <포트>] [--server]
 //! - 기본: 데스크톱 창 모드. 서버는 뒤에서 돌고, 창을 닫으면 FIT가 끝난다.
 //! - `--server`: 창 없이 서버만 띄운다 (브라우저로 `http://127.0.0.1:<포트>` 접속, Ctrl+C로 종료).
+//! - `fit hook <주소> <토큰>`: FIT가 띄운 claude의 hook이 부르는 내부 명령. stdin의 hook JSON을 FIT로 보낸다.
+//!   아무것도 출력하지 않고 항상 정상 종료한다 (출력이 claude 대화에 끼어들지 않게).
 
 mod desktop;
 
@@ -64,6 +66,11 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("hook") {
+        run_hook(&raw[1..]);
+        return ExitCode::SUCCESS;
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -106,6 +113,18 @@ fn run() -> Result<(), String> {
 
 /// 설정을 읽고 어댑터를 조립해 라우터를 만들고, 서버 포트를 연다.
 /// 창 모드에서 설정한 포트가 이미 쓰이고 있으면 빈 포트로 대신 연다 (창은 그 주소를 연다).
+/// `fit hook <주소> <토큰>`: 실패해도 claude를 방해하지 않도록 조용히 끝난다.
+fn run_hook(args: &[String]) {
+    use std::io::Read;
+    let (Some(url), Some(token)) = (args.first(), args.get(1)) else {
+        return;
+    };
+    let mut body = Vec::new();
+    if std::io::stdin().read_to_end(&mut body).is_ok() {
+        let _ = fit::control::hooks::forward_hook(url, token, &body);
+    }
+}
+
 async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
     let (config, source) = FitConfig::load(args.config.as_deref())?;
     let port = args.port.unwrap_or(config.server.port);
@@ -121,19 +140,20 @@ async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
     let logger = Arc::new(JsonlEventLogger::new(&config.log_dir()));
     let terminals = TerminalRegistry::new();
     let mut adapters = config.build_adapters();
-    let worktrees = match config.build_terminal_setup(terminals.clone()) {
+    let (worktrees, hooks) = match config.build_terminal_setup(terminals.clone()) {
         Ok(Some(setup)) => {
             adapters.extend(setup.adapters);
             spawn_auto_cleanup(setup.worktrees.clone());
-            Some(setup.worktrees)
+            (Some(setup.worktrees), Some(setup.hooks))
         }
-        Ok(None) => None,
+        Ok(None) => (None, None),
         Err(e) => {
             tracing::warn!("터미널 세션을 끄고 시작합니다: {e}");
-            None
+            (None, None)
         }
     };
-    let app = web::build_app_with_worktrees(adapters, logger, terminals, worktrees);
+    let app = web::build_app_full(adapters, logger, terminals, worktrees, hooks.clone())
+        .merge(fit::control::usage::router(fit::control::usage::UsageService::from_config(&config.cli)));
     let listener = match TcpListener::bind(address).await {
         Ok(listener) => listener,
         Err(e) if !args.server_only => {
@@ -145,6 +165,12 @@ async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
         Err(e) => return Err(format!("{address}에서 서버를 열지 못했습니다: {e}")),
     };
 
+    if let (Some(hooks), Ok(mut bound)) = (&hooks, listener.local_addr()) {
+        if bound.ip().is_unspecified() {
+            bound.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+        }
+        hooks.set_base_url(&format!("http://{bound}"));
+    }
     tracing::info!("설정: {source}");
     tracing::info!("워크스페이스: {}", config.workspace_root().display());
     Ok((app, listener))

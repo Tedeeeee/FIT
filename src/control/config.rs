@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::adapter::{AgentAdapter, CliAgentAdapter, DemoHarnessAdapter, TerminalAgentAdapter};
+use super::hooks::HookRegistry;
 use super::terminal::TerminalRegistry;
 use super::worktree::WorktreeManager;
 use super::worktree_service::WorktreeService;
@@ -204,6 +205,8 @@ impl FitConfig {
 pub struct TerminalSetup {
     pub adapters: Vec<Arc<dyn AgentAdapter>>,
     pub worktrees: Arc<WorktreeService>,
+    /// CLI hook 수신처. 서버를 연 뒤 `set_base_url`로 주소를 알려 줘야 hook이 켜진다.
+    pub hooks: Arc<HookRegistry>,
 }
 
 impl FitConfig {
@@ -238,16 +241,23 @@ impl FitConfig {
         );
         worktrees.prune()?;
         let claude = &self.cli.claude;
-        let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(TerminalAgentAdapter::claude(
+        let hooks = HookRegistry::new(fit_data_dir()?.join("hooks"));
+        let mut adapter = TerminalAgentAdapter::claude(
             &claude.executable,
             normalize_models(&claude.models),
             blank_to_none(&claude.default_model),
             worktrees.clone(),
             terminals.clone(),
-        ))];
+        );
+        match std::env::current_exe() {
+            Ok(fit_exe) => adapter = adapter.with_hooks(hooks.clone(), fit_exe),
+            Err(e) => tracing::warn!("fit 실행 파일 경로를 몰라 hook 없이 실행합니다: {e}"),
+        }
+        let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(adapter)];
         Ok(Some(TerminalSetup {
             adapters,
             worktrees: WorktreeService::new(worktrees, terminals),
+            hooks,
         }))
     }
 }

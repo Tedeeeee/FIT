@@ -2,10 +2,12 @@
 
 pub mod adapter;
 pub mod config;
+pub mod hooks;
 pub mod model;
 pub mod session_manager;
 pub mod state_machine;
 pub mod terminal;
+pub mod usage;
 pub mod web;
 pub mod worktree;
 pub mod worktree_service;
