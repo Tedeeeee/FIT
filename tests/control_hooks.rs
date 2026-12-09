@@ -181,6 +181,7 @@ fn claude_hook_설정은_셸_없이_fit_hook을_실행하고_필요한_이벤트
         Path::new("C:/tools/fit.exe"),
         "http://127.0.0.1:8080/api/hooks/s1",
         "tok",
+        Path::new("C:/wt/s1"),
     );
     let hooks = settings["hooks"].as_object().unwrap();
     for event in [
@@ -242,7 +243,7 @@ fn 서버_주소를_알면_설정_파일을_쓰고_등록을_해제하면_지운
     let token = registry.register("s1", noop_listener());
     assert_eq!(
         registry
-            .write_claude_settings("s1", &token, Path::new("fit.exe"))
+            .write_claude_settings("s1", &token, Path::new("fit.exe"), Path::new("wt"))
             .unwrap(),
         None,
         "주소를 모르면 hook 없이 실행"
@@ -250,7 +251,7 @@ fn 서버_주소를_알면_설정_파일을_쓰고_등록을_해제하면_지운
 
     registry.set_base_url("http://127.0.0.1:9999/");
     let path = registry
-        .write_claude_settings("s1", &token, Path::new("fit.exe"))
+        .write_claude_settings("s1", &token, Path::new("fit.exe"), Path::new("wt"))
         .unwrap()
         .unwrap();
     let settings: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();

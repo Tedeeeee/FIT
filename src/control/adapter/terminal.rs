@@ -5,7 +5,7 @@
 //!   응답 끝 → 안 읽음). `claude`에는 `--settings <파일>`로 FIT hook을 넣는다 ([`crate::control::hooks`]).
 //! - worktree는 세션이 끝나도 남겨 둔다. 변경 보기·남기기·버리기는 사람이 고른다.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -158,7 +158,7 @@ impl AgentAdapter for TerminalAgentAdapter {
         };
         let worktree = manager.create(&run.session_id)?;
         let mut spec = (self.build_command)(&run, &worktree);
-        let hooked = self.prepare_hooks(&run);
+        let hooked = self.prepare_hooks(&run, &worktree.path);
         if let Some(settings) = &hooked {
             // 옵션은 프롬프트 구분자(`--`) 앞에 둔다. 구분자가 없으면 맨 뒤.
             let at = spec
@@ -220,15 +220,17 @@ impl AgentAdapter for TerminalAgentAdapter {
 
 impl TerminalAgentAdapter {
     /// hook 수신처에 세션을 등록하고 claude 설정 파일 경로를 돌려준다. hook을 못 넣으면 경고만 남기고 None.
-    fn prepare_hooks(&self, run: &AdapterRun) -> Option<PathBuf> {
+    fn prepare_hooks(&self, run: &AdapterRun, worktree: &Path) -> Option<PathBuf> {
         let hooks = self.hooks.as_ref()?;
         let token = hooks
             .registry
             .register(&run.session_id, run.listener.clone());
-        match hooks
-            .registry
-            .write_claude_settings(&run.session_id, &token, &hooks.fit_exe)
-        {
+        match hooks.registry.write_claude_settings(
+            &run.session_id,
+            &token,
+            &hooks.fit_exe,
+            worktree,
+        ) {
             Ok(Some(path)) => Some(path),
             Ok(None) => {
                 tracing::warn!(

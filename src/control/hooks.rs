@@ -136,12 +136,13 @@ impl HookRegistry {
         session_id: &str,
         token: &str,
         fit_exe: &Path,
+        worktree: &Path,
     ) -> Result<Option<PathBuf>, String> {
         let Some(base_url) = self.base_url() else {
             return Ok(None);
         };
         let url = format!("{base_url}/api/hooks/{session_id}");
-        let settings = claude_hook_settings(fit_exe, &url, token);
+        let settings = claude_hook_settings(fit_exe, &url, token, worktree);
         fs::create_dir_all(&self.settings_dir)
             .map_err(|e| format!("hook 설정 폴더를 만들지 못했습니다: {e}"))?;
         let path = self.settings_path(session_id);
@@ -158,7 +159,14 @@ impl HookRegistry {
 }
 
 /// FIT가 claude에 넣는 hook 설정. 모든 hook은 셸 없이 `fit.exe hook <주소> <토큰>`을 실행한다.
-pub fn claude_hook_settings(fit_exe: &Path, url: &str, token: &str) -> Value {
+/// - 상태 읽기 hook(`fit hook`)과 안전장치 hook(`fit guard`, [`crate::control::guard`])을 함께 넣는다.
+pub fn claude_hook_settings(fit_exe: &Path, url: &str, token: &str, worktree: &Path) -> Value {
+    let guard = json!([{
+        "type": "command",
+        "command": fit_exe.to_string_lossy(),
+        "args": ["guard", worktree.to_string_lossy(), url, token],
+        "timeout": HOOK_TIMEOUT_SECS,
+    }]);
     let handler = json!([{
         "type": "command",
         "command": fit_exe.to_string_lossy(),
@@ -178,7 +186,10 @@ pub fn claude_hook_settings(fit_exe: &Path, url: &str, token: &str) -> Value {
     }
     hooks.insert(
         "PreToolUse".to_string(),
-        json!([{ "matcher": "AskUserQuestion", "hooks": handler }]),
+        json!([
+            { "matcher": "AskUserQuestion", "hooks": handler },
+            { "matcher": GUARDED_TOOLS, "hooks": guard },
+        ]),
     );
     hooks.insert(
         "Notification".to_string(),
@@ -187,6 +198,12 @@ pub fn claude_hook_settings(fit_exe: &Path, url: &str, token: &str) -> Value {
     );
     json!({ "hooks": hooks })
 }
+
+/// 안전장치가 검사하는 도구 (claude hook matcher).
+pub const GUARDED_TOOLS: &str = "Write|Edit|MultiEdit|NotebookEdit|Read|Bash|Glob|Grep";
+
+/// 안전장치가 막은 일을 FIT에 알릴 때 쓰는 hook 이름 (claude가 아니라 `fit guard`가 보낸다).
+pub const GUARD_BLOCKED_EVENT: &str = "FitGuardBlocked";
 
 /// hook JSON → 하네스 이벤트. 상태와 상관없는 hook이면 None.
 pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEvent> {
@@ -209,6 +226,21 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
             "질문: {}",
             question_text(&payload["tool_input"]).unwrap_or("에이전트가 선택지를 물어봤어요")
         ))),
+        GUARD_BLOCKED_EVENT => Some(AgentEvent::ToolExecuted {
+            session_id: session_id.clone(),
+            tool_call_id: payload["tool_use_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            tool_name: tool.to_string(),
+            output: format!(
+                "차단됨 — {}",
+                payload["fit_reason"].as_str().unwrap_or("안전장치 규칙")
+            ),
+            is_error: true,
+            duration_ms: 0,
+            timestamp,
+        }),
         "PostToolUse" => Some(AgentEvent::ToolExecuted {
             session_id: session_id.clone(),
             tool_call_id: payload["tool_use_id"]

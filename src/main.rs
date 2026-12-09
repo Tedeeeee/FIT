@@ -71,6 +71,10 @@ fn main() -> ExitCode {
         run_hook(&raw[1..]);
         return ExitCode::SUCCESS;
     }
+    if raw.first().map(String::as_str) == Some("guard") {
+        run_guard(&raw[1..]);
+        return ExitCode::SUCCESS;
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -122,6 +126,38 @@ fn run_hook(args: &[String]) {
     let mut body = Vec::new();
     if std::io::stdin().read_to_end(&mut body).is_ok() {
         let _ = fit::control::hooks::forward_hook(url, token, &body);
+    }
+}
+
+/// claude PreToolUse hook: 안전장치 규칙에 걸리면 거절 JSON을 stdout에 쓰고 FIT에 알린다.
+/// 인자: `<작업 폴더> [<hook 주소> <토큰>]`. 입력을 못 읽으면 막지 않는다(아무것도 안 씀).
+fn run_guard(args: &[String]) {
+    use std::io::Read;
+    let Some(worktree) = args.first() else {
+        return;
+    };
+    let mut body = Vec::new();
+    if std::io::stdin().read_to_end(&mut body).is_err() {
+        return;
+    }
+    let Ok(mut payload) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return;
+    };
+    let Some(reason) = fit::control::guard::check(&payload, std::path::Path::new(worktree)) else {
+        return;
+    };
+    let decision = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    });
+    println!("{decision}");
+    if let (Some(url), Some(token)) = (args.get(1), args.get(2)) {
+        payload["hook_event_name"] = fit::control::hooks::GUARD_BLOCKED_EVENT.into();
+        payload["fit_reason"] = reason.into();
+        let _ = fit::control::hooks::forward_hook(url, token, payload.to_string().as_bytes());
     }
 }
 
