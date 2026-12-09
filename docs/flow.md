@@ -217,5 +217,6 @@ src/
 ui/index.html             웹 관제실 화면 (바이너리에 내장)
 ui/vendor/                xterm.js 6.0.0 · addon-fit (MIT) · Pretendard 가변 글꼴 (SIL OFL 1.1), 모두 바이너리에 내장
 ui/brand/fit-mark.svg     FIT 마크 원본 (brand.rs와 같은 좌표)
+build.rs                  Windows에서 fit.exe 파일 아이콘(.ico)을 brand.rs로 그려 넣음
 tests/                    동작 명세 테스트 (한글 이름)
 ```
