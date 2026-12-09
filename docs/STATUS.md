@@ -119,6 +119,7 @@
   - 실제 확인 (claude `haiku`, 자동 모드): `rm -f …` → 터미널에 "Hook PreToolUse:Bash requires confirmation … FIT 안전장치: 사람 확인이 필요한 명령입니다" 창 → FIT `확인 필요: 승인 대기: Bash rm -f …` → No 선택 → 다음 지시 입력 → 안 읽음, 명령은 실행 안 됨
   - 알려진 한계: Claude 허락 창에서 **No**를 고르면 Claude가 턴 끝 신호(Stop hook) 없이 멈춰, 다음 지시를 칠 때까지 FIT에는 "확인 필요"로 남는다. codex는 결제 전이라 실제 확인 안 함(테스트만)
 - [x] 작업 폴더를 동시에 여러 개 만들 때 `.git/config` 잠금 충돌로 가끔 실패하던 버그 수정 (흐름 작업자 동시 시작에서 발견, `could not lock config file`): 이 프로세스 안에서는 한 번에 하나씩 만들고, 브랜치 설정 저장은 잠금이면 몇 번 다시 시도 — 흐름 테스트 15번 연속 통과 (**전체 224건 통과**)
+- [x] AI 목록 정리 (사용자 결정): 새 세션·흐름의 AI 목록에는 실제로 작업 폴더에서 일하는 **Claude Code · Codex · Antigravity** 3개만 보인다(이름도 `(터미널)` 없이 통일). 답만 하고 파일을 못 고치는 초기 어댑터(`claude-cli`·`agy-cli`·`codex-cli`)와 체험 하네스(`fit-demo`)는 목록에서 뺐다 — 작업 폴더 세션을 못 쓸 때(워크스페이스가 git 저장소가 아님 등)만 대신 나온다. 코드는 남겨 둠
 
 ### 마일스톤 4: 공용 기억
 - [ ] 벤더 중립 Project Memory 카드(마크다운, LLM Wiki) + UI 편집/삭제

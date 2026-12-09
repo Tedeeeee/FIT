@@ -128,7 +128,7 @@ impl TerminalAgentAdapter {
         let resume_executable = executable.clone();
         Self::new(
             "claude-terminal",
-            "Claude Code (터미널)",
+            "Claude Code",
             "세션마다 worktree를 만들고 claude를 진짜 터미널로 실행 (CLI가 자기 도구로 작업, 추가 API 과금 없음)",
             worktrees,
             terminals,
@@ -162,7 +162,7 @@ impl TerminalAgentAdapter {
         let resume_executable = executable.clone();
         Self::new(
             "codex-terminal",
-            "Codex (터미널)",
+            "Codex",
             "세션마다 worktree를 만들고 codex를 진짜 터미널로 실행 (구독 로그인 사용, 추가 API 과금 없음)",
             worktrees,
             terminals,

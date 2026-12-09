@@ -201,7 +201,9 @@ async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
 
     let logger = Arc::new(JsonlEventLogger::new(&config.log_dir()));
     let terminals = TerminalRegistry::new();
-    let mut adapters = config.build_adapters();
+    // 목록에는 실제로 작업 폴더에서 일하는 AI(Claude Code·Codex·Antigravity)만 보인다.
+    // 답만 하는 초기 CLI 어댑터와 체험 하네스는 작업 폴더 세션을 못 쓸 때(저장소가 아님 등)만 대신 쓴다.
+    let mut adapters = Vec::new();
     let (worktrees, hooks, projects) = match config.build_terminal_setup(terminals.clone()) {
         Ok(Some(setup)) => {
             adapters.extend(setup.adapters);
@@ -218,6 +220,9 @@ async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
             (None, None, None)
         }
     };
+    if adapters.is_empty() {
+        adapters = config.build_adapters();
+    }
     let app = web::build_app_full(
         adapters,
         logger,
