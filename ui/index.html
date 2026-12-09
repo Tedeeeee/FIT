@@ -265,6 +265,13 @@
     .bh .bn { font-family: var(--mono); font-size: 11.5px; color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .bh .bk { flex-shrink: 0; }
     .bh.original > .svg { color: var(--acc); }
+    .bh.named > .svg { color: var(--work); }
+    .bh.go { cursor: pointer; border-radius: 6px; }
+    .bh.go:hover, .bh.go.ctx-on { background: var(--hover); }
+    .bh.go:hover .bn { color: var(--text); }
+    /* 새 워크트리 만들기 창 */
+    .pop.wtc { width: 300px; }
+    .pop.wtc .pm-sub { padding: 4px 8px 8px; }
     .br-body { padding-left: 12px; }
     .s-empty { color: var(--t3); font-size: 12px; padding: 14px 8px; line-height: 1.6; }
 
@@ -776,10 +783,9 @@
         <span id="sessionOpts" class="c-opts">
           <select id="adapterSelect" title="에이전트"></select>
           <select id="modelSelect" title="모델"></select>
-          <!-- 어디서 일할지: 원본 폴더에서 바로(기본) 또는 이 세션만의 새 워크트리. (나중에: 고른 브랜치의 워크트리를 여러 세션이 같이 쓰기) -->
-          <select id="workspaceSelect" title="어디서 일할지: 프로젝트 폴더의 지금 브랜치에서 바로, 또는 이 세션만의 새 워크트리(fit/세션ID 브랜치)">
+          <!-- 어디서 일할지: 프로젝트 폴더의 지금 브랜치(기본) 또는 이름 붙인 워크트리. 마지막 "+ 새 워크트리"는 만들기 창을 연다 -->
+          <select id="workspaceSelect" title="어디서 일할지: 프로젝트 폴더의 지금 브랜치, 또는 이름 붙인 워크트리 (같은 워크트리에서 세션 여러 개가 같이 일할 수 있어요)">
             <option value="ORIGINAL">main</option>
-            <option value="WORKTREE">새 워크트리</option>
           </select>
         </span>
         <span id="flowOpts" class="c-opts" hidden></span>
@@ -810,7 +816,7 @@
     const EVENT_LABEL = {
       TurnStarted: '턴 시작', TurnRetried: '다시 시도', ToolRequested: '도구 요청', ToolBlocked: '도구 막힘',
       ToolExecuted: '도구 실행', NeedsUserInput: '확인 필요', TurnCompleted: '끝남', TurnFailed: '실패',
-      AdapterError: '실행 오류', CancelRequested: '종료', TerminalClosedWithFit: '터미널 닫힘', Resumed: '이어 감', SharedOriginal: '같은 원본 주의'
+      AdapterError: '실행 오류', CancelRequested: '종료', TerminalClosedWithFit: '터미널 닫힘', Resumed: '이어 감', SharedOriginal: '같은 폴더 주의'
     };
 
     const sessions = new Map();
@@ -1122,11 +1128,10 @@
       const flow = ui.composeMode === 'flow';
       const usesProject = current && (flow || adapterById.get(C.adapter.value)?.terminal);
       const name = usesProject ? current.name : null;
-      // 위치 드롭다운 첫 항목은 지금 체크아웃된 브랜치 이름 (분리된 HEAD면 "지금 커밋"). git이 아닌 폴더면 드롭다운을 숨긴다.
+      // 위치 드롭다운: 지금 브랜치(분리된 HEAD면 "지금 커밋") / 이름 붙인 워크트리들 / ─ / + 새 워크트리.
+      // git이 아닌 폴더면 드롭다운을 숨긴다.
       const git = isGitProject(current);
-      C.workspace.options[0].textContent = current?.branch || '지금 커밋';
-      if (!git) setSelectValue(C.workspace, 'ORIGINAL');
-      C.workspace.ddRefresh?.();
+      renderLocationOptions(current, git);
       C.workspace.closest('.dd').hidden = !adapterById.get(C.adapter.value)?.terminal || !git;
       // 오케스트레이션은 git 저장소에서만
       const flowOpt = C.mode.querySelector('option[value="flow"]');
@@ -1137,6 +1142,26 @@
       C.prompt.placeholder = flow
         ? `${name ? `${name}에서 ` : ''}여러 AI에게 나눠 맡길 목표를 적어 주세요 (예: README에 설치 방법 정리하고, 빠진 테스트 추가하기)`
         : name ? `${name}에 맡길 일을 적어 주세요` : '에이전트에게 맡길 일을 적어 주세요';
+    }
+
+    // 위치 드롭다운 항목을 프로젝트에 맞게 다시 채운다 (고른 것이 아직 있으면 그대로)
+    function renderLocationOptions(project, git) {
+      const prev = C.workspace.value;
+      const items = [['ORIGINAL', project?.branch || '지금 커밋']];
+      if (git) (project?.worktrees || []).forEach(w => items.push([`wt:${w.branch}`, w.branch]));
+      C.workspace.replaceChildren(...items.map(([v, t]) => opt(v, t)));
+      if (git && project) {
+        const sep = opt('', '──────────');
+        sep.disabled = true;
+        C.workspace.append(sep, opt('__new', '+ 새 워크트리'));
+      }
+      setSelectValue(C.workspace, items.some(([v]) => v === prev) ? prev : 'ORIGINAL');
+      C.workspacePrev = C.workspace.value;
+    }
+    // 위치를 바꾼다: 'ORIGINAL'(지금 브랜치) 또는 'wt:<브랜치>'
+    function setLocation(value) {
+      if ([...C.workspace.options].some(o => o.value === value)) setSelectValue(C.workspace, value);
+      C.workspacePrev = C.workspace.value;
     }
 
     function selectProject(id) {
@@ -1337,6 +1362,78 @@
       if (!window.ipc) pathInput.focus();
     }
 
+    // 새 워크트리 만들기 (작은 창): 브랜치 이름(필수)과 시작점(비우면 지금 브랜치).
+    // 이미 있는 브랜치면 그 브랜치를 연다. 만들면 사이드바에 묶음이 생기고 맡기기 카드 위치가 그 워크트리로 바뀐다.
+    function openWorktreeCreate(anchor, p) {
+      closePopover();
+      const pop = el('div', 'pop pm ctx wtc');
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', '새 워크트리');
+      const err = el('div', 'err');
+      err.hidden = true;
+      const field = (placeholder) => {
+        const input = el('input');
+        input.type = 'text';
+        input.spellcheck = false;
+        input.placeholder = placeholder;
+        input.oninput = () => { err.hidden = true; };
+        return input;
+      };
+      const nameInput = field('브랜치 이름 (예: login-기능)');
+      const baseInput = field(`시작점 — 비우면 지금 ${p.branch || 'HEAD'}`);
+      const make = button('btn sm acc', '만들기', async () => {
+        const name = nameInput.value.trim();
+        if (!name) { err.textContent = '브랜치 이름을 적어 주세요.'; err.hidden = false; nameInput.focus(); return; }
+        make.disabled = true;
+        try {
+          const created = await postJson(`/api/projects/${encodeURIComponent(p.id)}/worktrees`, 'POST', { name, base: baseInput.value.trim() || undefined });
+          closePopover();
+          await loadProjects();
+          chooseProject(p.id);
+          setLocation(`wt:${created.branch}`);
+          toast(`워크트리를 만들었어요: ${created.branch}. 이제 여기서 맡긴 일은 이 워크트리에서 해요.`);
+        } catch (e) {
+          err.textContent = e.message;
+          err.hidden = false;
+          make.disabled = false;
+        }
+      });
+      [nameInput, baseInput].forEach(input => {
+        input.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); make.click(); } };
+      });
+      const sub = el('div', 'pm-sub');
+      const row = el('div', 'r');
+      row.append(baseInput, make);
+      sub.append(nameInput, row, el('div', 'pv', '이미 있는 브랜치면 그 브랜치를 열어요. 같은 워크트리에서 세션 여러 개가 같이 일할 수 있어요.'));
+      pop.append(el('div', 'pm-lb', `${p.name} · 새 워크트리`), sub, err);
+      document.body.appendChild(pop);
+      const r = anchor.getBoundingClientRect();
+      pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8))}px`;
+      pop.style.top = `${Math.max(8, Math.min(r.bottom + 6, window.innerHeight - pop.offsetHeight - 8))}px`;
+      popOpen = { el: pop, anchor, ctx: true };
+      nameInput.focus();
+    }
+
+    // 이름 붙인 워크트리 정리: 폴더를 지운다 (브랜치도 지우기는 합치지 않은 커밋이 있으면 서버가 브랜치를 남긴다).
+    // 그 폴더에서 도는 세션이 있거나 커밋 안 한 변경이 있으면 서버가 거절한다.
+    async function removeNamedWorktree(p, w, deleteBranch) {
+      const ok = await confirmDialog({
+        title: deleteBranch ? '워크트리를 정리하고 브랜치도 지울까요?' : '워크트리를 정리할까요?',
+        body: deleteBranch
+          ? `폴더를 지우고 브랜치도 지워요.\n폴더: ${w.path}\n브랜치: ${w.branch}\n합치지 않은 커밋이 있으면 브랜치는 남겨요.`
+          : `폴더를 지워요. 브랜치와 커밋은 그대로 남아요.\n폴더: ${w.path}\n브랜치: ${w.branch}`,
+        okLabel: '정리하기',
+        danger: deleteBranch
+      });
+      if (!ok) return;
+      try {
+        const res = await postJson(`/api/projects/${encodeURIComponent(p.id)}/worktrees/remove`, 'POST', { branch: w.branch, deleteBranch });
+        toast(res.message || `워크트리를 정리했어요: ${w.branch}`);
+        if (C.workspace.value === `wt:${w.branch}`) setLocation('ORIGINAL');
+      } catch (e) { toast(e.message, true); }
+      await loadProjects();
+    }
+
     // 새 폴더를 만들 기본 위치: 기본 프로젝트가 있는 폴더의 상위 (예: C:\fit → C:\)
     function defaultCreateParent() {
       const base = projectById(projects.defaultId)?.path || '';
@@ -1428,7 +1525,8 @@
     function projectMenu(e, head, p, open, toggle) {
       openContextMenu(e, head, p.name, [
         { label: '새 세션 시작', icon: 'plus', run: () => chooseProject(p.id) },
-        flowsAvailable && { label: '새 오케스트레이션', icon: 'flow', run: () => { setComposeMode('flow'); chooseProject(p.id); } },
+        flowsAvailable && isGitProject(p) && { label: '새 오케스트레이션', icon: 'flow', run: () => { setComposeMode('flow'); chooseProject(p.id); } },
+        isGitProject(p) && { label: '새 워크트리', icon: 'branch', run: () => openWorktreeCreate(head, p) },
         '-',
         { label: open ? '접기' : '펼치기', icon: open ? 'right' : 'down', run: toggle },
         { label: '경로 복사', icon: 'folders', run: () => copyText(p.path, '프로젝트 경로를 복사했어요') },
@@ -1505,8 +1603,9 @@
           // 터미널 세션만 프로젝트(저장소)를 쓴다. 비우면 서버가 기본 프로젝트로 채운다.
           projectId: adapterById.get(C.adapter.value)?.terminal ? (currentProject()?.id || undefined) : undefined,
           model: C.model.value,
-          // 어디서 일할지: git 프로젝트의 터미널 세션만. 안 보내면 서버가 프로젝트 폴더에서 바로 한다.
-          workspace: adapterById.get(C.adapter.value)?.terminal && isGitProject(currentProject()) ? C.workspace.value : undefined,
+          // 어디서 일할지: 이름 붙인 워크트리를 골랐으면 그 브랜치 (git 프로젝트의 터미널 세션만). 안 보내면 프로젝트 폴더에서 바로.
+          worktree: adapterById.get(C.adapter.value)?.terminal && isGitProject(currentProject()) && C.workspace.value.startsWith('wt:')
+            ? C.workspace.value.slice(3) : undefined,
           prompt,
           autonomyLevel: C.presetAutonomy || undefined
         });
@@ -1768,6 +1867,12 @@
       const cnt = el('span', `cnt${needs ? ' acc' : ''}`, needs ? String(needs) : working ? `${working} 작업 중` : items.length ? String(items.length) : '');
       if (needs) cnt.title = `내 차례 ${needs}건`;
       head.appendChild(cnt);
+      if (isGitProject(p)) {
+        const add = button('new', null, (e) => openWorktreeCreate(e.currentTarget, p), 'plus');
+        add.title = '새 워크트리';
+        add.setAttribute('aria-label', `${p.name}에 새 워크트리`);
+        head.appendChild(add);
+      }
       if (p.id !== projects.defaultId) {
         const rm = button('new rm', null, () => removeProject(p), 'x');
         rm.title = '목록에서 빼기 (저장소와 워크트리는 그대로)';
@@ -1801,15 +1906,20 @@
           if (new Date(at) > new Date(g.at)) g.at = at;
           g.rows.push(row);
         };
+        const project = projectById(key);
+        // 이름 붙인 워크트리는 세션이 없어도 묶음을 보여 준다 (그 안의 세션은 같은 브랜치 묶음으로 모인다)
+        (project?.worktrees || []).forEach(w => groups.set(`o:${w.branch}`, { key: `o:${w.branch}`, name: w.branch, kind: 'named', at: 0, rows: [], wt: w }));
         active.forEach(s => put(sessionBranch(s), s.updatedAt, () => sideRow(s)));
         [...flows.values()].filter(f => f.projectId === key && !isFinished(f))
           .sort((a, b) => Number(isGate(b)) - Number(isGate(a)) || new Date(b.updatedAt) - new Date(a.updatedAt))
           .forEach(f => put(flowBranch(f), f.updatedAt, () => flowRow(f)));
-        const rank = { original: 0, worktree: 1, flow: 2 };
-        [...groups.values()].sort((a, b) => rank[a.kind] - rank[b.kind] || new Date(b.at) - new Date(a.at)).forEach(g => {
+        // 지금 브랜치(main) → 다른 원본 브랜치 → 이름 붙인 워크트리(이름 순) → fit/… 세션 워크트리 → 오케스트레이션
+        const rank = (g) => (g.kind === 'original' ? (g.name === project?.branch ? 0 : 1) : { named: 2, worktree: 3, flow: 4 }[g.kind]);
+        [...groups.values()].sort((a, b) => rank(a) - rank(b)
+          || (a.kind === 'named' ? a.name.localeCompare(b.name) : new Date(b.at) - new Date(a.at))).forEach(g => {
           const body = el('div', 'br-body');
           g.rows.forEach(r => body.appendChild(r()));
-          box.append(branchHead(g), body);
+          box.append(branchHead(g, project), body);
         });
       }
       // 지난 세션: 끝난 세션 + 끝난 오케스트레이션 (최근 것부터)
@@ -1840,12 +1950,31 @@
       return { key: `f:${name}`, name, kind: 'flow' };
     }
     const BRANCH_KIND = { original: '원본', worktree: '워크트리', flow: '오케스트레이션' };
-    function branchHead(g) {
+    // 브랜치 묶음 줄. 지금 브랜치·이름 붙인 워크트리 줄을 누르면 그 프로젝트를 고르고 맡기기 카드 위치를 그 브랜치로 바꾼다.
+    // 오른쪽 클릭: 여기서 새 세션 · 경로 복사 · (FIT가 만든 워크트리면) 정리하기 / 정리하고 브랜치도 지우기
+    function branchHead(g, project) {
       const h = el('div', `bh ${g.kind}`);
       h.append(icon(g.name === '이 폴더' ? 'folders' : 'branch'), el('span', 'bn', g.name));
       // 옆 글자는 오케스트레이션만 (원본 브랜치·워크트리는 이름으로 구분된다)
       if (g.kind === 'flow') h.appendChild(el('span', 'bk', BRANCH_KIND[g.kind]));
-      h.title = `${g.name} · ${BRANCH_KIND[g.kind]}`;
+      const loc = g.kind === 'named' ? `wt:${g.name}` : g.kind === 'original' && project && g.name === (project.branch || '지금 커밋') ? 'ORIGINAL' : null;
+      h.title = loc ? `${g.name} · 누르면 여기서 새 일을 맡겨요` : `${g.name} · ${BRANCH_KIND[g.kind]}`;
+      if (loc) {
+        h.classList.add('go');
+        h.setAttribute('role', 'button');
+        h.tabIndex = 0;
+        const go = () => { chooseProject(project.id); setLocation(loc); };
+        h.onclick = go;
+        h.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+        h.oncontextmenu = (e) => openContextMenu(e, h, g.name, [
+          { label: '여기서 새 세션', icon: 'plus', run: go },
+          (g.wt?.path || (g.kind === 'original' && project.path)) && { label: '폴더 경로 복사', icon: 'folders', run: () => copyText(g.wt?.path || project.path, '폴더 경로를 복사했어요') },
+          { label: '브랜치 이름 복사', icon: 'branch', run: () => copyText(g.name, '브랜치 이름을 복사했어요') },
+          '-',
+          g.wt?.managed && { label: '정리하기 — 브랜치는 남김', icon: 'archive', run: () => removeNamedWorktree(project, g.wt, false) },
+          g.wt?.managed && { label: '정리하고 브랜치도 지우기', icon: 'trash', danger: true, run: () => removeNamedWorktree(project, g.wt, true) }
+        ], `b:${project.id}:${g.name}`);
+      }
       return h;
     }
 
@@ -2234,7 +2363,7 @@
       else if (s.status === 'CANCELLED') say = s.attentionReason;
       if (say) card.appendChild(el('div', `say ${sayCls}`, say));
       if (s.logs.some(l => l.eventType === 'SharedOriginal') && s.status !== 'DONE' && s.status !== 'CANCELLED') {
-        card.appendChild(el('div', 'warn-s', '같은 원본 폴더에서 다른 세션도 돌고 있어요'));
+        card.appendChild(el('div', 'warn-s', '같은 폴더에서 다른 세션도 돌고 있어요'));
       }
       if (diffStatWanted(s, w)) card.appendChild(diffStatNode(s));
       const todo = sessionTodo(s, w);
@@ -2523,12 +2652,12 @@
         bar.append(icon('stop'), el('div', 'tx', s.attentionReason));
         parts.push(bar);
       }
-      // 같은 원본 폴더에서 다른 세션도 돌고 있으면 눈에 띄게 (같은 파일을 고치면 서로 덮어쓸 수 있다)
+      // 같은 폴더(원본 또는 이름 붙인 워크트리)에서 다른 세션도 돌고 있으면 눈에 띄게 (같은 파일을 고치면 서로 덮어쓸 수 있다)
       const shared = s.logs.find(l => l.eventType === 'SharedOriginal');
       if (shared && s.status !== 'DONE' && s.status !== 'CANCELLED') {
         const bar = el('div', 'bar warn');
         const tx = el('div', 'tx');
-        tx.append(el('b', null, '같은 원본 폴더'), shared.summary);
+        tx.append(el('b', null, '같은 폴더'), shared.summary);
         bar.append(icon('alert'), tx);
         parts.push(bar);
       }
@@ -3666,6 +3795,16 @@
         mode: $('modeSelect'), sessionOpts: $('sessionOpts'), flowOpts: $('flowOpts'), flowRoles: $('flowRoles')
       });
       [C.mode, C.adapter, C.model, C.workspace].forEach(enhanceSelect);
+      // "+ 새 워크트리"를 고르면 만들기 창을 열고, 위치는 고르기 전으로 돌려 둔다
+      C.workspace.onchange = () => {
+        if (C.workspace.value === '__new') {
+          setSelectValue(C.workspace, C.workspacePrev || 'ORIGINAL');
+          const p = currentProject();
+          if (p) openWorktreeCreate(C.workspace.closest('.dd'), p);
+          return;
+        }
+        C.workspacePrev = C.workspace.value;
+      };
       ui.composeMode = 'session';
       C.mode.closest('.dd').hidden = true; // 흐름을 쓸 수 있는지 알면 보인다
       C.mode.onchange = () => { setComposeMode(C.mode.value); C.prompt.focus(); };
