@@ -214,6 +214,6 @@ src/
     terminal.rs           PTY 터미널 · 터미널 보관소 (6-2절)
     adapter/terminal.rs   터미널 세션 어댑터 (claude-terminal)
 ui/index.html             웹 관제실 화면 (바이너리에 내장)
-ui/vendor/                xterm.js 6.0.0 · addon-fit (MIT, 바이너리에 내장)
+ui/vendor/                xterm.js 6.0.0 · addon-fit (MIT) · Pretendard 가변 글꼴 (SIL OFL 1.1), 모두 바이너리에 내장
 tests/                    동작 명세 테스트 (한글 이름)
 ```

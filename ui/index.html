@@ -7,7 +7,17 @@
   <link rel="stylesheet" href="/vendor/xterm.css">
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/addon-fit.js"></script>
+  <link rel="preload" href="/vendor/pretendard-variable.woff2" as="font" type="font/woff2" crossorigin>
   <style>
+    /* 화면 글꼴: 바이너리에 내장한 Pretendard 가변 글꼴 (SIL OFL 1.1) */
+    @font-face {
+      font-family: "Pretendard Variable";
+      font-weight: 45 920;
+      font-style: normal;
+      font-display: swap;
+      src: url("/vendor/pretendard-variable.woff2") format("woff2-variations"),
+           url("/vendor/pretendard-variable.woff2") format("woff2");
+    }
     /* 색은 따뜻한 짙은 회색 + 주황 하나. 주황은 "내 차례"(사람이 필요한 것)에만 쓴다. */
     :root {
       --bg: #0F0E0D;

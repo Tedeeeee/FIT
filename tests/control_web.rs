@@ -121,6 +121,29 @@ async fn 루트_경로와_index_html은_로컬_웹_관제실_html_페이지를_�
 }
 
 #[tokio::test]
+async fn 화면_글꼴_pretendard를_내장해_woff2로_제공하고_화면이_그_글꼴을_쓴다() {
+    let app = app();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/vendor/pretendard-variable.woff2")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "font/woff2");
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.starts_with(b"wOF2"), "woff2 파일 머리말이어야 함");
+    assert!(bytes.len() > 1_000_000, "가변 글꼴 전체가 들어 있어야 함");
+
+    let page = call(&app, Method::GET, "/", None).await;
+    assert!(page.text.contains("/vendor/pretendard-variable.woff2"));
+}
+
+#[tokio::test]
 async fn 등록된_어댑터_목록은_체험_하네스와_claude_agy_codex_구독_cli_어댑터를_등록_순서대로_돌려준다()
  {
     let reply = call(&app(), Method::GET, "/api/adapters", None).await;
