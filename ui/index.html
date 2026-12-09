@@ -232,15 +232,35 @@
     .gh.acc { color: var(--acc); }
     .gh.fail { color: var(--fail); }
     .gh .svg { width: 12px; height: 12px; margin-left: auto; }
-    .row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 1px 8px; align-items: center; padding: 6px; border-radius: 7px; width: 100%; text-align: left; }
+    /* 사이드바 세션 줄: 한 줄 — [상태] [에이전트] 제목 … [시간]. 자세한 상태는 마우스를 올리면 */
+    .row { display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 6px; border-radius: 6px; width: 100%; text-align: left; font-size: 12.5px; }
     .row:hover { background: var(--hover); }
     .row.sel { background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-2); }
-    .row .t { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .row .tm { font-size: 11px; color: var(--t3); font-variant-numeric: tabular-nums; }
-    .row .sb { grid-column: 2 / 4; font-size: 11.5px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .row .sb.acc { color: var(--acc); }
-    .row .sb.fail { color: var(--fail); }
+    .row .t { flex: 1; min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row .tm { font-size: 11px; color: var(--t3); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+    .row .ai { width: 14px; height: 14px; display: grid; place-items: center; flex-shrink: 0; }
+    .row .ai > svg { display: block; }
+    .row .ai.fl .svg { width: 13px; height: 13px; color: var(--t2); }
     .row.dim .t { color: var(--t2); }
+    .row.unread .t { font-weight: 700; color: var(--text); }
+    .row.acc .t { color: var(--acc); font-weight: 600; }
+    /* 상태 아이콘: 작업 중(돌아감) · 내 차례(주황) · 실패(빨강) · 안 읽음(점) · 완료(체크) · 종료(네모) */
+    .sti { width: 12px; height: 12px; flex-shrink: 0; display: grid; place-items: center; }
+    .sti::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--line-2); box-sizing: border-box; }
+    .sti.acc::before { width: 8px; height: 8px; background: var(--acc); box-shadow: 0 0 0 3px var(--acc-bg); }
+    .sti.fail::before { width: 7px; height: 7px; background: var(--fail); }
+    .sti.unread::before { width: 7px; height: 7px; background: var(--text); }
+    .sti.work::before { width: 10px; height: 10px; background: transparent; border: 1.5px solid var(--work); border-top-color: transparent; animation: spin 0.9s linear infinite; }
+    .sti.done::before { display: none; }
+    .sti.done .svg { width: 11px; height: 11px; color: var(--t3); }
+    .sti.stop::before { width: 6px; height: 6px; border-radius: 1.5px; background: var(--t3); }
+    /* 프로젝트 안 브랜치 줄 (원본 브랜치 · 워크트리 · 오케스트레이션) */
+    .bh { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 6px; color: var(--t3); font-size: 11.5px; min-width: 0; }
+    .bh > .svg { width: 12px; height: 12px; flex-shrink: 0; }
+    .bh .bn { font-family: var(--mono); font-size: 11.5px; color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .bh .bk { flex-shrink: 0; }
+    .bh.original > .svg { color: var(--acc); }
+    .br-body { padding-left: 12px; }
     .s-empty { color: var(--t3); font-size: 12px; padding: 14px 8px; line-height: 1.6; }
 
     /* 프로젝트 나무 */
@@ -249,7 +269,7 @@
     .sec .add:hover { background: var(--hover); color: var(--text); }
     .sec .add .svg { width: 14px; height: 14px; }
     .proj { margin-bottom: 2px; }
-    .proj-h { display: flex; align-items: center; gap: 6px; width: 100%; height: 32px; padding: 0 4px 0 2px; border-radius: 7px; cursor: pointer; user-select: none; }
+    .proj-h { display: flex; align-items: center; gap: 6px; width: 100%; height: 26px; padding: 0 4px 0 2px; border-radius: 6px; cursor: pointer; user-select: none; }
     .proj-h:hover { background: var(--hover); }
     .proj-h.cur { background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-2); }
     /* 접기·펼치기는 왼쪽 화살표만. 줄의 나머지를 누르면 그 프로젝트에서 새 일을 시작한다. */
@@ -269,8 +289,8 @@
     .proj-h .new .svg { width: 14px; height: 14px; }
     .proj-h .new.rm:hover { background: var(--fail-bg); color: var(--fail); }
     .proj-h .new.rm .svg { width: 12px; height: 12px; }
-    .proj-body { padding-left: 14px; margin-left: 11px; border-left: 1px solid var(--line); }
-    .past { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 6px; border-radius: 6px; color: var(--t3); font-size: 11.5px; font-weight: 600; text-align: left; }
+    .proj-body { padding-left: 8px; margin-left: 10px; border-left: 1px solid var(--line); }
+    .past { display: flex; align-items: center; gap: 6px; width: 100%; height: 26px; padding: 0 6px; border-radius: 6px; color: var(--t3); font-size: 11.5px; font-weight: 600; text-align: left; }
     .past:hover { background: var(--hover); color: var(--t2); }
     .past .svg { width: 12px; height: 12px; margin-left: auto; }
 
@@ -369,6 +389,10 @@
     .bar.fail > .svg { color: var(--fail); }
     .bar.note { border: 1px solid var(--line); background: var(--panel); color: var(--t2); max-height: 120px; overflow-y: auto; align-items: flex-start; }
     .bar.note > .svg { color: var(--t3); }
+    .bar.warn { border: 1px solid rgba(227, 179, 65, 0.4); background: rgba(227, 179, 65, 0.08); }
+    .bar.warn > .svg { color: #E3B341; }
+    .changes-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .orig-note { padding: 8px 14px; border-bottom: 1px solid var(--line); color: var(--t2); font-size: 12px; line-height: 1.5; flex-shrink: 0; }
     .tabs { display: flex; gap: 22px; padding: 0 22px; margin-top: 14px; border-bottom: 1px solid var(--line); }
     /* 세션 화면 위(제목·단추·알림 막대)와 아래(터미널 + 옆 칸) 사이 줄 */
     .sess-top { padding-bottom: 14px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
@@ -454,6 +478,7 @@
     .tl-i .sm { white-space: pre-wrap; word-break: break-word; color: var(--text); }
     .tl-i.err .k { background: var(--fail); } .tl-i.err .ty { color: var(--fail); }
     .tl-i.ask .k { background: var(--acc); } .tl-i.ask .ty { color: var(--acc); }
+    .tl-i.warn .k { background: #E3B341; } .tl-i.warn .ty { color: #E3B341; }
 
     /* ---------- 작업 폴더 화면 ---------- */
 
@@ -517,7 +542,6 @@
     .ag.flow .svg { width: 13px; height: 13px; stroke-width: 2; }
     .ag.flow.big .svg { width: 20px; height: 20px; }
     .ag.flow.acc { color: var(--acc); background: var(--acc-bg); box-shadow: inset 0 0 0 1px var(--acc-line); }
-    .row.flow .sb .n { color: var(--t3); }
 
     /* 흐름 화면 틀: 위(제목·단계) 고정 + 가운데 스크롤 + 아래 결정 막대 고정 */
     .flv { flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -740,6 +764,11 @@
         <span id="sessionOpts" class="c-opts">
           <select id="adapterSelect" title="에이전트"></select>
           <select id="modelSelect" title="모델"></select>
+          <!-- 어디서 일할지: 원본 폴더에서 바로(기본) 또는 이 세션만의 새 워크트리. (나중에: 고른 브랜치의 워크트리를 여러 세션이 같이 쓰기) -->
+          <select id="workspaceSelect" title="어디서 일할지: 원본 폴더에서 바로, 또는 이 세션만의 새 워크트리(fit/세션ID 브랜치)">
+            <option value="ORIGINAL">원본에서</option>
+            <option value="WORKTREE">새 워크트리</option>
+          </select>
         </span>
         <span id="flowOpts" class="c-opts" hidden></span>
         <span id="composerError" class="c-err"></span>
@@ -769,7 +798,7 @@
     const EVENT_LABEL = {
       TurnStarted: '턴 시작', TurnRetried: '다시 시도', ToolRequested: '도구 요청', ToolBlocked: '도구 막힘',
       ToolExecuted: '도구 실행', NeedsUserInput: '확인 필요', TurnCompleted: '끝남', TurnFailed: '실패',
-      AdapterError: '실행 오류', CancelRequested: '종료', TerminalClosedWithFit: '터미널 닫힘', Resumed: '이어 감'
+      AdapterError: '실행 오류', CancelRequested: '종료', TerminalClosedWithFit: '터미널 닫힘', Resumed: '이어 감', SharedOriginal: '같은 원본 주의'
     };
 
     const sessions = new Map();
@@ -925,6 +954,17 @@
       return adapterById.get(s.adapterId)?.models?.length ? 'CLI 기본 모델' : null;
     }
     function isTerminalSession(s) { return Boolean(adapterById.get(s.adapterId)?.terminal); }
+    // 원본 폴더에서 바로 일하는 세션 (단일 세션 기본). 아니면 세션 전용 워크트리(fit/<세션ID>)
+    function isOriginal(s) { return s.workspace === 'ORIGINAL'; }
+    // 터미널이 살아 있는지: 서버가 알려 주면(running) 그것, 아니면 워크트리 상태로 대신한다.
+    function terminalAlive(s) { return typeof s.running === 'boolean' ? s.running : Boolean(worktreeOf(s)?.running); }
+    // 세션의 워크트리. 원본 세션은 워크트리가 없다 (버리기·남기기 없음)
+    function worktreeOf(s) { return s && !isOriginal(s) ? worktrees.get(s.id) || null : null; }
+    // 끝난 터미널 세션을 같은 곳에서 다시 열 수 있는지 (원본이면 늘, 워크트리면 폴더가 남아 있을 때)
+    function canResume(s) {
+      if (!isTerminalSession(s) || s.status === 'WORKING' || s.status === 'NEEDS_REVIEW' || terminalAlive(s)) return false;
+      return isOriginal(s) || Boolean(worktreeOf(s)?.exists);
+    }
     function lastLog(s) { return s.logs?.length ? s.logs[s.logs.length - 1].summary : ''; }
     // ---------- 프로젝트 (여러 저장소) ----------
     // 서버(/api/projects)가 터미널 세션을 띄울 수 있는 저장소 목록을 준다. 지금 고른 프로젝트는 이 PC에 기억해 둔다.
@@ -932,7 +972,6 @@
     function projectById(id) { return projects.list.find(p => p.id === id) || null; }
     function currentProject() { return projectById(ui.projectId) || projectById(projects.defaultId) || projects.list[0] || null; }
     function repoName() { return currentProject()?.name || null; }
-    function multiProject() { return projects.list.length > 1; }
     // 오른쪽 화면(홈·흐름·작업 폴더)은 고른 프로젝트의 공간: 그 프로젝트의 세션·흐름·작업 폴더만 보여 준다.
     // 프로젝트가 없으면(터미널 세션이 꺼진 서버) 전부. 다른 프로젝트의 내 차례는 사이드바 프로젝트 줄 숫자로 보인다.
     function scopeProject() { return projects.list.length ? currentProject() : null; }
@@ -950,11 +989,6 @@
       return d;
     }
     function projectNameOf(s) { return s.projectId ? (projectById(s.projectId)?.name || s.projectId) : null; }
-    // 프로젝트가 여럿이면 목록 한 줄 설명 앞에 프로젝트 이름을 붙인다.
-    function withProject(s, text) {
-      const name = multiProject() ? projectNameOf(s) : null;
-      return name ? [name, text].filter(Boolean).join(' · ') : text;
-    }
     function sortedSessions() {
       return [...sessions.values()].sort((a, b) =>
         (STATUS_ORDER[a.status] ?? 99) - (STATUS_ORDER[b.status] ?? 99) || new Date(b.updatedAt) - new Date(a.updatedAt));
@@ -963,9 +997,9 @@
       return sortedSessions().filter(s => statuses.includes(s.status));
     }
 
-    // 한 줄 설명: 사이드바·홈 목록에서 세션 제목 아래에 붙는 말. "지금 어떤 상태인지 · 작업 폴더에 뭐가 남았는지"
+    // 한 줄 설명: 사이드바·홈 목록에서 세션 제목 아래에 붙는 말. "지금 어떤 상태인지 · 워크트리에 뭐가 남았는지"
     function sessionLine(s) {
-      const w = worktrees.get(s.id);
+      const w = worktreeOf(s);
       const withFolder = (head) => ({ text: [head, worktreeText(w)].filter(Boolean).join(' · '), cls: '' });
       switch (s.status) {
         case 'NEEDS_REVIEW': return { text: s.attentionReason || '확인이 필요해요', cls: 'acc' };
@@ -974,7 +1008,7 @@
         case 'UNREAD':
         case 'DONE':
           // 답을 끝냈어도 터미널이 살아 있으면 CLI가 다음 지시를 기다린다.
-          return w?.running ? { text: '답 완료 · 다음 지시 기다림', cls: '' } : withFolder('답 완료');
+          return terminalAlive(s) ? { text: '답 완료 · 다음 지시 기다림', cls: '' } : withFolder('답 완료');
         case 'CANCELLED': return withFolder(closedByFit(s) ? 'FIT를 다시 켜서 꺼짐' : '종료됨');
         default: return withFolder('');
       }
@@ -1093,7 +1127,7 @@
       closePopover();
       const ok = await confirmDialog({
         title: '프로젝트를 목록에서 뺄까요?',
-        body: `${p.name}\n${p.path}\n\n저장소와 이미 만든 작업 폴더는 지우지 않아요. 다시 추가하면 그대로 쓸 수 있어요.`,
+        body: `${p.name}\n${p.path}\n\n저장소와 이미 만든 워크트리는 지우지 않아요. 다시 추가하면 그대로 쓸 수 있어요.`,
         okLabel: '빼기'
       });
       if (!ok) return;
@@ -1338,23 +1372,23 @@
 
     // 세션 줄 메뉴: 세션 화면 위 단추와 같은 조건으로 보인다.
     function sessionMenu(e, row, s) {
-      const w = worktrees.get(s.id);
+      const w = worktreeOf(s);
       const terminal = isTerminalSession(s);
       const live = s.status === 'WORKING' || s.status === 'NEEDS_REVIEW';
       openContextMenu(e, row, s.title, [
         { label: '열기', icon: terminal ? 'terminal' : 'list', run: () => openSession(s.id, terminal ? 'terminal' : undefined) },
-        terminal && w && { label: '변경 사항 보기', icon: 'diff', run: () => openSession(s.id, 'changes') },
+        terminal && (w || isOriginal(s)) && { label: '변경 사항 보기', icon: 'diff', run: () => openSession(s.id, 'changes') },
         terminal && { label: '기록 보기', icon: 'list', run: () => openSession(s.id, 'log') },
         '-',
         s.status === 'UNREAD' && { label: '읽음 처리', icon: 'check', run: () => sessionAction(s.id, 'read') },
-        terminal && !live && w?.exists && !w.running && { label: '이어 가기', icon: 'play', run: () => { openSession(s.id); resumeSession(s.id); } },
+        canResume(s) && { label: '이어 가기', icon: 'play', run: () => { openSession(s.id); resumeSession(s.id); } },
         '-',
-        w?.exists && { label: '작업 폴더 경로 복사', icon: 'folders', run: () => copyText(w.path, '작업 폴더 경로를 복사했어요') },
-        w && { label: '브랜치 이름 복사', icon: 'branch', run: () => copyText(w.branch, '브랜치 이름을 복사했어요') },
+        (w?.exists ? w.path : s.workspacePath) && { label: '폴더 경로 복사', icon: 'folders', run: () => copyText(w?.exists ? w.path : s.workspacePath, '폴더 경로를 복사했어요') },
+        (w?.branch || s.branch) && { label: '브랜치 이름 복사', icon: 'branch', run: () => copyText(w?.branch || s.branch, '브랜치 이름을 복사했어요') },
         '-',
         w && !w.running && w.exists && { label: '남기기', icon: 'keep', run: () => worktreeAction(s.id, 'keep') },
         w && !w.running && { label: '버리기', icon: 'trash', danger: true, run: () => worktreeAction(s.id, 'discard') },
-        live || w?.running
+        live || terminalAlive(s)
           ? { label: '종료', icon: 'stop', danger: true, run: () => cancelSession(s.id) }
           : { label: '목록에서 빼기', icon: 'archive', run: () => removeSession(s.id) }
       ], `s:${s.id}`);
@@ -1441,6 +1475,8 @@
           // 터미널 세션만 프로젝트(저장소)를 쓴다. 비우면 서버가 기본 프로젝트로 채운다.
           projectId: adapterById.get(C.adapter.value)?.terminal ? (currentProject()?.id || undefined) : undefined,
           model: C.model.value,
+          // 어디서 일할지: 터미널 세션만. 안 보내면 서버가 원본으로 한다.
+          workspace: adapterById.get(C.adapter.value)?.terminal ? C.workspace.value : undefined,
           prompt,
           autonomyLevel: C.presetAutonomy || undefined
         });
@@ -1469,9 +1505,9 @@
       const ok = await confirmDialog({
         title: '세션을 종료할까요?',
         body: finished
-          ? `${adapterName(s)}가 터미널에서 다음 말을 기다리고 있어요. 종료하면 터미널이 닫히고, 결과와 작업 폴더·바꾼 파일은 그대로 남아요.\n나중에 이어 가기로 다시 열 수 있어요.`
+          ? `${adapterName(s)}가 터미널에서 다음 말을 기다리고 있어요. 종료하면 터미널이 닫히고, 결과와 바꾼 파일은 그대로 남아요.\n나중에 이어 가기로 다시 열 수 있어요.`
           : isTerminalSession(s)
-            ? '터미널과 그 안의 CLI를 끝내요. 작업 폴더와 지금까지 바꾼 파일은 그대로 남아요.\n나중에 이어 가기로 다시 열 수 있어요.'
+            ? '터미널과 그 안의 CLI를 끝내요. 지금까지 바꾼 파일은 그대로 남아요.\n나중에 이어 가기로 다시 열 수 있어요.'
             : '진행 중인 작업을 끝내요. 이 세션은 다시 이어서 할 수 없어요.',
         okLabel: '종료'
       });
@@ -1494,18 +1530,21 @@
       render();
     }
 
-    // 세션 줄만 목록에서 뺀다. 작업 폴더·브랜치는 남는다.
+    // 세션 줄만 목록에서 뺀다. 바꾼 파일(원본 폴더)이나 워크트리·브랜치는 남는다.
     async function removeSession(id) {
+      const hasWorktree = Boolean(worktreeOf(sessions.get(id)));
       const ok = await confirmDialog({
         title: '목록에서 뺄까요?',
-        body: `세션 줄과 기록만 지워요.\n작업 폴더와 브랜치 fit/${id}는 그대로 남아서, 작업 폴더 화면에서 남기거나 버릴 수 있어요.`,
+        body: hasWorktree
+          ? `세션 줄과 기록만 지워요.\n워크트리와 브랜치 fit/${id}는 그대로 남아서, 홈의 "정리할 워크트리"에서 남기거나 버릴 수 있어요.`
+          : '세션 줄과 기록만 지워요. 바꾼 파일은 그대로예요.',
         okLabel: '목록에서 빼기'
       });
       if (!ok) return;
       try {
         await postJson(`/api/sessions/${encodeURIComponent(id)}`, 'DELETE');
         forgetSession(id);
-        toast('목록에서 뺐어요. 작업 폴더는 남아 있어요.');
+        toast(hasWorktree ? '목록에서 뺐어요. 워크트리는 남아 있어요.' : '목록에서 뺐어요.');
       } catch (e) { toast(e.message, true); }
     }
 
@@ -1520,8 +1559,8 @@
     async function worktreeAction(id, action) {
       if (action === 'discard') {
         const ok = await confirmDialog({
-          title: '작업 폴더를 버릴까요?',
-          body: `작업 폴더와 브랜치 fit/${id}를 모두 지워요.\n커밋했든 안 했든 그 안의 변경은 되돌릴 수 없어요. 원본 저장소는 그대로예요.`,
+          title: '워크트리를 버릴까요?',
+          body: `워크트리와 브랜치 fit/${id}를 모두 지워요.\n커밋했든 안 했든 그 안의 변경은 되돌릴 수 없어요. 원본 저장소는 그대로예요.`,
           okLabel: '버리기',
           danger: true
         });
@@ -1531,10 +1570,10 @@
         const body = await postJson(`/api/worktrees/${encodeURIComponent(id)}/${action}`);
         if (action === 'keep') {
           toast(body.committed
-            ? `변경을 브랜치 ${body.branch}에 커밋하고 작업 폴더를 정리했어요. 합치기(merge)는 직접 하면 돼요.`
-            : `남길 변경이 없어서 커밋 없이 작업 폴더만 정리했어요. 브랜치 ${body.branch}는 남아 있어요.`);
+            ? `변경을 브랜치 ${body.branch}에 커밋하고 워크트리를 정리했어요. 합치기(merge)는 직접 하면 돼요.`
+            : `남길 변경이 없어서 커밋 없이 워크트리만 정리했어요. 브랜치 ${body.branch}는 남아 있어요.`);
         } else {
-          toast(`작업 폴더와 브랜치 fit/${id}를 지웠어요.`);
+          toast(`워크트리와 브랜치 fit/${id}를 지웠어요.`);
         }
       } catch (e) { toast(e.message, true); }
       diffCache.delete(id);
@@ -1639,7 +1678,7 @@
         nav.appendChild(b);
       };
       // 맨 위 메뉴는 홈 하나. 오케스트레이션은 프로젝트 아래(돌고 있는 것은 맨 위, 끝난 것은 지난 세션),
-      // 작업 폴더는 홈 세션 줄의 정리하기와 "정리할 폴더"에서 정리한다.
+      // 워크트리는 홈 세션 줄의 정리하기와 "정리할 워크트리"에서 정리한다.
       navItem('home', '홈', 'home', scopedTurn, true);
 
       // 프로젝트 나무: 프로젝트(저장소)마다 그 안의 세션. 프로젝트가 없는 세션(체험·headless)은 맨 아래 "기타 세션".
@@ -1702,7 +1741,7 @@
       head.appendChild(cnt);
       if (p.id !== projects.defaultId) {
         const rm = button('new rm', null, () => removeProject(p), 'x');
-        rm.title = '목록에서 빼기 (저장소와 작업 폴더는 그대로)';
+        rm.title = '목록에서 빼기 (저장소와 워크트리는 그대로)';
         rm.setAttribute('aria-label', `${p.name} 목록에서 빼기`);
         head.appendChild(rm);
       }
@@ -1716,19 +1755,37 @@
     }
 
     // 세션 줄들: 진행 중인 것(내 차례·작업 중·실패·안 읽음)은 그대로, 끝난 것(완료·취소)은 "지난 세션"으로 접는다.
+    // 프로젝트 안: 브랜치마다 묶고 그 아래에 세션 — 원본 브랜치(main 등) · 워크트리(fit/<세션ID>) · 오케스트레이션(fit/flow-…) 순.
+    // 흐름이 띄운 세션은 오케스트레이션 한 줄로 묶는다. 끝난 세션·오케스트레이션은 맨 아래 "지난 세션" 하나로 접는다.
     function appendSessions(box, items, key) {
-      // 이 프로젝트에서 돌고 있는 흐름은 맨 위에 한 줄씩. 흐름이 띄운 세션은 흐름 화면에서 본다.
       const owned = flowSessionIds();
-      [...flows.values()]
-        .filter(f => f.projectId === key && !isFinished(f))
-        .sort((a, b) => Number(isGate(b)) - Number(isGate(a)) || new Date(b.updatedAt) - new Date(a.updatedAt))
-        .forEach(f => box.appendChild(flowRow(f)));
       items = items.filter(s => !owned.has(s.id));
       const isPast = (s) => s.status === 'DONE' || s.status === 'CANCELLED';
-      items.filter(s => !isPast(s)).forEach(s => box.appendChild(sideRow(s, false, true)));
+      const active = items.filter(s => !isPast(s));
+      if (key === '__other') {
+        active.forEach(s => box.appendChild(sideRow(s)));
+      } else {
+        const groups = new Map();
+        const put = (b, at, row) => {
+          if (!groups.has(b.key)) groups.set(b.key, { ...b, at, rows: [] });
+          const g = groups.get(b.key);
+          if (new Date(at) > new Date(g.at)) g.at = at;
+          g.rows.push(row);
+        };
+        active.forEach(s => put(sessionBranch(s), s.updatedAt, () => sideRow(s)));
+        [...flows.values()].filter(f => f.projectId === key && !isFinished(f))
+          .sort((a, b) => Number(isGate(b)) - Number(isGate(a)) || new Date(b.updatedAt) - new Date(a.updatedAt))
+          .forEach(f => put(flowBranch(f), f.updatedAt, () => flowRow(f)));
+        const rank = { original: 0, worktree: 1, flow: 2 };
+        [...groups.values()].sort((a, b) => rank[a.kind] - rank[b.kind] || new Date(b.at) - new Date(a.at)).forEach(g => {
+          const body = el('div', 'br-body');
+          g.rows.forEach(r => body.appendChild(r()));
+          box.append(branchHead(g), body);
+        });
+      }
       // 지난 세션: 끝난 세션 + 끝난 오케스트레이션 (최근 것부터)
       const past = [
-        ...items.filter(isPast).map(s => ({ at: s.updatedAt, row: () => sideRow(s, true, true) })),
+        ...items.filter(isPast).map(s => ({ at: s.updatedAt, row: () => sideRow(s, true) })),
         ...[...flows.values()].filter(f => f.projectId === key && isFinished(f)).map(f => ({ at: f.updatedAt, row: () => flowRow(f, true) }))
       ].sort((a, b) => new Date(b.at) - new Date(a.at));
       if (!past.length) return;
@@ -1741,6 +1798,25 @@
       toggle.appendChild(icon(opened ? 'down' : 'right'));
       box.appendChild(toggle);
       if (opened) past.forEach(x => box.appendChild(x.row()));
+    }
+
+    // 세션이 일하는 브랜치: 원본이면 그때 체크아웃된 브랜치, 워크트리면 fit/<세션ID> (옛 기록은 branch가 비어 있다)
+    function sessionBranch(s) {
+      if (isOriginal(s)) return { key: `o:${s.branch || ''}`, name: s.branch || '원본', kind: 'original' };
+      const name = s.branch || worktreeOf(s)?.branch || `fit/${s.id}`;
+      return { key: `w:${name}`, name, kind: 'worktree' };
+    }
+    function flowBranch(f) {
+      const name = f.integrationBranch || `fit/${f.id}`;
+      return { key: `f:${name}`, name, kind: 'flow' };
+    }
+    const BRANCH_KIND = { original: '원본', worktree: '워크트리', flow: '오케스트레이션' };
+    function branchHead(g) {
+      const h = el('div', `bh ${g.kind}`);
+      h.append(icon('branch'), el('span', 'bn', g.name));
+      if (g.name !== BRANCH_KIND[g.kind]) h.appendChild(el('span', 'bk', BRANCH_KIND[g.kind]));
+      h.title = `${g.name} · ${BRANCH_KIND[g.kind]}`;
+      return h;
     }
 
     // 상태 막대 왼쪽: 세션 요약 (내 차례가 있으면 주황)
@@ -1843,14 +1919,24 @@
       setInterval(renderUsage, 60 * 1000);
     }
 
-    // inProject: 프로젝트 나무 안의 줄이면 설명 앞에 프로젝트 이름을 붙이지 않는다.
-    function sideRow(s, dim, inProject) {
-      const row = button(`row${s.id === ui.selectedId && ui.view === 'session' ? ' sel' : ''}${dim ? ' dim' : ''}`, null, () => openSession(s.id));
+    // 사이드바 세션 한 줄: [상태] [에이전트] 제목 … [시간]. 마우스를 올리면 에이전트와 자세한 상태.
+    const STATUS_ICON = { WORKING: 'work', NEEDS_REVIEW: 'acc', FAILED: 'fail', UNREAD: 'unread', DONE: 'done', CANCELLED: 'stop' };
+    function statusDot(cls) {
+      const d = el('span', `sti ${cls || ''}`);
+      if (cls === 'done') d.appendChild(icon('check'));
+      return d;
+    }
+    function sideRow(s, dim) {
+      const cls = `row${s.id === ui.selectedId && ui.view === 'session' ? ' sel' : ''}${dim ? ' dim' : ''}`
+        + `${s.status === 'UNREAD' ? ' unread' : ''}${s.status === 'NEEDS_REVIEW' ? ' acc' : ''}`;
+      const row = button(cls, null, () => openSession(s.id));
       row.oncontextmenu = (e) => sessionMenu(e, row, s);
       if (popOpen?.key === `s:${s.id}`) { row.classList.add('ctx-on'); popOpen.anchor = row; }
-      const line = sessionLine(s);
-      row.append(agentBadge(s), el('span', 't', s.title), el('span', 'tm', ago(s.updatedAt)), el('span', `sb ${line.cls}`, inProject ? line.text : withProject(s, line.text)));
-      row.title = s.title;
+      const a = agentOf(s.adapterId);
+      const ai = el('span', 'ai');
+      ai.appendChild(agentSvg(a.cls, 13));
+      row.append(statusDot(STATUS_ICON[s.status]), ai, el('span', 't', s.title), el('span', 'tm', ago(s.updatedAt)));
+      row.title = `${s.title}\n${a.name} · ${STATUS_LABEL[s.status] || s.status} · ${sessionLine(s).text}`;
       return row;
     }
 
@@ -1948,17 +2034,17 @@
       const p = el('p');
       if (nothing) {
         h1.textContent = scopeProject() ? `${scopeProject().name}에서 첫 일을 맡겨 보세요.` : '에이전트에게 첫 일을 맡겨 보세요.';
-        p.textContent = '세션마다 따로 작업 폴더를 만들고, 고른 에이전트가 그 안에서 일해요. 사람이 필요한 순간만 여기로 올라와요.';
+        p.textContent = '고른 에이전트가 이 프로젝트 폴더에서 바로 일해요. 따로 하고 싶으면 새 워크트리를 고르면 돼요. 사람이 필요한 순간만 여기로 올라와요.';
       } else if (myTurn) {
         h1.append(activeFlows.length ? `세션 ${standalone}개 · 오케스트레이션 ${activeFlows.length}개 중 ` : `세션 ${all.length}개 중 `,
           el('em', null, `${myTurn}건이 내 차례예요.`));
-        p.textContent = '멈춘 것만 아래에 모았어요. 나머지는 각자 작업 폴더에서 돌고 있어요.';
+        p.textContent = '멈춘 것만 아래에 모았어요. 나머지는 알아서 돌고 있어요.';
       } else if (working.length || runningFlows.length) {
         h1.textContent = `${[working.length ? `세션 ${working.length}개` : null, runningFlows.length ? `오케스트레이션 ${runningFlows.length}개` : null].filter(Boolean).join(' · ')}가 일하는 중이에요.`;
         p.textContent = '지금은 내 차례가 없어요. 확인이 필요해지면 여기에 올라와요.';
       } else {
         h1.textContent = '돌고 있는 세션이 없어요.';
-        p.textContent = unread.length ? `안 읽은 결과가 ${unread.length}개 있어요.` : '새 세션을 시작하거나 끝난 작업 폴더를 정리해 보세요.';
+        p.textContent = unread.length ? `안 읽은 결과가 ${unread.length}개 있어요.` : '새 일을 맡기거나 끝난 워크트리를 정리해 보세요.';
       }
       hello.append(h1, p);
 
@@ -2013,12 +2099,12 @@
       if (listed.length > 8) sbox.appendChild(el('div', 'mini-empty', `나머지 ${listed.length - 8}개는 왼쪽 목록에 있어요.`));
       right.appendChild(sbox);
 
-      // 정리할 폴더: 세션 기록 없이 작업 폴더만 남은 것 (목록에서 뺀 세션, 기록을 저장하기 전 세션)
+      // 정리할 워크트리: 세션 기록 없이 워크트리만 남은 것 (목록에서 뺀 세션, 기록을 저장하기 전 세션)
       const orphans = scopedWorktrees.filter(w => !sessions.has(w.sessionId)).sort((a, b) => b.sessionId.localeCompare(a.sessionId));
       if (orphans.length) {
-        const wh = el('div', 'sec-h', '정리할 폴더 ');
+        const wh = el('div', 'sec-h', '정리할 워크트리 ');
         wh.appendChild(el('span', 'n', String(orphans.length)));
-        wh.title = '세션 기록 없이 남은 작업 폴더예요 (목록에서 뺀 세션 등). 남기기·버리기로 정리해요.';
+        wh.title = '세션 기록 없이 남은 워크트리예요 (목록에서 뺀 세션 등). 남기기·버리기로 정리해요.';
         right.appendChild(wh);
         const wbox = el('div', 'mini');
         orphans.forEach(w => wbox.appendChild(orphanRow(w)));
@@ -2045,16 +2131,16 @@
         row.append(el('span', 'no', String(no)), text);
         card.appendChild(row);
       };
-      step(1, '새 세션을 시작해요', ['맡길 일을 적으면 저장소 옆에 따로 작업 폴더(worktree)와 브랜치 ', ['fit/<세션ID>'], '를 만들고, 고른 에이전트가 그 안에서 일을 시작해요.']);
-      step(2, '에이전트가 알아서 일해요', ['에이전트는 그 작업 폴더 안에서 자기 도구로 일해요. 원본 저장소는 그대로예요. 사람의 확인이 필요하면 "내 차례"로 올라와요.']);
-      step(3, '남기거나 버려요', ['끝나면 변경 사항 탭에서 바뀐 파일과 diff를 보고, 남기기(브랜치에 커밋)나 버리기(폴더와 브랜치 삭제)를 골라요.']);
+      step(1, '일을 맡겨요', ['맡길 일을 적으면 고른 에이전트가 이 프로젝트 폴더에서 바로 일을 시작해요. 따로 하고 싶으면 "새 워크트리"를 골라요 — 저장소 옆에 워크트리와 브랜치 ', ['fit/<세션ID>'], '를 만들어요.']);
+      step(2, '에이전트가 알아서 일해요', ['에이전트는 터미널에서 자기 도구로 일해요. 사람의 확인이 필요하면 "내 차례"로 올라와요.']);
+      step(3, '보고 정리해요', ['끝나면 변경 사항에서 바뀐 파일과 diff를 봐요. 워크트리였다면 남기기(브랜치에 커밋)나 버리기(워크트리와 브랜치 삭제)를 골라요.']);
       wrap.appendChild(card);
       return wrap;
     }
 
     // 홈 세션 한 줄: 제목·시간 / 상태 / 할 일 단추. 줄을 누르면 세션 화면, 오른쪽 클릭은 세션 메뉴.
     function homeSessionRow(s) {
-      const w = worktrees.get(s.id);
+      const w = worktreeOf(s);
       const done = s.status === 'DONE' || s.status === 'CANCELLED';
       const row = clickRow(`hrow${s.status === 'UNREAD' ? ' unread' : done ? ' dim' : ''}`, () => openSession(s.id));
       row.oncontextmenu = (e) => sessionMenu(e, row, s);
@@ -2073,24 +2159,27 @@
     function sessionTodo(s, w) {
       if (!isTerminalSession(s) || s.status === 'WORKING') return [];
       const out = [];
-      // 터미널이 살아 있으면 터미널로 가서 바로 시키고, 꺼졌으면 같은 작업 폴더에서 다시 연다.
-      if (w?.running) out.push(['이어서 시키기', () => openSession(s.id, 'terminal'), true]);
-      else if (w?.exists) out.push(['이어서 시키기', () => { openSession(s.id, 'terminal'); resumeSession(s.id); }, true]);
+      // 터미널이 살아 있으면 터미널로 가서 바로 시키고, 꺼졌으면 같은 곳에서 다시 연다.
+      const alive = terminalAlive(s);
+      if (alive) out.push(['이어서 시키기', () => openSession(s.id, 'terminal'), true]);
+      else if (canResume(s)) out.push(['이어서 시키기', () => { openSession(s.id, 'terminal'); resumeSession(s.id); }, true]);
       if (w?.exists && (w.dirty || w.commitsAhead > 0)) out.push(['결과 보기', () => openSession(s.id, 'changes')]);
-      if (w && !w.running) out.push(['정리하기', (e) => tidyMenu(e, s, w)]);
+      else if (isOriginal(s)) out.push(['변경 보기', () => openSession(s.id, 'changes')]);
+      // 원본 세션은 버릴 폴더가 없어 "목록에서 빼기"만
+      if (!alive && (w || isOriginal(s))) out.push(['정리하기', (e) => tidyMenu(e, s, w)]);
       return out;
     }
     // 정리하기: 남기기(브랜치에 커밋하고 폴더 정리) · 버리기(폴더와 브랜치 삭제) · 목록에서 빼기(폴더는 남김)
     function tidyMenu(e, s, w) {
-      const id = w.sessionId;
+      const id = w?.sessionId || s.id;
       openContextMenu(e, e.currentTarget, '정리하기', [
-        w.exists && { label: '남기기 — 브랜치에 커밋하고 폴더 정리', icon: 'keep', run: () => worktreeAction(id, 'keep') },
-        { label: '버리기 — 폴더와 브랜치 삭제', icon: 'trash', danger: true, run: () => worktreeAction(id, 'discard') },
+        w?.exists && { label: '남기기 — 브랜치에 커밋하고 폴더 정리', icon: 'keep', run: () => worktreeAction(id, 'keep') },
+        w && { label: '버리기 — 폴더와 브랜치 삭제', icon: 'trash', danger: true, run: () => worktreeAction(id, 'discard') },
         s && '-',
         s && { label: '목록에서 빼기 — 폴더는 남김', icon: 'archive', run: () => removeSession(id) }
       ], `t:${id}`);
     }
-    // 정리할 폴더 한 줄: 세션 기록 없이 남은 작업 폴더. 폴더가 있으면 줄을 눌러 변경을 본다.
+    // 정리할 워크트리 한 줄: 세션 기록 없이 남은 워크트리. 폴더가 있으면 줄을 눌러 변경을 본다.
     function orphanRow(w) {
       const row = w.exists ? clickRow('hrow dim', () => openDiffModal(w.sessionId)) : el('div', 'hrow dim');
       const ic = el('span', 'ag demo');
@@ -2121,7 +2210,7 @@
       card.appendChild(el('div', 'dc-why', s.attentionReason || (needs ? '사람의 확인이 필요해요.' : '세션이 실패로 끝났어요.')));
       const f = el('div', 'dc-f');
       const meta = el('span', 'meta');
-      const w = worktrees.get(s.id);
+      const w = worktreeOf(s);
       meta.append(el('span', null, adapterName(s)));
       if (w) meta.append(el('span', null, `⎇ ${w.branch}`));
       f.appendChild(meta);
@@ -2197,7 +2286,7 @@
 
     function sessionTop(s, panel) {
       const parts = [];
-      const w = worktrees.get(s.id);
+      const w = worktreeOf(s);
       const head = el('div', 's-head');
       const ttlb = el('div', 'ttlb');
       const h1 = el('h1');
@@ -2209,7 +2298,9 @@
       if (flow) sub.append(button('flowlink', `오케스트레이션 · ${flow.goal.length > 24 ? `${flow.goal.slice(0, 23)}…` : flow.goal}`, () => openFlow(flow.id), 'flow'), '·');
       if (project) sub.append(el('span', 'proj', project), '·');
       sub.append(el('span', null, [adapterName(s), modelLabel(s)].filter(Boolean).join(' · ')));
-      if (w) sub.append('·', el('span', 'mono', `⎇ ${w.branch}`));
+      const branch = w?.branch || s.branch;
+      if (isOriginal(s)) sub.append('·', el('span', 'mono', `⎇ ${branch ? `${branch} · ` : ''}원본`));
+      else if (branch) sub.append('·', el('span', 'mono', `⎇ ${branch}`));
       sub.append('·', el('span', null, `${agoText(s.createdAt)} 시작`));
       ttlb.append(h1, sub);
 
@@ -2229,10 +2320,8 @@
         toggle('log', '기록', 'list', s.logs.length, '이 세션의 기록을 오른쪽 옆 칸에서 봐요');
         acts.appendChild(el('span', 'vsep'));
       }
-      // 터미널이 꺼졌고 작업 폴더가 남아 있으면 같은 폴더에서 대화를 이어 갈 수 있다.
-      if (isTerminalSession(s) && !live && w?.exists && !w.running) {
-        acts.appendChild(button('btn', '이어 가기', () => resumeSession(s.id), 'play'));
-      }
+      // 터미널이 꺼졌으면 같은 곳(원본 폴더 또는 남아 있는 워크트리)에서 대화를 이어 갈 수 있다.
+      if (canResume(s)) acts.appendChild(button('btn', '이어 가기', () => resumeSession(s.id), 'play'));
       if (w && !w.running) {
         if (w.exists) acts.appendChild(button('btn', '남기기', () => worktreeAction(s.id, 'keep'), 'keep'));
         acts.appendChild(button('btn', '버리기', () => worktreeAction(s.id, 'discard'), 'trash'));
@@ -2240,12 +2329,12 @@
       if (s.status === 'UNREAD') acts.appendChild(button('btn acc', '읽음 처리', () => sessionAction(s.id, 'read'), 'check'));
       if (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW') {
         acts.appendChild(button('btn ghost line', '종료', () => cancelSession(s.id), 'stop'));
-      } else if (w?.running) {
-        // 응답을 끝내 "안 읽음"이어도 claude는 터미널에서 다음 말을 기다리고 있다.
+      } else if (terminalAlive(s)) {
+        // 응답을 끝내 "안 읽음"이어도 CLI는 터미널에서 다음 말을 기다리고 있다.
         acts.appendChild(button('btn ghost line', '종료', () => cancelSession(s.id), 'stop'));
       } else {
         const rm = button('btn ghost line', '목록에서 빼기', () => removeSession(s.id), 'archive');
-        rm.title = '세션 줄만 지워요. 작업 폴더와 브랜치는 남아요.';
+        rm.title = w ? '세션 줄만 지워요. 워크트리와 브랜치는 남아요.' : '세션 줄만 지워요. 바꾼 파일은 그대로예요.';
         acts.appendChild(rm);
       }
       head.append(agentBadge(s, true), ttlb, acts);
@@ -2269,6 +2358,15 @@
         bar.append(icon('stop'), el('div', 'tx', s.attentionReason));
         parts.push(bar);
       }
+      // 같은 원본 폴더에서 다른 세션도 돌고 있으면 눈에 띄게 (같은 파일을 고치면 서로 덮어쓸 수 있다)
+      const shared = s.logs.find(l => l.eventType === 'SharedOriginal');
+      if (shared && s.status !== 'DONE' && s.status !== 'CANCELLED') {
+        const bar = el('div', 'bar warn');
+        const tx = el('div', 'tx');
+        tx.append(el('b', null, '같은 원본 폴더'), shared.summary);
+        bar.append(icon('alert'), tx);
+        parts.push(bar);
+      }
       // 에이전트의 마지막 답은 위에 크게 띄우지 않는다 (터미널에 이미 있고, 기록 맨 위에 "마지막 답"으로 보인다).
       return parts;
     }
@@ -2284,9 +2382,11 @@
       return wrap;
     }
 
-    // 변경 사항: 왼쪽 파일 목록 + 오른쪽 diff. 작업 폴더 화면의 "변경 보기" 창에서도 같이 쓴다.
+    // 변경 사항: 파일 목록 + diff. 세션 옆 칸과 "변경 보기" 창(정리할 워크트리·오케스트레이션)에서 같이 쓴다.
     function changesBody(id, inSession) {
-      const w = worktrees.get(id);
+      const sess = sessions.get(id);
+      const original = Boolean(sess && isOriginal(sess));
+      const w = original ? null : worktrees.get(id);
       const d = diffCache.get(id);
       const state = (title, text, action) => {
         const box = el('div', 'state');
@@ -2294,8 +2394,8 @@
         if (action) box.appendChild(action);
         return box;
       };
-      if (!w && inSession) return state('작업 폴더가 없어요', '이미 버렸거나, 작업 폴더 없이 실행한 세션이에요.');
-      if (w && !w.exists) return state('작업 폴더는 정리됐어요', `바뀐 내용은 브랜치 ${w.branch}에 남아 있어요.`);
+      if (!w && inSession && !original) return state('워크트리가 없어요', '이미 버렸거나, 워크트리 없이 실행한 세션이에요.');
+      if (w && !w.exists) return state('워크트리는 정리됐어요', `바뀐 내용은 브랜치 ${w.branch}에 남아 있어요.`);
       if (!d) { loadDiff(id); return state('변경 내용을 불러오는 중…', ''); }
       if (d.loading) return state('변경 내용을 불러오는 중…', '');
       if (d.error) return state('변경 내용을 읽지 못했어요', d.error, button('btn', '다시 시도', () => { diffCache.delete(id); renderAnyDiff(id); }, 'refresh'));
@@ -2313,10 +2413,12 @@
       hd.append(sum, refresh);
       fl.appendChild(hd);
       const viewer = el('div', 'viewer');
+      // 비교 기준: 워크트리면 기준 브랜치, 원본이면 시작 커밋
+      const base = w?.baseBranch || (original && sess.baseCommit ? sess.baseCommit.slice(0, 7) : null);
       const showFile = (path) => {
         d.selected = path;
         fl.querySelectorAll('.f').forEach(n => n.classList.toggle('on', n.dataset.path === path));
-        viewer.replaceChildren(...fileViewer(d.files.find(f => f.path === path), d.truncated, w));
+        viewer.replaceChildren(...fileViewer(d.files.find(f => f.path === path), d.truncated, base));
       };
       d.files.forEach(f => {
         const row = button('f', null, () => showFile(f.path), f.status.startsWith('A') ? 'plus' : 'file');
@@ -2335,16 +2437,20 @@
       });
       box.append(fl, viewer);
       showFile(d.files.some(f => f.path === d.selected) ? d.selected : d.files[0].path);
-      return box;
+      if (!original) return box;
+      // 원본 폴더는 사람도 같이 쓰는 곳이라, 사람이 고친 것도 섞여 보인다.
+      const wrap = el('div', 'changes-wrap');
+      wrap.append(el('div', 'orig-note', '원본 폴더라 시작한 커밋 이후 이 폴더에서 바뀐 것을 모두 보여 줘요. 사람이 직접 고친 것도 섞여 있어요.'), box);
+      return wrap;
     }
 
-    function fileViewer(f, truncated, w) {
+    function fileViewer(f, truncated, base) {
       const head = el('div', 'v-h');
       head.append(icon('file'), el('span', 'path', f.path));
       const r = el('span', 'r');
       r.append(el('span', 'plus', `+${f.add}`));
       if (f.del) r.append(el('span', 'minus', `−${f.del}`));
-      if (w?.baseBranch) r.append(el('span', null, `· 기준 ${w.baseBranch}`));
+      if (base) r.append(el('span', null, `· 기준 ${base}`));
       head.appendChild(r);
       const code = el('div', 'code');
       if (f.binary) code.appendChild(el('div', 'trunc', '바이너리 파일이라 내용을 보여 주지 않아요.'));
@@ -2386,7 +2492,8 @@
       if (!s.logs.length) tl.appendChild(el('div', 'muted', '아직 기록이 없어요.'));
       s.logs.forEach(log => {
         const ask = log.eventType === 'NeedsUserInput';
-        const row = el('div', `tl-i${ask ? ' ask' : log.isError ? ' err' : ''}`);
+        const warn = log.eventType === 'SharedOriginal';
+        const row = el('div', `tl-i${ask ? ' ask' : log.isError ? ' err' : warn ? ' warn' : ''}`);
         const t = el('time', null, clock(log.timestamp));
         t.title = new Date(log.timestamp).toLocaleString('ko-KR');
         const ty = el('span', 'ty', EVENT_LABEL[log.eventType] || log.eventType);
@@ -2724,12 +2831,12 @@
       };
       if (f.attention) return make('fail', 'alert', '확인이 필요해요', f.attention);
       if (f.stage === 'GATE1') return make('acc', 'hand', '계획을 확인해 주세요',
-        '작업을 고치거나 작업마다 맡을 AI를 바꾼 뒤 승인하면, 작업자들이 각자 작업 폴더에서 동시에 시작해요.');
+        '작업을 고치거나 작업마다 맡을 AI를 바꾼 뒤 승인하면, 작업자들이 각자 워크트리에서 동시에 시작해요.');
       if (f.stage === 'GATE2') return make('acc', 'hand', '합칠지 정해 주세요',
         `작업 ${f.tasks.length}개의 결과를 ${f.integrationBranch}에 합쳐 뒀어요. 합치면 ${f.baseBranch || '기준 브랜치'}에 커밋이 하나 생겨요.`);
-      if (f.stage === 'MERGED') return make('note', 'done', `${f.baseBranch}에 합쳤어요`, '작업자들의 작업 폴더는 남아 있어요. 작업 폴더 화면에서 정리할 수 있어요.');
-      if (f.stage === 'DISCARDED') return make('note', 'x', '합치지 않고 끝냈어요', `브랜치 ${f.integrationBranch || ''}와 작업 폴더는 남아 있어요.`);
-      if (f.stage === 'CANCELLED') return make('note', 'stop', '오케스트레이션을 종료했어요', '띄웠던 터미널은 닫았고, 작업 폴더와 브랜치는 남아 있어요.');
+      if (f.stage === 'MERGED') return make('note', 'done', `${f.baseBranch}에 합쳤어요`, '작업자들의 워크트리는 남아 있어요. 작업자 세션 화면에서 정리할 수 있어요.');
+      if (f.stage === 'DISCARDED') return make('note', 'x', '합치지 않고 끝냈어요', `브랜치 ${f.integrationBranch || ''}와 워크트리는 남아 있어요.`);
+      if (f.stage === 'CANCELLED') return make('note', 'stop', '오케스트레이션을 종료했어요', '띄웠던 터미널은 닫았고, 워크트리와 브랜치는 남아 있어요.');
       return null;
     }
 
@@ -2968,7 +3075,7 @@
       if (st === 'NEEDS_REVIEW') card.appendChild(el('div', 'say acc', s?.attentionReason || '확인이 필요해요'));
       else if (st === 'FAILED') card.appendChild(el('div', 'say fail', s?.attentionReason || '실패했어요'));
       else if (st === 'UNREAD' || st === 'DONE') card.appendChild(el('div', 'say', t.summary || s?.finalMessage || '끝났어요'));
-      else card.appendChild(el('div', 'say log', (s && lastLog(s)) || '작업 폴더를 준비하는 중…'));
+      else card.appendChild(el('div', 'say log', (s && lastLog(s)) || '워크트리를 준비하는 중…'));
       const files = t.changedFiles?.length ? t.changedFiles : t.task.files || [];
       if (files.length) {
         const chips = el('div', 'fchips');
@@ -3068,7 +3175,7 @@
       const base = f.baseBranch || '기준 브랜치';
       const ok = await confirmDialog(decision === 'merge'
         ? { title: `${base}에 합칠까요?`, body: `${f.integrationBranch}의 변경(파일 ${f.integrationFiles.length}개)을 ${base}에 커밋 하나로 합쳐요.\n저장소가 ${base}를 체크아웃하고 있고, 커밋 안 한 변경이 없어야 해요.`, okLabel: '합치기' }
-        : { title: '이 결과를 버릴까요?', body: `${base}에는 아무것도 합치지 않아요.\n브랜치 ${f.integrationBranch}와 작업자들의 작업 폴더는 남아서 나중에 볼 수 있어요.`, okLabel: '버리기', danger: true });
+        : { title: '이 결과를 버릴까요?', body: `${base}에는 아무것도 합치지 않아요.\n브랜치 ${f.integrationBranch}와 작업자들의 워크트리는 남아서 나중에 볼 수 있어요.`, okLabel: '버리기', danger: true });
       if (!ok) return;
       try {
         const updated = await postJson(`/api/flows/${encodeURIComponent(f.id)}/gate2`, 'POST', { decision });
@@ -3116,7 +3223,7 @@
     async function cancelFlow(f) {
       const ok = await confirmDialog({
         title: '오케스트레이션을 종료할까요?',
-        body: '이 오케스트레이션이 띄운 터미널을 모두 닫아요. 작업 폴더와 브랜치, 지금까지 바꾼 파일은 그대로 남아요.',
+        body: '이 오케스트레이션이 띄운 터미널을 모두 닫아요. 워크트리와 브랜치, 지금까지 바꾼 파일은 그대로 남아요.',
         okLabel: '종료'
       });
       if (!ok) return;
@@ -3218,11 +3325,15 @@
     }
 
 
+    // 오케스트레이션 한 줄: [상태] [흐름 아이콘] 목표 … [시간]
     function flowRow(f, dim) {
-      const row = button(`row flow${ui.view === 'flow' && ui.flowId === f.id ? ' sel' : ''}${dim ? ' dim' : ''}`, null, () => openFlow(f.id));
-      const line = flowLine(f);
-      row.append(flowBadge(f), el('span', 't', f.goal), el('span', 'tm', ago(f.updatedAt)), el('span', `sb ${line.cls}`, line.text));
-      row.title = `오케스트레이션 · ${f.goal}`;
+      const gate = isGate(f);
+      const st = gate ? 'acc' : !isFinished(f) ? (f.attention ? 'fail' : 'work') : f.stage === 'MERGED' ? 'done' : 'stop';
+      const row = button(`row flow${ui.view === 'flow' && ui.flowId === f.id ? ' sel' : ''}${dim ? ' dim' : ''}${gate ? ' acc' : ''}`, null, () => openFlow(f.id));
+      const fi = el('span', 'ai fl');
+      fi.appendChild(icon('flow'));
+      row.append(statusDot(st), fi, el('span', 't', f.goal), el('span', 'tm', ago(f.updatedAt)));
+      row.title = `오케스트레이션 · ${f.goal}\n${flowLine(f).text}`;
       return row;
     }
 
@@ -3339,10 +3450,10 @@
           const s = sessions.get(id);
           if (view.opened || view.closed || !s) return;
           if (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW') { setTimeout(connect, 700); return; }
-          // FIT를 다시 켜면 예전 터미널 화면은 없다. 작업 폴더가 남아 있으면 이어 가기로 다시 열 수 있다.
+          // FIT를 다시 켜면 예전 터미널 화면은 없다. 원본이거나 워크트리가 남아 있으면 이어 가기로 다시 열 수 있다.
           term.reset();
-          term.write(worktrees.get(id)?.exists
-            ? '\x1b[90m이 터미널은 닫혔어요. 위의 [이어 가기]를 누르면 같은 작업 폴더에서 대화를 다시 열어요.\x1b[0m'
+          term.write(canResume(s)
+            ? '\x1b[90m이 터미널은 닫혔어요. 위의 [이어 가기]를 누르면 같은 폴더에서 대화를 다시 열어요.\x1b[0m'
             : '\x1b[90m이 터미널은 닫혔어요.\x1b[0m');
         };
       };
@@ -3389,12 +3500,12 @@
       $('favicon').href = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${markSvgBody(0.7)}</svg>`)}`;
       setupTitlebar();
       Object.assign(C, {
-        root: $('composer'), prompt: $('promptInput'), adapter: $('adapterSelect'), model: $('modelSelect'),
+        root: $('composer'), prompt: $('promptInput'), adapter: $('adapterSelect'), model: $('modelSelect'), workspace: $('workspaceSelect'),
         error: $('composerError'), start: $('startBtn'), presets: $('presetRow'), presetAutonomy: null,
         tabs: $('composeTabs'), sessionOpts: $('sessionOpts'), flowOpts: $('flowOpts'), flowRoles: $('flowRoles')
       });
       C.projectChip = $('projectChip');
-      [C.adapter, C.model].forEach(enhanceSelect);
+      [C.adapter, C.model, C.workspace].forEach(enhanceSelect);
       ui.composeMode = 'session';
       C.tabs.querySelectorAll('.ct').forEach(b => { b.onclick = () => { setComposeMode(b.dataset.mode); C.prompt.focus(); }; });
       C.start.onclick = startCompose;
@@ -3598,8 +3709,9 @@
       select.disabled = models.length === 0;
       models.forEach(m => { const o = el('option', null, m); o.value = m; select.appendChild(o); });
       if (models.length) setSelectValue(select, pickModel(adapter));
-      // 모델을 고를 수 없는 에이전트는 모델 칸을 숨긴다.
+      // 모델을 고를 수 없는 에이전트는 모델 칸을 숨긴다. 원본/워크트리는 프로젝트에서 일하는 터미널 세션만.
       select.closest('.dd').hidden = models.length === 0;
+      C.workspace.closest('.dd').hidden = !adapter?.terminal;
       C.presets.hidden = ui.composeMode === 'flow' || !adapterById.has('fit-demo');
       renderProjectChip();
     }
