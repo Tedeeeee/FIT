@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -58,9 +59,9 @@ class SessionManagerTest {
 
         SessionManager manager = new SessionManager(List.of(stubAdapter), stateMachine, null, null);
         SessionSnapshot normal = manager.startSession(
-                "stub", "일반 작업", "파일 목록 확인", AutonomyLevel.AUTO, NotificationLevel.ERRORS_AND_APPROVALS);
+                "stub", null, "일반 작업", "파일 목록 확인", AutonomyLevel.AUTO, NotificationLevel.ERRORS_AND_APPROVALS);
         SessionSnapshot needsReview = manager.startSession(
-                "stub", "승인 대기 작업", "승인 요청 테스트", AutonomyLevel.ASSISTED, NotificationLevel.ERRORS_AND_APPROVALS);
+                "stub", null, "승인 대기 작업", "승인 요청 테스트", AutonomyLevel.ASSISTED, NotificationLevel.ERRORS_AND_APPROVALS);
 
         assertThat(twoStarted.await(5, TimeUnit.SECONDS)).isTrue();
         awaitSession(manager, normal.id(), s -> s.status() == SessionStatus.UNREAD);
@@ -92,7 +93,7 @@ class SessionManagerTest {
 
         // 1. 정상 완료 -> UNREAD -> markRead -> DONE
         SessionSnapshot ok = manager.startSession(
-                "fit-demo", null, "워크스페이스 구조 확인", AutonomyLevel.ASSISTED, NotificationLevel.ALL);
+                "fit-demo", null, null, "워크스페이스 구조 확인", AutonomyLevel.ASSISTED, NotificationLevel.ALL);
         SessionSnapshot okDone = awaitSession(manager, ok.id(), s -> s.status() == SessionStatus.UNREAD);
         assertThat(okDone.finalMessage()).contains("워크스페이스 구조 확인");
         assertThat(okDone.logs()).anyMatch(log -> log.eventType().equals("ToolExecuted"));
@@ -104,14 +105,14 @@ class SessionManagerTest {
 
         // 2. 승인/막힘 키워드 -> Stop 게이트 3회 차단 -> NEEDS_REVIEW
         SessionSnapshot blocked = manager.startSession(
-                "fit-demo", "승인 필요", "배포 전 승인 확인", AutonomyLevel.ASSISTED, NotificationLevel.NEEDS_REVIEW_ONLY);
+                "fit-demo", null, "승인 필요", "배포 전 승인 확인", AutonomyLevel.ASSISTED, NotificationLevel.NEEDS_REVIEW_ONLY);
         SessionSnapshot needs = awaitSession(manager, blocked.id(), s -> s.status() == SessionStatus.NEEDS_REVIEW);
         assertThat(needs.attentionReason()).contains("사람 승인");
         assertThat(needs.shouldNotify()).isTrue();
 
         // 3. .env 키워드 -> WorkspaceSecurityHook 차단 기록
         SessionSnapshot envSession = manager.startSession(
-                "fit-demo", ".env 차단 확인", ".env 내용 읽어줘", AutonomyLevel.AUTO, NotificationLevel.ERRORS_AND_APPROVALS);
+                "fit-demo", null, ".env 차단 확인", ".env 내용 읽어줘", AutonomyLevel.AUTO, NotificationLevel.ERRORS_AND_APPROVALS);
         SessionSnapshot envDone = awaitSession(manager, envSession.id(), s -> s.status() == SessionStatus.UNREAD);
         assertThat(envDone.logs()).anyMatch(log -> log.eventType().equals("ToolBlocked") && log.isError());
         assertThat(broadcasted).isNotEmpty();
@@ -144,7 +145,7 @@ class SessionManagerTest {
 
         SessionManager manager = new SessionManager(List.of(blockingAdapter), stateMachine, null, null);
         SessionSnapshot started = manager.startSession(
-                "blocking", "취소 테스트", "오래 걸리는 작업", AutonomyLevel.ASSISTED, NotificationLevel.ERRORS_AND_APPROVALS);
+                "blocking", null, "취소 테스트", "오래 걸리는 작업", AutonomyLevel.ASSISTED, NotificationLevel.ERRORS_AND_APPROVALS);
 
         assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
         SessionSnapshot cancelled = manager.cancelSession(started.id());
@@ -179,7 +180,7 @@ class SessionManagerTest {
 
         SessionManager manager = new SessionManager(List.of(crashingAdapter), stateMachine, null, null);
         SessionSnapshot started = manager.startSession(
-                "crash", "예외 테스트", "테스트", AutonomyLevel.AUTO, NotificationLevel.ERRORS_AND_APPROVALS);
+                "crash", null, "예외 테스트", "테스트", AutonomyLevel.AUTO, NotificationLevel.ERRORS_AND_APPROVALS);
 
         SessionSnapshot failed = awaitSession(manager, started.id(), s -> s.status() == SessionStatus.FAILED);
         assertThat(failed.attentionReason()).isEqualTo("CLI 프로세스 강제 종료");
@@ -206,7 +207,7 @@ class SessionManagerTest {
         SessionManager manager = new SessionManager(
                 List.of(okAdapter), stateMachine, failingLogger, failingBroadcaster);
         SessionSnapshot started = manager.startSession(
-                "ok", "격리 테스트", "테스트", AutonomyLevel.AUTO, NotificationLevel.ALL);
+                "ok", null, "격리 테스트", "테스트", AutonomyLevel.AUTO, NotificationLevel.ALL);
 
         SessionSnapshot done = awaitSession(manager, started.id(), s -> s.status() == SessionStatus.UNREAD);
         assertThat(done.finalMessage()).isEqualTo("무사 완료");
@@ -222,7 +223,7 @@ class SessionManagerTest {
 
         SessionManager manager = new SessionManager(List.of(okAdapter), stateMachine, null, null);
         SessionSnapshot started = manager.startSession(
-                "ok", "알림 설정", "테스트", AutonomyLevel.ASSISTED, NotificationLevel.ERRORS_AND_APPROVALS);
+                "ok", null, "알림 설정", "테스트", AutonomyLevel.ASSISTED, NotificationLevel.ERRORS_AND_APPROVALS);
         SessionSnapshot unread = awaitSession(manager, started.id(), s -> s.status() == SessionStatus.UNREAD);
         assertThat(unread.shouldNotify()).isFalse();
 
@@ -237,11 +238,11 @@ class SessionManagerTest {
     void rejectsInvalidInputsWithClearExceptions() {
         SessionManager manager = new SessionManager(List.of(), stateMachine, null, null);
 
-        assertThatThrownBy(() -> manager.startSession("fit-demo", null, "   ", null, null))
+        assertThatThrownBy(() -> manager.startSession("fit-demo", null, null, "   ", null, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("프롬프트");
 
-        assertThatThrownBy(() -> manager.startSession("unknown-adapter", null, "안녕", null, null))
+        assertThatThrownBy(() -> manager.startSession("unknown-adapter", null, null, "안녕", null, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("알 수 없는 어댑터");
 
@@ -270,12 +271,59 @@ class SessionManagerTest {
 
         SessionManager manager = new SessionManager(List.of(adapter), stateMachine, null, broadcaster);
         SessionSnapshot started = manager.startSession(
-                "late-fail", "취소 후 실패", "작업", AutonomyLevel.ASSISTED, NotificationLevel.ERRORS_AND_APPROVALS);
+                "late-fail", null, "취소 후 실패", "작업", AutonomyLevel.ASSISTED, NotificationLevel.ERRORS_AND_APPROVALS);
 
         assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
         manager.cancelSession(started.id());
         assertThat(finalBroadcast.await(5, TimeUnit.SECONDS)).isTrue();
         return manager.getSession(started.id());
+    }
+
+    @Test
+    @DisplayName("모델을 비워 두면 어댑터 기본 모델로 실행하고, 기본 모델이 없으면 null(CLI 기본값)로 넘긴다")
+    void usesAdapterDefaultModelWhenModelIsBlank() throws Exception {
+        ModelAwareAdapter withDefault = new ModelAwareAdapter("agy", List.of("low", "high"), "low");
+        ModelAwareAdapter cliDefault = new ModelAwareAdapter("claude", List.of("sonnet"), null);
+        SessionManager manager = new SessionManager(List.of(withDefault, cliDefault), stateMachine, null, null);
+
+        SessionSnapshot first = manager.startSession("agy", "  ", null, "작업", null, null);
+        SessionSnapshot second = manager.startSession("claude", null, null, "작업", null, null);
+
+        assertThat(first.model()).isEqualTo("low");
+        assertThat(withDefault.received().get(5, TimeUnit.SECONDS)).isEqualTo("low");
+        assertThat(second.model()).isNull();
+        assertThat(cliDefault.received().get(5, TimeUnit.SECONDS)).isNull();
+    }
+
+    @Test
+    @DisplayName("목록 안의 모델을 고르면 앞뒤 공백을 정리해 어댑터에 그대로 넘기고 스냅샷에 남긴다")
+    void passesSelectedModelToAdapter() throws Exception {
+        ModelAwareAdapter adapter = new ModelAwareAdapter("codex", List.of("luna", "terra"), null);
+        SessionManager manager = new SessionManager(List.of(adapter), stateMachine, null, null);
+
+        SessionSnapshot started = manager.startSession("codex", " terra ", null, "작업", null, null);
+
+        assertThat(started.model()).isEqualTo("terra");
+        assertThat(adapter.received().get(5, TimeUnit.SECONDS)).isEqualTo("terra");
+        assertThat(manager.listAdapters().getFirst().models()).containsExactly("luna", "terra");
+    }
+
+    @Test
+    @DisplayName("목록에 없는 모델이나 모델 선택을 지원하지 않는 어댑터에 모델을 지정하면 세션을 만들지 않고 거절한다")
+    void rejectsUnsupportedModel(@TempDir Path workspace) {
+        ModelAwareAdapter adapter = new ModelAwareAdapter("codex", List.of("luna"), null);
+        SessionManager manager = new SessionManager(
+                List.of(adapter, new DemoHarnessAdapter(workspace)), stateMachine, null, null
+        );
+
+        assertThatThrownBy(() -> manager.startSession("codex", "gpt-unknown", null, "작업", null, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("지원하지 않는 모델");
+        assertThatThrownBy(() -> manager.startSession("fit-demo", "sonnet", null, "작업", null, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("지원하지 않는 모델");
+        assertThat(manager.listSessions(false)).isEmpty();
+        assertThat(adapter.received()).isNotDone();
     }
 
     private void awaitCancel(AtomicBoolean cancel) {
@@ -333,11 +381,47 @@ class SessionManagerTest {
         public AgentLoopResult execute(
                 String sessionId,
                 String prompt,
+                String model,
                 AutonomyLevel autonomyLevel,
                 AgentEventListener listener,
                 AtomicBoolean cancelSignal
         ) {
             return executor.execute(sessionId, prompt, autonomyLevel, listener, cancelSignal);
+        }
+    }
+
+    /** 실행 시 넘겨받은 모델을 기록하고 바로 정상 완료하는 테스트용 어댑터. */
+    private record ModelAwareAdapter(
+            String id,
+            List<String> models,
+            String defaultModel,
+            CompletableFuture<String> received
+    ) implements AgentAdapter {
+        ModelAwareAdapter(String id, List<String> models, String defaultModel) {
+            this(id, models, defaultModel, new CompletableFuture<>());
+        }
+
+        @Override
+        public String displayName() {
+            return id;
+        }
+
+        @Override
+        public String description() {
+            return id;
+        }
+
+        @Override
+        public AgentLoopResult execute(
+                String sessionId,
+                String prompt,
+                String model,
+                AutonomyLevel autonomyLevel,
+                AgentEventListener listener,
+                AtomicBoolean cancelSignal
+        ) {
+            received.complete(model);
+            return new AgentLoopResult(AgentLoopResult.Status.COMPLETED, "완료", List.of(), 1);
         }
     }
 }

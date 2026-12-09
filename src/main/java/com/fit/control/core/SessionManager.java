@@ -11,6 +11,7 @@ import com.fit.harness.event.AgentEventListener;
 import com.fit.harness.loop.AgentLoopResult;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,7 +52,7 @@ public class SessionManager {
         for (AgentAdapter adapter : Objects.requireNonNull(adapterList)) {
             map.put(adapter.id(), adapter);
         }
-        this.adapters = Map.copyOf(map);
+        this.adapters = Collections.unmodifiableMap(map); // 등록 순서 = UI 어댑터 목록 순서
         this.stateMachine = Objects.requireNonNull(stateMachine);
         this.persistenceListener = persistenceListener == null ? AgentEventListener.noop() : persistenceListener;
         this.broadcaster = broadcaster == null ? SessionEventBroadcaster.noop() : broadcaster;
@@ -59,12 +60,13 @@ public class SessionManager {
 
     public List<AdapterSummary> listAdapters() {
         return adapters.values().stream()
-                .map(a -> new AdapterSummary(a.id(), a.displayName(), a.description()))
+                .map(a -> new AdapterSummary(a.id(), a.displayName(), a.description(), a.models(), a.defaultModel()))
                 .toList();
     }
 
     public SessionSnapshot startSession(
             String adapterId,
+            String model,
             String title,
             String prompt,
             AutonomyLevel autonomyLevel,
@@ -77,6 +79,7 @@ public class SessionManager {
         if (adapter == null) {
             throw new IllegalArgumentException("알 수 없는 어댑터입니다: " + adapterId);
         }
+        String resolvedModel = resolveModel(adapter, model);
 
         String sessionId = "sess-" + UUID.randomUUID().toString().substring(0, 8);
         String resolvedTitle = resolveTitle(title, prompt);
@@ -86,7 +89,7 @@ public class SessionManager {
                 : notificationLevel;
 
         ManagedSession managed = new ManagedSession(
-                sessionId, resolvedTitle, adapter.id(), prompt, safeAutonomy, safeNotif
+                sessionId, resolvedTitle, adapter.id(), resolvedModel, prompt, safeAutonomy, safeNotif
         );
         sessions.put(sessionId, managed);
 
@@ -143,7 +146,7 @@ public class SessionManager {
 
         try {
             AgentLoopResult result = adapter.execute(
-                    managed.id, managed.prompt, managed.autonomyLevel, combinedListener, managed.cancelSignal
+                    managed.id, managed.prompt, managed.model, managed.autonomyLevel, combinedListener, managed.cancelSignal
             );
             SessionSnapshot finalSnapshot = managed.reconcileResult(result, stateMachine);
             safeBroadcast(finalSnapshot);
@@ -180,6 +183,20 @@ public class SessionManager {
         }
     }
 
+    /**
+     * 모델을 비워 두면 어댑터 기본 모델을 쓰고, 지정하면 어댑터가 공개한 목록 안의 값만 허용한다.
+     */
+    private static String resolveModel(AgentAdapter adapter, String requested) {
+        if (requested == null || requested.isBlank()) {
+            return adapter.defaultModel();
+        }
+        String model = requested.trim();
+        if (!adapter.models().contains(model)) {
+            throw new IllegalArgumentException(adapter.displayName() + "에서 지원하지 않는 모델입니다: " + model);
+        }
+        return model;
+    }
+
     private String resolveTitle(String title, String prompt) {
         if (title != null && !title.isBlank()) {
             return title.trim();
@@ -190,12 +207,19 @@ public class SessionManager {
                 : singleLine.substring(0, MAX_TITLE_LENGTH) + "...";
     }
 
-    public record AdapterSummary(String id, String displayName, String description) {}
+    public record AdapterSummary(
+            String id,
+            String displayName,
+            String description,
+            List<String> models,
+            String defaultModel
+    ) {}
 
     private static final class ManagedSession {
         final String id;
         final String title;
         final String adapterId;
+        final String model;
         final String prompt;
         final Instant createdAt;
         final AtomicBoolean cancelSignal = new AtomicBoolean(false);
@@ -212,6 +236,7 @@ public class SessionManager {
                 String id,
                 String title,
                 String adapterId,
+                String model,
                 String prompt,
                 AutonomyLevel autonomyLevel,
                 NotificationLevel notificationLevel
@@ -219,6 +244,7 @@ public class SessionManager {
             this.id = id;
             this.title = title;
             this.adapterId = adapterId;
+            this.model = model;
             this.prompt = prompt;
             this.autonomyLevel = autonomyLevel;
             this.notificationLevel = notificationLevel;
@@ -310,7 +336,7 @@ public class SessionManager {
 
         synchronized SessionSnapshot toSnapshot(SessionStateMachine stateMachine) {
             return new SessionSnapshot(
-                    id, title, adapterId, prompt, status, autonomyLevel, notificationLevel,
+                    id, title, adapterId, model, prompt, status, autonomyLevel, notificationLevel,
                     attentionReason, finalMessage, stateMachine.shouldNotify(status, notificationLevel),
                     createdAt, updatedAt, logs
             );

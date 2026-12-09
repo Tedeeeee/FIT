@@ -52,6 +52,7 @@ public class SessionController {
     public ResponseEntity<SessionSnapshot> createSession(@RequestBody CreateSessionRequest request) {
         SessionSnapshot created = sessionManager.startSession(
                 request.adapterId(),
+                request.model(),
                 request.title(),
                 request.prompt(),
                 request.autonomyLevel(),
@@ -90,6 +91,7 @@ public class SessionController {
 
     public record CreateSessionRequest(
             String adapterId,
+            String model,
             String title,
             String prompt,
             AutonomyLevel autonomyLevel,

@@ -53,12 +53,28 @@ class SessionControllerTest {
     }
 
     @Test
-    @DisplayName("등록된 어댑터 목록에 내장 체험 하네스와 Claude·AGY·Codex 구독 CLI 어댑터가 모두 포함된다")
+    @DisplayName("등록된 어댑터 목록은 내장 체험 하네스와 Claude·AGY·Codex 구독 CLI 어댑터를 등록 순서대로 돌려준다")
     void listsAllRegisteredAdapters() throws Exception {
         mockMvc.perform(get("/api/adapters"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[*].id", org.hamcrest.Matchers.containsInAnyOrder(
+                .andExpect(jsonPath("$[*].id", org.hamcrest.Matchers.contains(
                         "fit-demo", "claude-cli", "agy-cli", "codex-cli")));
+    }
+
+    @Test
+    @DisplayName("어댑터 목록은 CLI별 모델 목록과 기본 모델을 함께 내려주고, 체험 하네스는 모델 선택이 없다")
+    void listsModelOptionsPerAdapter() throws Exception {
+        mockMvc.perform(get("/api/adapters"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.id == 'claude-cli')].models[*]",
+                        org.hamcrest.Matchers.contains("fable", "opus", "sonnet", "haiku")))
+                .andExpect(jsonPath("$[?(@.id == 'agy-cli')].models[*]",
+                        org.hamcrest.Matchers.hasItems("gemini-4-hydrogen-low", "claude-opus-5-5-high")))
+                .andExpect(jsonPath("$[?(@.id == 'agy-cli')].defaultModel",
+                        org.hamcrest.Matchers.contains("gemini-4-hydrogen-low")))
+                .andExpect(jsonPath("$[?(@.id == 'codex-cli')].models[*]",
+                        org.hamcrest.Matchers.contains("gpt-5.6-luna", "gpt-5.6-terra")))
+                .andExpect(jsonPath("$[?(@.id == 'fit-demo')].models[*]", org.hamcrest.Matchers.empty()));
     }
 
     @Test
@@ -135,7 +151,7 @@ class SessionControllerTest {
     }
 
     @Test
-    @DisplayName("잘못된 요청은 400 Bad Request, 존재하지 않는 세션 ID는 404 Not Found를 반환한다")
+    @DisplayName("잘못된 요청(알 수 없는 어댑터·지원하지 않는 모델)은 400 Bad Request, 존재하지 않는 세션 ID는 404 Not Found를 반환한다")
     void returns400And404ForInvalidRequests() throws Exception {
         String badBody = """
                 {
@@ -148,6 +164,19 @@ class SessionControllerTest {
                         .content(badBody))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").isNotEmpty());
+
+        String unsupportedModelBody = """
+                {
+                  "adapterId": "fit-demo",
+                  "model": "sonnet",
+                  "prompt": "테스트"
+                }
+                """;
+        mockMvc.perform(post("/api/sessions")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(unsupportedModelBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", org.hamcrest.Matchers.containsString("지원하지 않는 모델")));
 
         mockMvc.perform(get("/api/sessions/sess-nonexistent"))
                 .andExpect(status().isNotFound())

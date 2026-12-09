@@ -79,7 +79,7 @@
       gap: 8px;
     }
     .row { display: flex; gap: 8px; }
-    .row > * { flex: 1; }
+    .row > * { flex: 1; min-width: 0; }
     select, input, textarea, button {
       font-family: inherit;
       font-size: 13px;
@@ -161,7 +161,8 @@
     .session-item.status-FAILED { border-left: 3px solid var(--failed); }
     .session-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     .session-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .session-meta { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
+    .session-meta { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+    .session-meta span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     .badge {
       font-size: 10px;
@@ -247,6 +248,7 @@
       <div class="launcher">
         <div class="row">
           <select id="adapterSelect" title="에이전트 어댑터"></select>
+          <select id="modelSelect" title="모델 (비우면 어댑터 기본값)"></select>
         </div>
         <div class="row">
           <select id="autonomySelect" title="자율성 수준">
@@ -302,6 +304,7 @@
     };
 
     const sessions = new Map();
+    const adapterById = new Map();
     let selectedId = null;
     let needsReviewOnly = false;
 
@@ -310,6 +313,7 @@
       await loadSessions();
       connectWebSocket();
       document.getElementById('startBtn').addEventListener('click', startSession);
+      document.getElementById('adapterSelect').addEventListener('change', renderModelOptions);
     }
 
     async function loadAdapters() {
@@ -318,12 +322,40 @@
       const select = document.getElementById('adapterSelect');
       select.replaceChildren();
       adapters.forEach(a => {
+        adapterById.set(a.id, a);
         const opt = document.createElement('option');
         opt.value = a.id;
         opt.textContent = a.displayName;
         opt.title = a.description;
         select.appendChild(opt);
       });
+      renderModelOptions();
+    }
+
+    function renderModelOptions() {
+      const adapter = adapterById.get(document.getElementById('adapterSelect').value);
+      const models = adapter?.models || [];
+      const select = document.getElementById('modelSelect');
+      select.replaceChildren();
+      select.disabled = models.length === 0;
+      const defaultOpt = document.createElement('option');
+      defaultOpt.value = '';
+      defaultOpt.textContent = models.length === 0
+        ? '모델: 선택 없음'
+        : `모델: 기본값 (${adapter.defaultModel || 'CLI 설정'})`;
+      select.appendChild(defaultOpt);
+      models.forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m;
+        opt.textContent = `모델: ${m}`;
+        select.appendChild(opt);
+      });
+    }
+
+    function modelLabel(s) {
+      if (s.model) return s.model;
+      const adapter = adapterById.get(s.adapterId);
+      return adapter?.models?.length ? 'CLI 기본 모델' : null;
     }
 
     async function loadSessions() {
@@ -358,6 +390,7 @@
 
     function fillPreset(prompt, autonomy) {
       document.getElementById('adapterSelect').value = 'fit-demo';
+      renderModelOptions();
       document.getElementById('autonomySelect').value = autonomy;
       document.getElementById('promptInput').value = prompt;
       document.getElementById('titleInput').value = '';
@@ -371,6 +404,7 @@
       }
       const payload = {
         adapterId: document.getElementById('adapterSelect').value,
+        model: document.getElementById('modelSelect').value,
         title: document.getElementById('titleInput').value.trim(),
         prompt,
         autonomyLevel: document.getElementById('autonomySelect').value,
@@ -470,7 +504,7 @@
         const meta = document.createElement('div');
         meta.className = 'session-meta';
         const left = document.createElement('span');
-        left.textContent = `${s.adapterId} · ${s.autonomyLevel}`;
+        left.textContent = [s.adapterId, modelLabel(s), s.autonomyLevel].filter(Boolean).join(' · ');
         const right = document.createElement('span');
         right.textContent = formatTime(s.updatedAt);
         meta.append(left, right);
@@ -498,7 +532,8 @@
       const sub = document.createElement('div');
       sub.style.color = 'var(--muted)';
       sub.style.fontSize = '12px';
-      sub.textContent = `${s.id} · ${s.adapterId} · 알림 활성: ${s.shouldNotify ? 'ON' : 'OFF'}`;
+      sub.textContent = [s.id, s.adapterId, modelLabel(s), `알림 활성: ${s.shouldNotify ? 'ON' : 'OFF'}`]
+        .filter(Boolean).join(' · ');
       titleBox.append(h2, sub);
 
       const actions = document.createElement('div');

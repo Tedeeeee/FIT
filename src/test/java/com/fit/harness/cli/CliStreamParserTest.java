@@ -112,7 +112,7 @@ class CliStreamParserTest {
     }
 
     @Test
-    @DisplayName("Codex는 exec stdin(-) 모드에 개인 설정 무시·기록 미저장·read-only 샌드박스·셸 도구 비활성화를 적용한다")
+    @DisplayName("Codex는 exec stdin(-) 모드에 개인 설정 무시·기록 미저장·read-only 샌드박스·셸 도구·웹 검색 비활성화를 적용한다")
     void buildsLockedDownCodexCommand() {
         CliProcessRunner codexRunner = new CliProcessRunner(
                 CliVendor.CODEX, "codex.cmd", null, Path.of("."), Duration.ofSeconds(30), () -> false, parser
@@ -128,6 +128,7 @@ class CliStreamParserTest {
         for (String feature : List.of("shell_tool", "unified_exec", "apps", "plugins", "browser_use", "computer_use")) {
             assertThat(String.join(" ", cmd)).contains("--disable " + feature);
         }
+        assertThat(cmd).containsSubsequence("-c", "web_search=disabled", "-");
         assertThat(cmd).doesNotContain("-m", "--dangerously-bypass-approvals-and-sandbox");
 
         CliProcessRunner withModel = new CliProcessRunner(

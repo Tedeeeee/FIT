@@ -59,6 +59,7 @@ public class DemoHarnessAdapter implements AgentAdapter {
     public AgentLoopResult execute(
             String sessionId,
             String prompt,
+            String model,
             AutonomyLevel autonomyLevel,
             AgentEventListener listener,
             AtomicBoolean cancelSignal

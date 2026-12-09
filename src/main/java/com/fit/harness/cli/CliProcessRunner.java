@@ -47,6 +47,7 @@ public class CliProcessRunner {
      * codex에서 끄는 기능 플래그. 셸 도구(shell_tool, unified_exec)를 아예 제공하지 않고,
      * ChatGPT 커넥터(apps)·플러그인·브라우저·컴퓨터 조작·이미지 생성도 끈다.
      * read-only 샌드박스와 --ignore-user-config(개인 MCP·모델 설정 무시)를 함께 쓴다.
+     * 웹 검색은 기능 플래그가 아니라 설정값이라 -c web_search=disabled로 따로 끈다 (gpt-5.6-terra가 스스로 검색함).
      */
     static final List<String> CODEX_DISABLED_FEATURES = List.of(
             "shell_tool", "unified_exec", "apps", "plugins", "browser_use", "computer_use", "image_generation"
@@ -128,6 +129,7 @@ public class CliProcessRunner {
         for (String feature : CODEX_DISABLED_FEATURES) {
             cmd.addAll(List.of("--disable", feature));
         }
+        cmd.addAll(List.of("-c", "web_search=disabled"));
         addModel(cmd, "-m");
         cmd.add("-");
     }

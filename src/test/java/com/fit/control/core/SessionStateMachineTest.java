@@ -143,7 +143,7 @@ class SessionStateMachineTest {
 
     private SessionSnapshot snapshot(String id, SessionStatus status, Instant updatedAt) {
         return new SessionSnapshot(
-                id, id, "fit-demo", "prompt", status,
+                id, id, "fit-demo", null, "prompt", status,
                 AutonomyLevel.ASSISTED, NotificationLevel.ERRORS_AND_APPROVALS,
                 null, null, false, updatedAt, updatedAt, List.of()
         );
