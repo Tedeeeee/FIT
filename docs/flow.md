@@ -154,7 +154,7 @@ sequenceDiagram
     AD-->>SM: 0이면 안 읽음, 아니면 실패, 취소면 취소
 ```
 
-- CLI가 **자기 내장 도구로** 일한다. FIT 보안 훅은 거치지 않는다 (방어선은 worktree 격리 + CLI 자체 권한 설정, 4단계에서 가드레일 hook 추가).
+- CLI가 **자기 내장 도구로** 일한다. FIT 보안 훅은 거치지 않는다 (방어선은 worktree 격리 + CLI 자체 권한 설정 + 아래 안전장치 hook).
 - 터미널 `claude`는 개인 `~/.claude` 설정을 그대로 쓴다.
 - 화면은 최근 1MB까지 보관해, 나중에 열거나 새로고침해도 이어서 보인다.
 - Windows ConPTY의 시작 커서 위치 질문(`ESC[6n`)은 FIT가 대신 답한다. 화면을 안 열어도 CLI가 멈추지 않는다.
@@ -175,6 +175,13 @@ sequenceDiagram
 - 토큰이 틀리면 403, 끝난 세션이면 404, 브라우저(Origin 헤더)에서 온 요청은 403. 세션이 끝나면 등록과 설정 파일을 지운다.
 - worktree는 세션이 끝나도 남긴다 (변경 보기·남기기·버리기는 6-1절).
 - 상태는 아직 "작업 중 → 끝"뿐이다. 승인 대기·질문을 `확인 필요`로 올리는 건 3단계(CLI hook).
+
+
+**안전장치** (`control::guard`, `fit.exe guard <작업 폴더> <hook 주소> <토큰>`)
+- claude 설정의 PreToolUse hook(도구: `Write|Edit|MultiEdit|NotebookEdit|Read|Bash|Glob|Grep`)으로 실행된다. FIT 서버를 거치지 않고 규칙 코드가 바로 판단한다 (LLM 판단 아님).
+- 규칙: ① 작업 폴더 밖 파일 수정 금지(`~/.claude`·세션 임시 폴더·시스템 임시 폴더 허용, 읽기는 허용) ② 비밀 파일(`.env`·`.env.*`(`.env.example` 등 제외)·`*.pem`·`*.key`·`id_rsa*`·`id_ed25519*`·`credentials.json`·`.netrc`) 읽기·수정·Bash 명령 금지 ③ `main`/`master`로 직접 push·강제 push 금지.
+- 막을 때: stdout에 `permissionDecision: deny` JSON(이유 포함) → claude는 도구를 실행하지 않고 이유를 읽는다. 동시에 FIT에 `FitGuardBlocked`를 보내 세션 기록에 `차단됨 — 이유`(오류 표시)로 남는다. 통과면 아무것도 쓰지 않는다.
+- 한계: Bash 명령의 파일 쓰기 경로는 해석하지 않는다. 입력이 깨졌으면 막지 않는다.
 
 ## 6-3. 관제실 화면 구성 (`ui/index.html`)
 
@@ -235,6 +242,7 @@ src/
     worktree.rs           세션별 Git Worktree (6-1절)
     worktree_service.rs   작업 폴더 목록·남기기·버리기·자동 정리 (6-1절)
     hooks.rs              CLI hook으로 터미널 세션 상태 읽기 (6-2절)
+    guard.rs              안전장치: 도구 쓰기 직전 규칙 검사 (6-2절)
     projects.rs           프로젝트(세션을 띄울 저장소) 목록 (6-1절)
     terminal.rs           PTY 터미널 · 터미널 보관소 (6-2절)
     adapter/terminal.rs   터미널 세션 어댑터 (claude-terminal)
