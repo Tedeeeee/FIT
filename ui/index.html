@@ -225,7 +225,8 @@
     .nav { display: flex; flex-direction: column; gap: 1px; }
     .nav button { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 7px; color: var(--t2); font-weight: 500; width: 100%; text-align: left; }
     .nav button:hover { background: var(--hover); color: var(--text); }
-    .nav button.on { background: var(--raised); color: var(--text); }
+    /* 메뉴는 홈 하나라 상자 없이 가벼운 줄로. 지금 홈이면 글자만 밝게 */
+    .nav button.on { color: var(--text); }
     .nav .cnt { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--t3); }
     .nav .cnt.acc { color: #1d1006; background: var(--acc); border-radius: 999px; padding: 0 6px; font-weight: 700; }
     .s-list { flex: 1; overflow-y: auto; padding: 4px 8px 10px; border-top: 1px solid var(--line); }
@@ -271,7 +272,6 @@
     .proj-h .new.rm:hover { background: var(--fail-bg); color: var(--fail); }
     .proj-h .new.rm .svg { width: 12px; height: 12px; }
     .proj-body { padding-left: 14px; margin-left: 11px; border-left: 1px solid var(--line); }
-    .proj-empty { color: var(--t3); font-size: 12px; padding: 4px 8px 8px; }
     .past { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 6px; border-radius: 6px; color: var(--t3); font-size: 11.5px; font-weight: 600; text-align: left; }
     .past:hover { background: var(--hover); color: var(--t2); }
     .past .svg { width: 12px; height: 12px; margin-left: auto; }
@@ -373,7 +373,7 @@
     .bar.note > .svg { color: var(--t3); }
     .tabs { display: flex; gap: 22px; padding: 0 22px; margin-top: 14px; border-bottom: 1px solid var(--line); }
     /* 세션 화면 위(제목·단추·알림 막대)와 아래(터미널 + 옆 칸) 사이 줄 */
-    .s-top { padding-bottom: 14px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+    .sess-top { padding-bottom: 14px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
     .s-head .acts { align-items: center; }
     .s-head .acts .vsep { width: 1px; height: 18px; background: var(--line-2); margin: 0 4px; }
     .btn.tgl .c { font-size: 11px; color: var(--t3); font-weight: 500; }
@@ -1692,7 +1692,6 @@
       node.appendChild(head);
       if (open) {
         const body = el('div', 'proj-body');
-        if (!items.length) body.appendChild(el('div', 'proj-empty', '아직 세션이 없어요'));
         appendSessions(body, items, p.id);
         node.appendChild(body);
       }
@@ -1868,7 +1867,7 @@
         side.append(sideGrip(shell), el('div', 'side-in'));
         const body = el('div', 's-body');
         body.append(el('div', 's-main'), side);
-        shell.append(el('div', 's-top'), body);
+        shell.append(el('div', 'sess-top'), body);
         const w = Number(readPref('fit.sideW'));
         if (w >= 320) shell.style.setProperty('--side-w', `${w}px`);
         main.replaceChildren(shell);
