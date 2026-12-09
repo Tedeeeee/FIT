@@ -163,7 +163,6 @@
     .btn.danger { color: var(--fail); }
     .btn.danger-fill { background: var(--fail); border-color: var(--fail); color: #fff; font-weight: 700; }
     .btn.sm { height: 26px; padding: 0 9px; font-size: 12px; }
-    .kbd { font-family: var(--mono); font-size: 10.5px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--line-2); color: var(--t3); font-weight: 400; line-height: 16px; }
 
     select {
       appearance: none; height: 30px; padding: 0 28px 0 10px; border-radius: 7px;
@@ -223,7 +222,6 @@
     .mark { flex-shrink: 0; display: block; }
     .new-btn { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line-2); font-weight: 600; width: 100%; }
     .new-btn:hover { background: var(--hover); }
-    .new-btn .kbd { margin-left: auto; }
     .nav { display: flex; flex-direction: column; gap: 1px; }
     .nav button { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 7px; color: var(--t2); font-weight: 500; width: 100%; text-align: left; }
     .nav button:hover { background: var(--hover); color: var(--text); }
@@ -480,6 +478,7 @@
     .c-more input { height: 32px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--panel); padding: 0 10px; outline: none; }
     .c-more .r { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--t3); font-size: 12px; }
     .c-err { color: var(--fail); font-size: 12.5px; }
+    .c-row .c-err { margin-left: auto; } /* 시작 단추를 오른쪽 끝으로 */
     .dialog { width: min(440px, 100%); background: var(--raised); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); padding: 20px; display: flex; flex-direction: column; gap: 10px; }
     .dialog h2 { font-size: 15px; font-weight: 700; }
     .dialog p { color: var(--t2); line-height: 1.6; white-space: pre-wrap; }
@@ -726,8 +725,7 @@
         <select id="modelSelect" title="모델"></select>
         <button id="flowBtn" type="button" class="btn sm ghost" hidden></button>
         <span id="composerError" class="c-err"></span>
-        <span class="c-hint"><span class="kbd">Ctrl Enter</span></span>
-        <button id="startBtn" type="button" class="btn acc">시작</button>
+        <button id="startBtn" type="button" class="btn acc" title="Ctrl+Enter로도 시작할 수 있어요">시작</button>
       </div>
       <!-- 체험 예시: 체험 하네스(fit-demo)가 있을 때만 보인다 (터미널 세션을 못 쓰는 서버) -->
       <div class="c-more" id="presetRow" hidden>
@@ -3200,8 +3198,10 @@
       box.appendChild(note);
 
       const foot = el('div', 'nf-foot');
+      const startFlowBtn = button('btn acc', '오케스트레이션 시작', startFlow, 'play');
+      startFlowBtn.title = 'Ctrl+Enter로도 시작할 수 있어요';
       foot.append(el('span', 'note', '마지막에 고른 AI를 기억해 다음에 미리 채워요.'),
-        button('btn ghost line', '취소', closeNewFlow), el('span', 'kbd', 'Ctrl Enter'), button('btn acc', '오케스트레이션 시작', startFlow, 'play'));
+        button('btn ghost line', '취소', closeNewFlow), startFlowBtn);
       box.appendChild(foot);
       page.appendChild(box);
       return page;
@@ -3400,7 +3400,8 @@
       C.projectChip = $('projectChip');
       [C.adapter, C.model].forEach(enhanceSelect);
       const nb = $('newBtn');
-      nb.append(icon('plus'), '새 세션', el('span', 'kbd', 'Ctrl N'));
+      nb.append(icon('plus'), '새 세션');
+      nb.title = '새 세션 (Ctrl+N)';
       nb.onclick = openComposer;
       // 큰 일은 흐름으로: 쓰던 글을 목표로 들고 새 흐름 화면으로 간다 (흐름을 지원하는 서버에서만 보인다)
       C.flowBtn = $('flowBtn');
