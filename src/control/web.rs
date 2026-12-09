@@ -19,6 +19,9 @@ use serde_json::json;
 use tokio::sync::broadcast;
 
 use super::adapter::AgentAdapter;
+use super::flow::{
+    FlowError, FlowManager, FlowSnapshot, Gate1Decision, Gate2Decision, NewFlow, RoleDefaults,
+};
 use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
 use super::model::{AutonomyLevel, NotificationLevel, SessionSnapshot};
 use super::projects::{FoundRepo, Project, ProjectError, ProjectRegistry};
@@ -43,6 +46,7 @@ pub struct AppState {
     worktrees: Option<Arc<WorktreeService>>,
     hooks: Option<Arc<HookRegistry>>,
     projects: Option<Arc<ProjectRegistry>>,
+    flows: Option<Arc<FlowManager>>,
 }
 
 /// 어댑터와 이벤트 영구 기록기로 SessionManager와 WebSocket 브로드캐스트를 묶어 라우터를 만든다.
@@ -95,6 +99,16 @@ pub fn build_app_full(
         }
     });
     let manager = Arc::new(SessionManager::new(adapters, persistence, broadcaster));
+    let flows = projects.as_ref().map(|projects| {
+        FlowManager::new(
+            manager.clone(),
+            projects.clone(),
+            terminals.clone(),
+            projects
+                .data_dir()
+                .map(|dir| dir.join("flow-defaults.json")),
+        )
+    });
     router(AppState {
         manager,
         events,
@@ -102,6 +116,7 @@ pub fn build_app_full(
         worktrees,
         hooks,
         projects,
+        flows,
     })
 }
 
@@ -112,6 +127,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/adapters", get(list_adapters))
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/{id}", get(get_session))
+        .route("/api/flows", get(list_flows).post(start_flow))
+        .route("/api/flows/defaults", get(flow_defaults))
+        .route("/api/flows/{id}", get(get_flow))
+        .route("/api/flows/{id}/gate1", post(flow_gate1))
+        .route("/api/flows/{id}/gate2", post(flow_gate2))
+        .route("/api/flows/{id}/cancel", post(cancel_flow))
         .route("/api/sessions/{id}/read", post(mark_read))
         .route("/api/sessions/{id}/cancel", post(cancel_session))
         .route("/api/sessions/{id}/preferences", patch(update_preferences))
@@ -183,6 +204,119 @@ impl From<WorktreeError> for ApiError {
 }
 
 type ApiResult<T> = Result<Json<T>, ApiError>;
+
+// ---- 멀티 에이전트 흐름 ----
+
+impl From<FlowError> for ApiError {
+    fn from(error: FlowError) -> Self {
+        let status = match error {
+            FlowError::NotFound(_) => StatusCode::NOT_FOUND,
+            FlowError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            FlowError::Conflict(_) => StatusCode::CONFLICT,
+        };
+        Self(status, error.message().to_string())
+    }
+}
+
+fn flows_of(state: &AppState) -> Result<Arc<FlowManager>, ApiError> {
+    state.flows.clone().ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "터미널 세션이 꺼져 있어 멀티 에이전트 흐름을 쓸 수 없습니다. fit.toml의 [terminal]을 확인하세요."
+                .to_string(),
+        )
+    })
+}
+
+/// 흐름을 바꾸는 요청: 출처를 확인하고 블로킹 스레드에서 처리한다 (git·세션 시작).
+async fn flow_action<T: Send + 'static>(
+    state: AppState,
+    headers: HeaderMap,
+    action: impl FnOnce(Arc<FlowManager>) -> Result<T, FlowError> + Send + 'static,
+) -> Result<T, Response> {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return Err(forbidden);
+    }
+    let flows = flows_of(&state).map_err(IntoResponse::into_response)?;
+    tokio::task::spawn_blocking(move || action(flows))
+        .await
+        .map_err(|e| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("흐름 처리 중 오류: {e}"),
+            )
+            .into_response()
+        })?
+        .map_err(|e| ApiError::from(e).into_response())
+}
+
+async fn list_flows(State(state): State<AppState>) -> ApiResult<Vec<FlowSnapshot>> {
+    Ok(Json(flows_of(&state)?.list()))
+}
+
+async fn flow_defaults(State(state): State<AppState>) -> ApiResult<RoleDefaults> {
+    Ok(Json(flows_of(&state)?.defaults()))
+}
+
+async fn get_flow(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<FlowSnapshot> {
+    Ok(Json(flows_of(&state)?.get(&id)?))
+}
+
+async fn start_flow(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<NewFlow>, JsonRejection>,
+) -> Result<(StatusCode, Json<FlowSnapshot>), Response> {
+    let Json(request) = body.map_err(|e| ApiError::from(e).into_response())?;
+    let flow = flow_action(state, headers, move |flows| flows.start(request)).await?;
+    Ok((StatusCode::CREATED, Json(flow)))
+}
+
+async fn flow_gate1(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<Gate1Decision>, JsonRejection>,
+) -> Result<Json<FlowSnapshot>, Response> {
+    let Json(decision) = body.map_err(|e| ApiError::from(e).into_response())?;
+    flow_action(state, headers, move |flows| {
+        flows.decide_gate1(&id, decision)
+    })
+    .await
+    .map(Json)
+}
+
+#[derive(serde::Deserialize)]
+struct Gate2Body {
+    decision: Gate2Decision,
+}
+
+async fn flow_gate2(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<Gate2Body>, JsonRejection>,
+) -> Result<Json<FlowSnapshot>, Response> {
+    let Json(Gate2Body { decision }) = body.map_err(|e| ApiError::from(e).into_response())?;
+    flow_action(state, headers, move |flows| {
+        flows.decide_gate2(&id, decision)
+    })
+    .await
+    .map(Json)
+}
+
+async fn cancel_flow(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<FlowSnapshot>, Response> {
+    flow_action(state, headers, move |flows| flows.cancel(&id))
+        .await
+        .map(Json)
+}
 
 async fn index() -> Html<&'static str> {
     Html(INDEX_HTML)

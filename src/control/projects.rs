@@ -104,6 +104,13 @@ impl ProjectRegistry {
         Self::new(manager, root, None)
     }
 
+    /// 프로젝트 목록을 저장하는 폴더 (FIT 데이터 폴더). 저장하지 않으면 None.
+    pub fn data_dir(&self) -> Option<PathBuf> {
+        self.store
+            .as_ref()
+            .and_then(|path| path.parent().map(PathBuf::from))
+    }
+
     pub fn default_id(&self) -> &str {
         &self.default_id
     }

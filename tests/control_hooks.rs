@@ -340,6 +340,7 @@ fn hook을_따라_작업_중_확인_필요_안_읽음_완료가_차례로_바뀐
         .start_session(NewSession {
             adapter_id: Some("waiting".into()),
             project_id: None,
+            base_ref: None,
             model: None,
             title: None,
             prompt: Some("쇼핑몰 만들어 줘".into()),

@@ -209,6 +209,7 @@ fn start(manager: &SessionManager, project: Option<&str>) -> String {
         .start_session(NewSession {
             adapter_id: Some("test-terminal".into()),
             project_id: project.map(str::to_string),
+            base_ref: None,
             prompt: Some("프로젝트 테스트".into()),
             ..Default::default()
         })

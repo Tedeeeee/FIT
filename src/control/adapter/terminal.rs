@@ -303,7 +303,7 @@ impl AgentAdapter for TerminalAgentAdapter {
             }
             None => self.worktrees.clone(),
         };
-        let worktree = manager.create(&run.session_id)?;
+        let worktree = manager.create_from(&run.session_id, run.base_ref.as_deref())?;
         let mut spec = (self.build_command)(&run, &worktree);
         let hooked = self.prepare_hooks(&run, &worktree.path);
         if let Some(hook_args) = &hooked {

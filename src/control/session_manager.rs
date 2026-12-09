@@ -64,6 +64,8 @@ pub struct NewSession {
     pub adapter_id: Option<String>,
     /// 세션을 띄울 프로젝트. 비우면 기본 프로젝트 (터미널 세션만 쓴다).
     pub project_id: Option<String>,
+    /// 작업 폴더를 만들 시작점(브랜치·커밋). 비우면 저장소의 현재 HEAD (터미널 세션만 쓴다).
+    pub base_ref: Option<String>,
     pub model: Option<String>,
     pub title: Option<String>,
     pub prompt: Option<String>,
@@ -137,7 +139,7 @@ impl SessionManager {
             })?;
         let model = resolve_model(adapter.as_ref(), request.model.as_deref())?;
         let id = format!("sess-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        let managed = Arc::new(ManagedSession::new(
+        let mut session = ManagedSession::new(
             id.clone(),
             resolve_title(request.title.as_deref(), &prompt),
             adapter.id().to_string(),
@@ -151,7 +153,12 @@ impl SessionManager {
             request
                 .notification_level
                 .unwrap_or(NotificationLevel::ErrorsAndApprovals),
-        ));
+        );
+        session.base_ref = request
+            .base_ref
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty());
+        let managed = Arc::new(session);
         self.lock_sessions().insert(id, managed.clone());
         let initial = managed.snapshot();
         safe_broadcast(&self.broadcaster, &initial);
@@ -247,6 +254,7 @@ fn run_adapter(
     let run = AdapterRun {
         session_id: managed.id.clone(),
         project_id: managed.project_id.clone(),
+        base_ref: managed.base_ref.clone(),
         prompt: managed.prompt.clone(),
         model: managed.model.clone(),
         autonomy_level: managed.lock().autonomy_level,
@@ -298,6 +306,7 @@ struct ManagedSession {
     title: String,
     adapter_id: String,
     project_id: Option<String>,
+    base_ref: Option<String>,
     model: Option<String>,
     prompt: String,
     created_at: Timestamp,
@@ -333,6 +342,7 @@ impl ManagedSession {
             title,
             adapter_id,
             project_id,
+            base_ref: None,
             model,
             prompt,
             created_at: now,

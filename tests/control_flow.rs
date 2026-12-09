@@ -1,0 +1,691 @@
+//! 멀티 에이전트 흐름 테스트: 가짜 AI(어댑터)로 계획 → 검토 → Gate 1 → 작업자 → 합치기 → 결과 검토 → Gate 2를 돈다.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use fit::control::adapter::{AdapterRun, AgentAdapter};
+use fit::control::flow::{
+    AgentChoice, ApprovedTask, FlowError, FlowManager, FlowSnapshot, FlowStage, Gate1Decision,
+    Gate2Decision, NewFlow, PLAN_FILE, PlanTask, parse_plan,
+};
+use fit::control::projects::ProjectRegistry;
+use fit::control::session_manager::{SessionManager, noop_broadcaster};
+use fit::control::terminal::TerminalRegistry;
+use fit::control::worktree::{Worktree, WorktreeManager};
+use fit::harness::agent_loop::{AgentLoopResult, LoopStatus};
+use fit::harness::event::noop_listener;
+use tempfile::TempDir;
+
+const WAIT: Duration = Duration::from_secs(60);
+
+type Behave = dyn Fn(&AdapterRun, &Worktree) -> Result<String, String> + Send + Sync;
+
+/// 터미널 대신 바로 일하고 답하는 가짜 AI. 작업 폴더는 진짜로 만든다.
+struct FakeAgent {
+    id: String,
+    manager: Arc<WorktreeManager>,
+    behave: Box<Behave>,
+}
+
+impl AgentAdapter for FakeAgent {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn display_name(&self) -> &str {
+        &self.id
+    }
+    fn description(&self) -> &str {
+        "테스트용 가짜 AI"
+    }
+    fn models(&self) -> &[String] {
+        &[]
+    }
+    fn is_terminal(&self) -> bool {
+        true
+    }
+    fn execute(&self, run: AdapterRun) -> Result<AgentLoopResult, String> {
+        let worktree = self
+            .manager
+            .create_from(&run.session_id, run.base_ref.as_deref())?;
+        let reply = (self.behave)(&run, &worktree)?;
+        Ok(AgentLoopResult {
+            status: LoopStatus::Completed,
+            message: reply,
+            transcript: Vec::new(),
+            turns_used: 1,
+        })
+    }
+}
+
+/// 터미널 세션이 아닌 어댑터 (흐름에 못 쓴다).
+struct PlainAgent;
+impl AgentAdapter for PlainAgent {
+    fn id(&self) -> &str {
+        "plain"
+    }
+    fn display_name(&self) -> &str {
+        "일반"
+    }
+    fn description(&self) -> &str {
+        "테스트용"
+    }
+    fn execute(&self, _run: AdapterRun) -> Result<AgentLoopResult, String> {
+        Err("쓰면 안 됨".into())
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} 실패: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn write(dir: &Path, path: &str, text: &str) {
+    let file = dir.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+}
+
+struct Fixture {
+    _dir: TempDir,
+    repo: PathBuf,
+    manager: Arc<WorktreeManager>,
+    registry: Arc<ProjectRegistry>,
+    store: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = TempDir::new().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let repo = root.join("shop");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "FIT 테스트"]);
+        git(&repo, &["config", "user.email", "fit-test@localhost"]);
+        write(&repo, "README.md", "쇼핑몰\n");
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "초기 커밋"]);
+        let manager = Arc::new(
+            WorktreeManager::new(&repo, &root.join("data").join("worktrees").join("shop")).unwrap(),
+        );
+        let registry =
+            ProjectRegistry::new(manager.clone(), root.join("data").join("worktrees"), None);
+        Self {
+            store: root.join("data").join("flow-defaults.json"),
+            _dir: dir,
+            repo,
+            manager,
+            registry,
+        }
+    }
+
+    fn agent(
+        &self,
+        id: &str,
+        behave: impl Fn(&AdapterRun, &Worktree) -> Result<String, String> + Send + Sync + 'static,
+    ) -> Arc<dyn AgentAdapter> {
+        Arc::new(FakeAgent {
+            id: id.to_string(),
+            manager: self.manager.clone(),
+            behave: Box::new(behave),
+        })
+    }
+
+    fn flows(
+        &self,
+        adapters: Vec<Arc<dyn AgentAdapter>>,
+    ) -> (Arc<FlowManager>, Arc<SessionManager>) {
+        let sessions = Arc::new(SessionManager::new(
+            adapters,
+            noop_listener(),
+            noop_broadcaster(),
+        ));
+        let flows = FlowManager::new(
+            sessions.clone(),
+            self.registry.clone(),
+            TerminalRegistry::new(),
+            Some(self.store.clone()),
+        )
+        .with_tick(Duration::from_millis(30));
+        (flows, sessions)
+    }
+}
+
+const PLAN: &str = r#"계획입니다:
+```json
+{"summary": "목록과 장바구니", "tasks": [
+  {"title": "상품 목록", "detail": "목록 페이지", "files": ["src/list.txt"], "doneWhen": "목록이 보인다"},
+  {"title": "장바구니", "detail": "담기 버튼", "files": ["src/cart.txt"], "doneWhen": "담긴다"}
+]}
+```"#;
+
+fn planner(fx: &Fixture) -> Arc<dyn AgentAdapter> {
+    fx.agent("planner-ai", |_run, wt| {
+        write(&wt.path, PLAN_FILE, PLAN);
+        Ok("두 작업으로 나눴어요".into())
+    })
+}
+
+/// 프롬프트에 적힌 고칠 파일에 내용을 쓰는 작업자. `commit`이면 스스로 커밋한다.
+fn worker(fx: &Fixture, id: &str, commit: bool) -> Arc<dyn AgentAdapter> {
+    let name = id.to_string();
+    fx.agent(id, move |run, wt| {
+        let id = &name;
+        let file = if run.prompt.contains("src/list.txt") {
+            "src/list.txt"
+        } else {
+            "src/cart.txt"
+        };
+        write(&wt.path, file, &format!("{id}가 만듦\n"));
+        if commit {
+            git(&wt.path, &["add", "-A"]);
+            git(&wt.path, &["commit", "-q", "-m", "작업"]);
+        }
+        Ok(format!("{file} 완료"))
+    })
+}
+
+fn choice(id: &str) -> AgentChoice {
+    AgentChoice {
+        adapter_id: id.into(),
+        model: None,
+    }
+}
+
+fn new_flow(plan_reviewer: Option<&str>, result_reviewer: Option<&str>) -> NewFlow {
+    NewFlow {
+        goal: "상품 목록과 장바구니 만들기".into(),
+        project_id: None,
+        planner: choice("planner-ai"),
+        plan_reviewer: plan_reviewer.map(choice),
+        result_reviewer: result_reviewer.map(choice),
+    }
+}
+
+fn wait_for(flows: &FlowManager, id: &str, check: impl Fn(&FlowSnapshot) -> bool) -> FlowSnapshot {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let snapshot = flows.get(id).unwrap();
+        if check(&snapshot) {
+            return snapshot;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "기다리던 상태가 오지 않았다: {snapshot:#?}"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
+fn approve(snapshot: &FlowSnapshot, agents: &[&str]) -> Gate1Decision {
+    let plan = snapshot.plan.as_ref().unwrap();
+    Gate1Decision::Approve {
+        tasks: plan
+            .tasks
+            .iter()
+            .zip(agents)
+            .map(|(task, agent)| ApprovedTask {
+                task: task.clone(),
+                agent: choice(agent),
+            })
+            .collect(),
+    }
+}
+
+// ---- 한 바퀴 ----
+
+#[test]
+fn 계획부터_합치기까지_한_바퀴_돌고_작업마다_다른_ai를_쓸_수_있다() {
+    let fx = Fixture::new();
+    let plan_reviewer = fx.agent("review-ai", |run, _wt| {
+        assert!(
+            run.prompt.contains("상품 목록"),
+            "계획이 프롬프트에 들어간다"
+        );
+        Ok("문제 없음".into())
+    });
+    let result_reviewer = fx.agent("result-ai", |_run, wt| {
+        // 결과 검토는 작업자들의 결과를 합친 브랜치에서 시작한다.
+        let both = wt.path.join("src/list.txt").is_file() && wt.path.join("src/cart.txt").is_file();
+        Ok(if both {
+            "두 결과가 다 있어요".into()
+        } else {
+            "결과가 빠졌어요".into()
+        })
+    });
+    let (flows, _) = fx.flows(vec![
+        planner(&fx),
+        plan_reviewer,
+        result_reviewer,
+        worker(&fx, "worker-a", true),
+        worker(&fx, "worker-b", false),
+    ]);
+
+    let started = flows
+        .start(new_flow(Some("review-ai"), Some("result-ai")))
+        .unwrap();
+    assert_eq!(started.stage, FlowStage::Planning);
+    let gate1 = wait_for(&flows, &started.id, |s| s.stage == FlowStage::Gate1);
+    assert_eq!(gate1.plan.as_ref().unwrap().tasks.len(), 2);
+    assert_eq!(gate1.plan_review.as_deref(), Some("문제 없음"));
+
+    // 작업마다 다른 AI를 고른다.
+    let working = flows
+        .decide_gate1(&started.id, approve(&gate1, &["worker-a", "worker-b"]))
+        .unwrap();
+    assert_eq!(working.stage, FlowStage::Working);
+    let gate2 = wait_for(&flows, &started.id, |s| s.stage == FlowStage::Gate2);
+
+    assert_eq!(gate2.attention, None);
+    assert_eq!(gate2.result_review.as_deref(), Some("두 결과가 다 있어요"));
+    assert_eq!(gate2.tasks[0].agent.adapter_id, "worker-a");
+    assert_eq!(gate2.tasks[1].agent.adapter_id, "worker-b");
+    assert_eq!(gate2.tasks[0].changed_files, vec!["src/list.txt"]);
+    assert_eq!(
+        gate2.tasks[1].changed_files,
+        vec!["src/cart.txt"],
+        "커밋 안 한 변경도 커밋해서 합친다"
+    );
+    assert_eq!(gate2.tasks[1].summary.as_deref(), Some("src/cart.txt 완료"));
+    assert_eq!(
+        gate2.integration_files,
+        vec!["src/cart.txt", "src/list.txt"]
+    );
+    assert!(
+        !fx.repo.join("src/list.txt").exists(),
+        "Gate 2 전에는 main에 안 들어간다"
+    );
+
+    let merged = flows
+        .decide_gate2(&started.id, Gate2Decision::Merge)
+        .unwrap();
+    assert_eq!(merged.stage, FlowStage::Merged);
+    assert!(fx.repo.join("src/list.txt").is_file());
+    assert!(fx.repo.join("src/cart.txt").is_file());
+    assert!(git(&fx.repo, &["log", "-1", "--format=%s"]).contains(&started.id));
+}
+
+#[test]
+fn 검토를_없음으로_고르면_바로_gate로_간다() {
+    let fx = Fixture::new();
+    let (flows, sessions) = fx.flows(vec![planner(&fx), worker(&fx, "worker-a", true)]);
+
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    assert_eq!(gate1.plan_review_session, None);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["worker-a", "worker-a"]))
+        .unwrap();
+    let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+    assert_eq!(gate2.result_review_session, None);
+
+    let discarded = flows.decide_gate2(&id, Gate2Decision::Discard).unwrap();
+    assert_eq!(discarded.stage, FlowStage::Discarded);
+    assert!(
+        !fx.repo.join("src/list.txt").exists(),
+        "버리면 main은 그대로"
+    );
+    let branch = gate2.integration_branch.unwrap();
+    assert!(
+        git(&fx.repo, &["branch", "--list", &branch]).contains(&branch),
+        "합친 브랜치는 남는다"
+    );
+    assert_eq!(sessions.list_sessions(false).len(), 3);
+}
+
+// ---- 멈추는 경우 ----
+
+#[test]
+fn 작업자들이_같은_파일을_고치면_합치다_멈추고_알린다() {
+    let fx = Fixture::new();
+    let clash = fx.agent("clash-ai", |run, wt| {
+        write(&wt.path, "README.md", &format!("{}\n", run.session_id));
+        Ok("README 고침".into())
+    });
+    let (flows, _) = fx.flows(vec![planner(&fx), clash]);
+
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["clash-ai", "clash-ai"]))
+        .unwrap();
+    let stuck = wait_for(&flows, &id, |s| s.attention.is_some());
+
+    assert_eq!(stuck.stage, FlowStage::Merging);
+    let attention = stuck.attention.unwrap();
+    assert!(
+        attention.contains("충돌") && attention.contains("README.md"),
+        "{attention}"
+    );
+    assert_eq!(flows.cancel(&id).unwrap().stage, FlowStage::Cancelled);
+}
+
+#[test]
+fn 계획_파일이_없으면_알리고_gate로_가지_않는다() {
+    let fx = Fixture::new();
+    let lazy = fx.agent("planner-ai", |_run, _wt| {
+        Ok("계획 세웠어요 (파일은 안 씀)".into())
+    });
+    let (flows, _) = fx.flows(vec![lazy]);
+
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let stuck = wait_for(&flows, &id, |s| s.attention.is_some());
+
+    assert_eq!(stuck.stage, FlowStage::Planning);
+    assert!(stuck.attention.unwrap().contains(PLAN_FILE));
+}
+
+#[test]
+fn 작업자가_실패하면_알린다() {
+    let fx = Fixture::new();
+    let broken = fx.agent("broken-ai", |_run, _wt| Err("CLI가 죽었어요".into()));
+    let (flows, _) = fx.flows(vec![planner(&fx), broken, worker(&fx, "worker-a", true)]);
+
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["worker-a", "broken-ai"]))
+        .unwrap();
+    let stuck = wait_for(&flows, &id, |s| s.attention.is_some());
+
+    assert_eq!(stuck.stage, FlowStage::Working);
+    assert!(stuck.attention.unwrap().contains("작업 2"));
+}
+
+// ---- 사람의 결정 ----
+
+#[test]
+fn 고르는_ai는_터미널_세션이고_있는_모델이어야_한다() {
+    let fx = Fixture::new();
+    let (flows, _) = fx.flows(vec![planner(&fx), Arc::new(PlainAgent)]);
+
+    let mut plain = new_flow(None, None);
+    plain.planner = choice("plain");
+    let mut ghost = new_flow(None, None);
+    ghost.plan_reviewer = Some(choice("ghost"));
+    let mut empty = new_flow(None, None);
+    empty.goal = "  ".into();
+
+    for request in [plain, ghost, empty] {
+        assert!(matches!(
+            flows.start(request),
+            Err(FlowError::BadRequest(_))
+        ));
+    }
+}
+
+#[test]
+fn 단계에_맞지_않는_결정은_거절하고_작업이_없으면_승인할_수_없다() {
+    let fx = Fixture::new();
+    let (flows, _) = fx.flows(vec![planner(&fx), worker(&fx, "worker-a", true)]);
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+
+    assert!(matches!(
+        flows.decide_gate2(&id, Gate2Decision::Merge),
+        Err(FlowError::Conflict(_))
+    ));
+    wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    assert!(matches!(
+        flows.decide_gate1(&id, Gate1Decision::Approve { tasks: Vec::new() }),
+        Err(FlowError::BadRequest(_))
+    ));
+    let nameless = Gate1Decision::Approve {
+        tasks: vec![ApprovedTask {
+            task: PlanTask {
+                title: " ".into(),
+                detail: String::new(),
+                files: Vec::new(),
+                done_when: String::new(),
+            },
+            agent: choice("worker-a"),
+        }],
+    };
+    assert!(matches!(
+        flows.decide_gate1(&id, nameless),
+        Err(FlowError::BadRequest(_))
+    ));
+    assert!(matches!(
+        flows.get("flow-없음"),
+        Err(FlowError::NotFound(_))
+    ));
+}
+
+#[test]
+fn 취소하면_흐름에서_돌고_있는_세션도_취소한다() {
+    use std::sync::atomic::Ordering;
+    let fx = Fixture::new();
+    let slow = fx.agent("planner-ai", |run, _wt| {
+        while !run.cancel.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok("취소됨".into())
+    });
+    let (flows, sessions) = fx.flows(vec![slow]);
+    let started = flows.start(new_flow(None, None)).unwrap();
+    let planner_session = started.planner_session.clone().unwrap();
+
+    let cancelled = flows.cancel(&started.id).unwrap();
+
+    assert_eq!(cancelled.stage, FlowStage::Cancelled);
+    let deadline = Instant::now() + WAIT;
+    while format!(
+        "{:?}",
+        sessions.get_session(&planner_session).unwrap().status
+    ) != "Cancelled"
+    {
+        assert!(
+            Instant::now() < deadline,
+            "계획 담당 세션이 취소되지 않았다"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn 마지막에_고른_ai를_기억하고_다음에_다시_읽는다() {
+    let fx = Fixture::new();
+    let (flows, _) = fx.flows(vec![planner(&fx), worker(&fx, "worker-a", true)]);
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["worker-a", "worker-a"]))
+        .unwrap();
+
+    let (reloaded, _) = fx.flows(vec![]);
+    let defaults = reloaded.defaults();
+    assert_eq!(defaults.planner, Some(choice("planner-ai")));
+    assert_eq!(defaults.plan_reviewer, None);
+    assert_eq!(defaults.worker, Some(choice("worker-a")));
+}
+
+// ---- 계획 읽기 ----
+
+#[test]
+fn 계획은_설명이_섞여도_json만_읽고_빈_작업은_거절한다() {
+    let plan = parse_plan(PLAN).unwrap();
+    assert_eq!(plan.summary, "목록과 장바구니");
+    assert_eq!(plan.tasks[1].done_when, "담긴다");
+    assert!(parse_plan("계획 없음").is_err());
+    assert!(parse_plan(r#"{"tasks": []}"#).is_err());
+    assert!(parse_plan(r#"{"tasks": [{"title": "  "}]}"#).is_err());
+    let many: Vec<String> = (0..7).map(|i| format!(r#"{{"title": "t{i}"}}"#)).collect();
+    assert!(parse_plan(&format!(r#"{{"tasks": [{}]}}"#, many.join(","))).is_err());
+}
+
+// ---- API ----
+
+mod api {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use fit::control::web::build_app_full;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    async fn call(
+        app: axum::Router,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+        origin: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder().method(method).uri(uri);
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
+        let response = app
+            .oneshot(
+                request
+                    .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn wait_stage(app: &axum::Router, id: &str, stage: &str) -> Value {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let (status, body) =
+                call(app.clone(), "GET", &format!("/api/flows/{id}"), None, None).await;
+            assert_eq!(status, StatusCode::OK);
+            if body["stage"] == stage {
+                return body;
+            }
+            assert!(Instant::now() < deadline, "{stage}가 되지 않았다: {body}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api로_흐름을_시작하고_두_gate를_결정한다() {
+        let fx = Fixture::new();
+        let app = build_app_full(
+            vec![
+                planner(&fx),
+                worker(&fx, "worker-a", true),
+                Arc::new(PlainAgent),
+            ],
+            noop_listener(),
+            TerminalRegistry::new(),
+            None,
+            None,
+            Some(fx.registry.clone()),
+        );
+
+        let (status, body) = call(
+            app.clone(),
+            "POST",
+            "/api/flows",
+            Some(json!({ "goal": "목록 만들기", "planner": { "adapterId": "plain" } })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("터미널 세션이 아니라")
+        );
+
+        let (status, _) = call(
+            app.clone(),
+            "POST",
+            "/api/flows",
+            Some(json!({ "goal": "목록 만들기", "planner": { "adapterId": "planner-ai" } })),
+            Some("https://evil.example"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (status, body) = call(
+            app.clone(),
+            "POST",
+            "/api/flows",
+            Some(json!({ "goal": "목록 만들기", "planner": { "adapterId": "planner-ai" }, "planReviewer": null })),
+            Some("http://127.0.0.1:8080"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let id = body["id"].as_str().unwrap().to_string();
+        assert_eq!(body["stage"], "PLANNING");
+
+        let gate1 = wait_stage(&app, &id, "GATE1").await;
+        let mut tasks = gate1["plan"]["tasks"].as_array().unwrap().clone();
+        for task in &mut tasks {
+            task["agent"] = json!({ "adapterId": "worker-a" });
+        }
+        let (status, _) = call(
+            app.clone(),
+            "POST",
+            &format!("/api/flows/{id}/gate2"),
+            Some(json!({ "decision": "merge" })),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "Gate 1 단계에서 Gate 2 결정은 안 된다"
+        );
+
+        let (status, body) = call(
+            app.clone(),
+            "POST",
+            &format!("/api/flows/{id}/gate1"),
+            Some(json!({ "decision": "approve", "tasks": tasks })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["stage"], "WORKING");
+        assert_eq!(body["tasks"][0]["agent"]["adapterId"], "worker-a");
+
+        wait_stage(&app, &id, "GATE2").await;
+        let (status, body) = call(
+            app.clone(),
+            "POST",
+            &format!("/api/flows/{id}/gate2"),
+            Some(json!({ "decision": "merge" })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["stage"], "MERGED");
+        assert!(fx.repo.join("src/list.txt").is_file());
+
+        let (status, list) = call(app.clone(), "GET", "/api/flows", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        let (status, defaults) = call(app.clone(), "GET", "/api/flows/defaults", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(defaults["planner"]["adapterId"], "planner-ai");
+        let (status, _) = call(app, "GET", "/api/flows/flow-없음", None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+}

@@ -125,6 +125,7 @@ fn request(adapter_id: &str, model: Option<&str>, title: Option<&str>, prompt: &
     NewSession {
         adapter_id: Some(adapter_id.to_string()),
         project_id: None,
+        base_ref: None,
         model: model.map(str::to_string),
         title: title.map(str::to_string),
         prompt: Some(prompt.to_string()),

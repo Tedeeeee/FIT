@@ -244,6 +244,7 @@ fn start(manager: &SessionManager, adapter_id: &str) -> SessionSnapshot {
         .start_session(NewSession {
             adapter_id: Some(adapter_id.to_string()),
             project_id: None,
+            base_ref: None,
             model: None,
             title: None,
             prompt: Some("터미널 세션 테스트".to_string()),

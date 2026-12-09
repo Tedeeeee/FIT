@@ -92,7 +92,26 @@ impl WorktreeManager {
     }
 
     /// 현재 HEAD에서 `fit/<세션ID>` 브랜치를 만들고 그 브랜치로 worktree를 연다.
+    /// 저장소의 지금 커밋과 체크아웃한 브랜치 (브랜치가 아니면 None).
+    pub fn head(&self) -> Result<(String, Option<String>), String> {
+        let commit = git(&self.repo_root, &["rev-parse", "HEAD"])
+            .map_err(|e| format!("저장소의 현재 커밋을 찾지 못했습니다: {e}"))?
+            .trim()
+            .to_string();
+        let branch = git(&self.repo_root, &["symbolic-ref", "--short", "-q", "HEAD"])
+            .ok()
+            .map(|b| b.trim().to_string())
+            .filter(|b| !b.is_empty());
+        Ok((commit, branch))
+    }
+
     pub fn create(&self, session_id: &str) -> Result<Worktree, String> {
+        self.create_from(session_id, None)
+    }
+
+    /// `start`(브랜치·커밋)에서 새 worktree를 만든다. None이면 저장소의 현재 HEAD.
+    /// - 기준 브랜치(나중에 합칠 곳)는 `start`와 상관없이 저장소에서 지금 체크아웃한 브랜치다.
+    pub fn create_from(&self, session_id: &str, start: Option<&str>) -> Result<Worktree, String> {
         validate_session_id(session_id)?;
         let branch = format!("{BRANCH_PREFIX}{session_id}");
         let path = self.worktrees_dir.join(session_id);
@@ -102,10 +121,14 @@ impl WorktreeManager {
         if self.branch_exists(&branch)? {
             return Err(format!("이미 있는 브랜치입니다: {branch}"));
         }
-        let base_commit = git(&self.repo_root, &["rev-parse", "HEAD"])
-            .map_err(|e| format!("기준 커밋(HEAD)을 찾지 못했습니다: {e}"))?
-            .trim()
-            .to_string();
+        let start = start.unwrap_or("HEAD");
+        let base_commit = git(
+            &self.repo_root,
+            &["rev-parse", "--verify", &format!("{start}^{{commit}}")],
+        )
+        .map_err(|e| format!("기준 커밋({start})을 찾지 못했습니다: {e}"))?
+        .trim()
+        .to_string();
         let base_branch = git(&self.repo_root, &["symbolic-ref", "--short", "-q", "HEAD"])
             .ok()
             .map(|b| b.trim().to_string())
@@ -239,6 +262,17 @@ impl WorktreeManager {
 
     /// 커밋 안 된 변경을 커밋해 브랜치에 남기고 worktree 폴더만 정리한다.
     pub fn keep(&self, worktree: &Worktree) -> Result<KeepOutcome, String> {
+        let message = format!("chore: FIT 세션 {} 작업 내용", worktree.session_id);
+        let dirty = self.commit_all(worktree, &message)?;
+        self.remove_folder(worktree)?;
+        Ok(KeepOutcome {
+            branch: worktree.branch.clone(),
+            committed: dirty,
+        })
+    }
+
+    /// 커밋 안 한 변경(새 파일 포함)을 모두 커밋한다. 커밋했으면 true, 바뀐 게 없으면 false.
+    pub fn commit_all(&self, worktree: &Worktree, message: &str) -> Result<bool, String> {
         git(&worktree.path, &["add", "-A"])
             .map_err(|e| format!("변경을 커밋 대상으로 올리지 못했습니다: {e}"))?;
         let dirty = !git(&worktree.path, &["status", "--porcelain"])
@@ -246,15 +280,95 @@ impl WorktreeManager {
             .trim()
             .is_empty();
         if dirty {
-            let message = format!("chore: FIT 세션 {} 작업 내용", worktree.session_id);
-            git(&worktree.path, &["commit", "--no-verify", "-m", &message])
+            git(&worktree.path, &["commit", "--no-verify", "-m", message])
                 .map_err(|e| format!("변경을 커밋하지 못했습니다: {e}"))?;
         }
-        self.remove_folder(worktree)?;
-        Ok(KeepOutcome {
-            branch: worktree.branch.clone(),
-            committed: dirty,
-        })
+        Ok(dirty)
+    }
+
+    /// `branch`를 `target` worktree에 합친다 (merge 커밋). 충돌이면 합치기를 되돌리고 충돌 파일을 돌려준다.
+    pub fn merge_into(
+        &self,
+        target: &Worktree,
+        branch: &str,
+        message: &str,
+    ) -> Result<MergeOutcome, String> {
+        match git(
+            &target.path,
+            &["merge", "--no-ff", "--no-edit", "-m", message, branch],
+        ) {
+            Ok(_) => Ok(MergeOutcome::Merged),
+            Err(error) => {
+                let conflicts: Vec<String> =
+                    git(&target.path, &["diff", "--name-only", "--diff-filter=U"])
+                        .unwrap_or_default()
+                        .lines()
+                        .map(str::to_string)
+                        .collect();
+                let _ = git(&target.path, &["merge", "--abort"]);
+                if conflicts.is_empty() {
+                    Err(format!("{branch}를 합치지 못했습니다: {error}"))
+                } else {
+                    Ok(MergeOutcome::Conflict(conflicts))
+                }
+            }
+        }
+    }
+
+    /// `from`에서 `to`까지 바뀐 파일 이름.
+    pub fn changed_between(&self, from: &str, to: &str) -> Result<Vec<String>, String> {
+        Ok(git(
+            &self.repo_root,
+            &["diff", "--name-only", &format!("{from}...{to}")],
+        )?
+        .lines()
+        .map(str::to_string)
+        .filter(|l| !l.is_empty())
+        .collect())
+    }
+
+    /// 사람이 고른 브랜치를 저장소의 기준 브랜치에 합친다 (저장소 폴더에서 merge).
+    /// - 저장소가 `base_branch`를 체크아웃하고 있고 커밋 안 한 변경이 없을 때만 한다.
+    pub fn merge_into_base(
+        &self,
+        base_branch: &str,
+        branch: &str,
+        message: &str,
+    ) -> Result<MergeOutcome, String> {
+        let current = git(&self.repo_root, &["symbolic-ref", "--short", "-q", "HEAD"])
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if current != base_branch {
+            return Err(format!(
+                "저장소가 지금 {}를 체크아웃하고 있어 {base_branch}에 합칠 수 없습니다. {base_branch}로 바꾼 뒤 다시 하세요.",
+                if current.is_empty() {
+                    "(브랜치 아님)"
+                } else {
+                    &current
+                }
+            ));
+        }
+        let dirty = !git(
+            &self.repo_root,
+            &["status", "--porcelain", "--untracked-files=no"],
+        )?
+        .trim()
+        .is_empty();
+        if dirty {
+            return Err(
+                "저장소에 커밋 안 한 변경이 있어 합칠 수 없습니다. 정리한 뒤 다시 하세요."
+                    .to_string(),
+            );
+        }
+        let root = Worktree {
+            session_id: String::new(),
+            path: self.repo_root.clone(),
+            branch: base_branch.to_string(),
+            base_commit: String::new(),
+            base_branch: None,
+        };
+        self.merge_into(&root, branch, message)
     }
 
     /// worktree 폴더와 브랜치를 모두 지운다. 이미 지워진 쪽은 건너뛴다.
@@ -337,6 +451,14 @@ pub fn validate_session_id(session_id: &str) -> Result<(), String> {
 }
 
 /// 새 파일도 diff에 보이도록 "추가 예정"으로 표시한다 (내용은 아직 올리지 않는다).
+/// 브랜치 합치기 결과.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeOutcome {
+    Merged,
+    /// 충돌한 파일들 (합치기는 되돌려 둔다).
+    Conflict(Vec<String>),
+}
+
 fn mark_untracked(worktree: &Worktree) -> Result<(), String> {
     git(&worktree.path, &["add", "-A", "--intent-to-add"])
         .map(|_| ())
