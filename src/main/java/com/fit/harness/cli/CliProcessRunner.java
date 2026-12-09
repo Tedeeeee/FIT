@@ -13,25 +13,29 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import lombok.RequiredArgsConstructor;
 
 /**
  * 로컬에 구독 로그인된 에이전트 CLI(claude / agy)를 비대화형 stream-json 모드로 실행한다.
  * - Claude와 Agy 모두 프롬프트를 argv가 아닌 UTF-8 stdin으로 전달해 Windows argv 인젝션과 32KB 명령줄 한도를 원천 차단한다.
  * - 별도 Virtual Thread에서 stdout을 동시에 읽어 파이프 버퍼 데드락을 방지하고, 타임아웃 시 손자 프로세스까지 정리한다.
- * - 기본값(allowNativeTools=false)에서는 Claude CLI의 내장 도구를 꺼서 FIT 보안 훅 우회를 방지한다.
+ * - Claude CLI의 내장 도구는 항상 꺼서(--tools "") FIT 보안 훅 우회를 막는다.
+ *   Worktree 격리(마일스톤 3)가 생기기 전까지는 켜는 경로 자체를 두지 않는다.
+ * - 취소 신호(cancelRequested)를 짧은 간격으로 확인해 제한 시간을 기다리지 않고 프로세스 트리를 즉시 정리한다.
  */
 @RequiredArgsConstructor
 public class CliProcessRunner {
 
     private static final Executor DRAIN_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
+    private static final long CANCEL_POLL_MILLIS = 200L;
 
     private final CliVendor vendor;
     private final String executable;
     private final String model;
     private final Path workingDirectory;
     private final Duration timeout;
-    private final boolean allowNativeTools;
+    private final BooleanSupplier cancelRequested;
     private final CliStreamParser parser;
 
     public CliExecutionResult executePrompt(String prompt) {
@@ -48,12 +52,7 @@ public class CliProcessRunner {
                     () -> readAllUtf8(process.getInputStream()), DRAIN_EXECUTOR
             );
             writeStdinAndClose(process, prompt);
-
-            boolean finished = process.waitFor(timeout.toSeconds(), TimeUnit.SECONDS);
-            if (!finished) {
-                destroyProcessTree(process);
-                throw new IllegalStateException(vendor + " CLI 실행이 제한 시간(" + timeout.toSeconds() + "초)을 초과했습니다.");
-            }
+            awaitExitOrDestroy(process);
 
             String stdout = stdoutFuture.get();
             return parser.parse(vendor, stdout.lines().toList(), process.exitValue());
@@ -75,10 +74,8 @@ public class CliProcessRunner {
                 cmd.add("stream-json");
                 cmd.add("--verbose");
                 cmd.add("--no-session-persistence");
-                if (!allowNativeTools) {
-                    cmd.add("--tools");
-                    cmd.add("");
-                }
+                cmd.add("--tools");
+                cmd.add("");
                 if (model != null && !model.isBlank()) {
                     cmd.add("--model");
                     cmd.add(model);
@@ -98,6 +95,24 @@ public class CliProcessRunner {
             }
         }
         return cmd;
+    }
+
+    private void awaitExitOrDestroy(Process process) throws InterruptedException {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (!process.waitFor(CANCEL_POLL_MILLIS, TimeUnit.MILLISECONDS)) {
+            if (isCancelRequested()) {
+                destroyProcessTree(process);
+                throw new IllegalStateException(vendor + " CLI 실행이 사용자 요청으로 취소되었습니다.");
+            }
+            if (System.nanoTime() - deadline >= 0) {
+                destroyProcessTree(process);
+                throw new IllegalStateException(vendor + " CLI 실행이 제한 시간(" + timeout.toSeconds() + "초)을 초과했습니다.");
+            }
+        }
+    }
+
+    private boolean isCancelRequested() {
+        return cancelRequested != null && cancelRequested.getAsBoolean();
     }
 
     private void writeStdinAndClose(Process process, String prompt) throws IOException {

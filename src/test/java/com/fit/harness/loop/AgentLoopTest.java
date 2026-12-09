@@ -501,6 +501,25 @@ class AgentLoopTest {
     }
 
     @Test
+    @DisplayName("LLM 호출 도중 취소되어 LlmClient가 예외를 던지면 FAILED가 아니라 CANCELLED로 종료한다")
+    void cancelDuringLlmCall_exceptionEndsAsCancelled() {
+        AtomicBoolean cancel = new AtomicBoolean(false);
+        List<AgentEvent> events = new ArrayList<>();
+        AgentLoop loop = new AgentLoop(
+                req -> {
+                    cancel.set(true);
+                    throw new IllegalStateException("CLAUDE CLI 실행이 사용자 요청으로 취소되었습니다.");
+                },
+                new ToolRegistry(), HookRunner.empty(), AgentLoopConfig.defaults(), events::add
+        );
+
+        AgentLoopResult result = loop.run("sess-cancel-err", "sys", "작업", cancel);
+
+        assertThat(result.status()).isEqualTo(AgentLoopResult.Status.CANCELLED);
+        assertThat(events).filteredOn(AgentEvent.TurnFailed.class::isInstance).hasSize(1);
+    }
+
+    @Test
     @DisplayName("ToolCall 인자에 JSON null 값({path: null})이 들어와도 NPE 없이 누락 파라미터 피드백을 모델에 돌려준다")
     void nullValueInToolCallArguments_returnsHelpfulFeedbackWithoutNpe() {
         Map<String, Object> nullArgs = new HashMap<>();

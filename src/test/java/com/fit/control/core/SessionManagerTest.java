@@ -23,6 +23,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -155,6 +156,21 @@ class SessionManagerTest {
     }
 
     @Test
+    @DisplayName("취소 이후 어댑터가 FAILED 결과를 돌려주거나 예외를 던져도 CANCELLED 상태가 유지된다")
+    void keepsCancelledWhenAdapterFailsAfterCancel() throws Exception {
+        SessionSnapshot afterFailedResult = cancelThenFinish(() -> new AgentLoopResult(
+                AgentLoopResult.Status.FAILED, "CLI 실행이 제한 시간을 초과했습니다.", List.of(), 1
+        ));
+        assertThat(afterFailedResult.status()).isEqualTo(SessionStatus.CANCELLED);
+
+        SessionSnapshot afterException = cancelThenFinish(() -> {
+            throw new IllegalStateException("CLI 프로세스 강제 종료");
+        });
+        assertThat(afterException.status()).isEqualTo(SessionStatus.CANCELLED);
+        assertThat(afterException.logs()).anyMatch(log -> log.eventType().equals("AdapterError"));
+    }
+
+    @Test
     @DisplayName("어댑터가 예기치 않은 런타임 예외를 던지면 세션이 안전하게 FAILED로 전이된다")
     void transitionsToFailedWhenAdapterThrowsUnexpectedException() throws Exception {
         AgentAdapter crashingAdapter = new StubAdapter("crash", (sessionId, prompt, autonomy, listener, cancel) -> {
@@ -232,6 +248,46 @@ class SessionManagerTest {
         assertThatThrownBy(() -> manager.getSession("sess-missing"))
                 .isInstanceOf(NoSuchElementException.class)
                 .hasMessageContaining("세션을 찾을 수 없습니다");
+    }
+
+    private SessionSnapshot cancelThenFinish(Supplier<AgentLoopResult> finish) throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        AtomicBoolean finishing = new AtomicBoolean(false);
+        CountDownLatch finalBroadcast = new CountDownLatch(1);
+
+        AgentAdapter adapter = new StubAdapter("late-fail", (sessionId, prompt, autonomy, listener, cancel) -> {
+            entered.countDown();
+            awaitCancel(cancel);
+            finishing.set(true);
+            return finish.get();
+        });
+        // 어댑터가 끝난 뒤의 브로드캐스트는 결과 반영(reconcile/markUnexpectedFailure) 직후에만 발생한다.
+        SessionEventBroadcaster broadcaster = snapshot -> {
+            if (finishing.get()) {
+                finalBroadcast.countDown();
+            }
+        };
+
+        SessionManager manager = new SessionManager(List.of(adapter), stateMachine, null, broadcaster);
+        SessionSnapshot started = manager.startSession(
+                "late-fail", "취소 후 실패", "작업", AutonomyLevel.ASSISTED, NotificationLevel.ERRORS_AND_APPROVALS);
+
+        assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+        manager.cancelSession(started.id());
+        assertThat(finalBroadcast.await(5, TimeUnit.SECONDS)).isTrue();
+        return manager.getSession(started.id());
+    }
+
+    private void awaitCancel(AtomicBoolean cancel) {
+        Instant deadline = Instant.now().plusSeconds(5);
+        while (!cancel.get() && Instant.now().isBefore(deadline)) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     private SessionSnapshot awaitSession(

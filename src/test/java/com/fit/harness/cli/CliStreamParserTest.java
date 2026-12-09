@@ -82,10 +82,10 @@ class CliStreamParserTest {
     }
 
     @Test
-    @DisplayName("CliProcessRunner는 Claude·Agy 모두 프롬프트를 argv에 넣지 않고 stdin 모드로 구성하며 Claude 내장 도구를 기본 차단한다")
-    void buildCommandUsesStdinOnlyAndDisablesNativeToolsByDefault() {
+    @DisplayName("CliProcessRunner는 Claude·Agy 모두 프롬프트를 argv에 넣지 않고 stdin 모드로 구성하며 Claude 내장 도구를 항상 차단한다")
+    void buildCommandUsesStdinOnlyAndAlwaysDisablesNativeTools() {
         CliProcessRunner claudeRunner = new CliProcessRunner(
-                CliVendor.CLAUDE, "claude", "claude-sonnet", Path.of("."), Duration.ofSeconds(30), false, parser
+                CliVendor.CLAUDE, "claude", "claude-sonnet", Path.of("."), Duration.ofSeconds(30), () -> false, parser
         );
         List<String> claudeCmd = claudeRunner.buildCommand();
         assertThat(claudeCmd).containsExactly(
@@ -94,7 +94,7 @@ class CliStreamParserTest {
         );
 
         CliProcessRunner agyRunner = new CliProcessRunner(
-                CliVendor.AGY, "agy", "Gemini 4 Hydrogen (Low)", Path.of("."), Duration.ofSeconds(30), false, parser
+                CliVendor.AGY, "agy", "Gemini 4 Hydrogen (Low)", Path.of("."), Duration.ofSeconds(30), () -> false, parser
         );
         List<String> agyCmd = agyRunner.buildCommand();
         assertThat(agyCmd).containsExactly(
@@ -108,7 +108,7 @@ class CliStreamParserTest {
     @DisplayName("CliLlmClient는 toolCalls와 toolResult 이력을 빠짐없이 직렬화해 전달하고 성공 응답을 LlmResponse로 변환한다")
     void cliLlmClientPreservesToolHistoryAndTranslatesResponse() {
         CliProcessRunner stubRunner = new CliProcessRunner(
-                CliVendor.CLAUDE, "claude", "claude-sonnet", Path.of("."), Duration.ofSeconds(30), false, parser
+                CliVendor.CLAUDE, "claude", "claude-sonnet", Path.of("."), Duration.ofSeconds(30), () -> false, parser
         ) {
             @Override
             public CliExecutionResult executePrompt(String prompt) {
@@ -148,7 +148,7 @@ class CliStreamParserTest {
     @DisplayName("CliLlmClient는 CLI 실행이 실패하면 예외를 던져 AgentLoop가 TurnFailed로 처리하게 한다")
     void cliLlmClientThrowsWhenExecutionFails() {
         CliProcessRunner failingRunner = new CliProcessRunner(
-                CliVendor.AGY, "agy", null, Path.of("."), Duration.ofSeconds(10), false, parser
+                CliVendor.AGY, "agy", null, Path.of("."), Duration.ofSeconds(10), () -> false, parser
         ) {
             @Override
             public CliExecutionResult executePrompt(String prompt) {

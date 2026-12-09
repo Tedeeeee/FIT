@@ -3,7 +3,7 @@
 > 새 PC나 새 세션에서 작업을 이어받을 때 가장 먼저 읽는 인수인계 파일입니다.
 
 ## 현재 위치
-- **현재 단계**: **마일스톤 2 (위층 관제실 MVP — 로컬 웹 UI + `Needs You` 상태 머신) 1차 구현 및 테스트 완료** → 교차 리뷰·실행 확인 후 커밋 예정
+- **현재 단계**: **마일스톤 2 (위층 관제실 MVP) 구현 + 리뷰 반영 + `bootRun` 실동작 확인 완료** → 다음: 마일스톤 3 Gate 1 설계
 - **최종 갱신**: 2026-12-09
 
 ## 완료된 항목
@@ -15,6 +15,7 @@
 - [x] 아래층 하네스 코어 구현 (`AgentEvent`, `LlmClient`/`StopReason`, `ToolRegistry`, 4개 `HookPoint`/`HookRunner`, `AgentLoop`) 및 Claude 교차 리뷰 반영 완료
 - [x] 실제 로컬 도구 4종(`read_file`, `write_file`, `list_files`, `bash`), `WorkspacePathGuard`(실경로·8.3 짧은 이름 방어), `WorkspaceSecurityHook`(`PreToolUse`), `JsonlEventLogger`, 구독 CLI(`claude` · `agy`) `stream-json` 텍스트 위임 어댑터 구현 및 Claude 2차 교차 리뷰 반영 완료 (마일스톤 1 총 36건 통과)
 - [x] 위층 관제실 MVP 구현 (`AgentAdapter` + `DemoHarnessAdapter` + `CliAgentAdapter`, `SessionStateMachine`, `SessionManager` SSOT 코어, REST `/api/sessions` + WebSocket `/ws/sessions`, 다크 테마 로컬 웹 UI `index.html`) — **전체 53건 테스트 통과** (M1 36건 + M2 17건)
+- [x] 마일스톤 2 Claude 리뷰 반영: CLI 내장 도구 자율성 무관 상시 차단(`--tools ""`), 취소 시 CLI 프로세스 트리 즉시 종료, 취소 후 늦은 `FAILED` 결과·예외가 `CANCELLED`를 덮어쓰지 않게 수정, 서버 `127.0.0.1` 바인딩 — **전체 56건 통과**, 실제 `claude-cli` 세션 취소 시 `claude.exe` 281ms 내 종료 확인
 
 ## 마일스톤 체크리스트
 
@@ -28,12 +29,18 @@
 - [x] 구독 CLI 연동 어댑터(`CliStreamParser`, `CliProcessRunner`, `CliLlmClient` — `claude` / `agy` stdin + `stream-json` 텍스트 위임)
 - [x] 전수 로깅(`JsonlEventLogger`) + 실제 파일·대용량 출력·한글·8.3 경로·타임아웃 통합 테스트 (총 36건 통과)
 
-### 마일스톤 2: 위층 관제실 MVP (로컬 웹 UI + `Needs You`) — 1차 구현 완료 (교차 리뷰 대기)
+### 마일스톤 2: 위층 관제실 MVP (로컬 웹 UI + `Needs You`) — 완료
 - [x] `AgentAdapter` 공통 인터페이스 및 어댑터(`fit-demo` 체험 하네스 · `claude-cli` · `agy-cli`)
 - [x] 결정론적 세션 상태 머신(`WORKING` / `NEEDS_YOU` / `UNREAD` / `DONE` / `FAILED` / `CANCELLED`) 및 `SIDEBAR_ORDER` 우선순위 정렬
 - [x] 자율성 수준(`MANUAL`/`ASSISTED`/`AUTO`) & 알림 수준(`ALL`/`ERRORS_AND_APPROVALS`/`NEEDS_YOU_ONLY`) 설정
 - [x] REST API(`/api/adapters`, `/api/sessions`) + WebSocket(`/ws/sessions`) + 로컬 웹 관제실 UI(`src/main/resources/static/index.html`)
 - [x] 관제실 단위·통합 테스트 17건 추가 및 전체 53건 통과 (`.\gradlew.bat clean test`)
+- [x] 리뷰 반영(내장 도구 상시 차단·취소 즉시 종료·`CANCELLED` 유지·localhost 바인딩) 및 회귀 테스트 3건 추가 (전체 56건 통과)
+
+> **알려진 한계 (M2 범위 밖)**
+> - CLI 어댑터(`claude-cli`, `agy-cli`)는 내장 도구 없이 텍스트 응답만 위임하므로 파일 수정 등 실제 작업은 못 한다. AUTO와 ASSISTED가 CLI 어댑터에서는 동일하게 동작한다.
+> - `agy`는 Claude의 `--tools ""` 같은 내장 도구 끄기 옵션이 없다. `-p` 모드에서 내장 도구를 실제로 쓰는지는 아직 확인하지 않았다.
+> - `agy` 모델 이름 하드코딩, 세션 로그 무제한 누적, 실행 중 자율성 변경 미반영은 남아 있다.
 
 ### 마일스톤 3: 격리와 공용 기억
 - [ ] 세션별 Git Worktree 자동 생성·정리·롤백
@@ -46,9 +53,8 @@
 - [ ] `Gate 1` 계획 승인 · 실패 노드 단독 재실행 · `Gate 2` 최종 검수
 
 ## 다음 세션에서 바로 할 일
-1. **마일스톤 2 마무리**:
-   - Claude 교차 리뷰 진행 및 지적 사항 반영 (선택)
-   - `.\gradlew.bat bootRun`으로 `http://localhost:8080` 로컬 웹 관제실 실동작 확인 후 커밋·푸시
+1. **`agy -p` 내장 도구 동작 확인**: 도구를 쓰는지, 쓴다면 막을 방법(`--mode plan`, `--sandbox` 등)이 있는지 확인
 2. **마일스톤 3 — 격리와 공용 기억 (Gate 1 설계 합의 후 진행)**:
    - 세션별 Git Worktree 자동 생성·정리·롤백
+   - **Worktree 격리가 생기면 그 안에서 CLI 내장 도구 허용 재검토** (Orca·Hide 방식: CLI가 자기 도구로 일하고 관제실은 세션·격리만 담당)
    - 벤더 중립 Project Memory 카드 + SQLite FTS5 검색

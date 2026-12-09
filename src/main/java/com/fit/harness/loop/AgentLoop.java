@@ -30,6 +30,7 @@ import lombok.extern.slf4j.Slf4j;
  * - 4개 핵심 훅(SessionStart, PreToolUse, PostToolUse, Stop)을 fail-closed로 실행한다.
  * - 완료 게이트(Stop) 차단 상한 초과 시 무한 루프 대신 NeedsUserInput으로 에스컬레이션한다.
  * - LlmClient·Listener 예외를 격리해 관제실에 반드시 종료 이벤트가 전달되도록 보장한다.
+ * - 취소 신호 이후 발생한 예외(예: 취소로 강제 종료된 CLI)는 FAILED가 아니라 CANCELLED로 종료한다.
  */
 @Slf4j
 @RequiredArgsConstructor
@@ -69,11 +70,18 @@ public class AgentLoop {
         try {
             return executeLoop(state, systemPrompt, userPrompt);
         } catch (RuntimeException e) {
-            String detail = e.getMessage() == null || e.getMessage().isBlank()
-                    ? e.getClass().getSimpleName()
-                    : e.getClass().getSimpleName() + ": " + e.getMessage();
-            return fail(state, AgentLoopResult.Status.FAILED, "루프 실행 중 예기치 않은 오류가 발생했습니다: " + detail);
+            return failOnException(state, e);
         }
+    }
+
+    private AgentLoopResult failOnException(RunState state, RuntimeException e) {
+        if (state.isCancelled()) {
+            return fail(state, AgentLoopResult.Status.CANCELLED, "실행 중 사용자에 의해 취소되었습니다.");
+        }
+        String detail = e.getMessage() == null || e.getMessage().isBlank()
+                ? e.getClass().getSimpleName()
+                : e.getClass().getSimpleName() + ": " + e.getMessage();
+        return fail(state, AgentLoopResult.Status.FAILED, "루프 실행 중 예기치 않은 오류가 발생했습니다: " + detail);
     }
 
     private AgentLoopResult executeLoop(RunState state, String systemPrompt, String userPrompt) {

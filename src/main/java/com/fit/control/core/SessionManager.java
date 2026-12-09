@@ -240,7 +240,8 @@ public class SessionManager {
         }
 
         synchronized SessionSnapshot reconcileResult(AgentLoopResult result, SessionStateMachine stateMachine) {
-            if (result == null) {
+            // 사용자가 이미 취소한 세션은 뒤늦게 도착한 실행 결과(FAILED·NEEDS_USER_INPUT 등)로 덮어쓰지 않는다.
+            if (result == null || this.status == SessionStatus.CANCELLED) {
                 return toSnapshot(stateMachine);
             }
             this.updatedAt = Instant.now();
@@ -258,7 +259,7 @@ public class SessionManager {
                     this.attentionReason = result.message();
                 }
                 case COMPLETED -> {
-                    if (this.status != SessionStatus.DONE && this.status != SessionStatus.CANCELLED) {
+                    if (this.status != SessionStatus.DONE) {
                         this.status = SessionStatus.UNREAD;
                     }
                     this.finalMessage = result.message();
@@ -268,10 +269,12 @@ public class SessionManager {
         }
 
         synchronized SessionSnapshot markUnexpectedFailure(String reason, SessionStateMachine stateMachine) {
-            this.status = SessionStatus.FAILED;
-            this.attentionReason = reason;
             this.updatedAt = Instant.now();
             this.logs.add(new SessionLogEntry("AdapterError", reason, true, this.updatedAt));
+            if (this.status != SessionStatus.CANCELLED) {
+                this.status = SessionStatus.FAILED;
+                this.attentionReason = reason;
+            }
             return toSnapshot(stateMachine);
         }
 
