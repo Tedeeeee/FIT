@@ -273,7 +273,7 @@ impl FitConfig {
             finish(TerminalAgentAdapter::codex(
                 &codex.executable,
                 normalize_models(&codex.models),
-                // 개인 ~/.codex 설정의 모델이 구독 계정에서 안 될 수 있어(실측: gpt-6.1-sol → 오류) 목록 첫 모델을 기본으로.
+                // 개인 ~/.codex 설정의 모델이 지금 계정에서 안 될 수 있어(gpt-6.1-sol은 Pro 전용) 목록 첫 모델을 기본으로.
                 blank_to_none(&codex.default_model)
                     .or_else(|| normalize_models(&codex.models).into_iter().next()),
                 worktrees.clone(),
