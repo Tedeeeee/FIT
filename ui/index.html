@@ -980,7 +980,9 @@
         }
         p.groups.forEach(g => {
           const group = el('span', 'u-group');
-          if (g.name !== p.name) group.appendChild(el('span', 'gn', g.name));
+          // agy 묶음 이름이 길어서 줄인다: "Gemini Models" → "Gemini", "Claude and GPT models" → "Claude/GPT"
+          const short = g.name.replace(/\s+models?$/i, '').replace(/\s+and\s+/gi, '/');
+          if (g.name !== p.name) group.appendChild(el('span', 'gn', short));
           g.windows.forEach(w => group.appendChild(usageWindow(p, g, w)));
           box.appendChild(group);
         });
