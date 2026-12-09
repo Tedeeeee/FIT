@@ -149,6 +149,8 @@
     .btn.acc { background: var(--acc); border-color: var(--acc); color: #1d1006; font-weight: 700; }
     .btn.acc:hover:not(:disabled) { background: #f59a4f; }
     .btn.ghost { background: transparent; border-color: transparent; color: var(--t2); }
+    /* 바탕 없이 회색 테두리만 (머리 단추 줄의 종료·목록에서 빼기처럼 덜 눈에 띄어야 하지만 단추로 보여야 할 때) */
+    .btn.ghost.line { border-color: var(--line-2); }
     .btn.ghost:hover:not(:disabled) { background: var(--hover); color: var(--text); }
     .btn.danger { color: var(--fail); }
     .btn.danger-fill { background: var(--fail); border-color: var(--fail); color: #fff; font-weight: 700; }
@@ -1995,12 +1997,12 @@
       }
       if (s.status === 'UNREAD') acts.appendChild(button('btn acc', '읽음 처리', () => sessionAction(s.id, 'read'), 'check'));
       if (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW') {
-        acts.appendChild(button('btn ghost', '종료', () => cancelSession(s.id), 'stop'));
+        acts.appendChild(button('btn ghost line', '종료', () => cancelSession(s.id), 'stop'));
       } else if (w?.running) {
         // 응답을 끝내 "안 읽음"이어도 claude는 터미널에서 다음 말을 기다리고 있다.
-        acts.appendChild(button('btn ghost', '종료', () => cancelSession(s.id), 'stop'));
+        acts.appendChild(button('btn ghost line', '종료', () => cancelSession(s.id), 'stop'));
       } else {
-        const rm = button('btn ghost', '목록에서 빼기', () => removeSession(s.id), 'archive');
+        const rm = button('btn ghost line', '목록에서 빼기', () => removeSession(s.id), 'archive');
         rm.title = '세션 줄만 지워요. 작업 폴더와 브랜치는 남아요.';
         acts.appendChild(rm);
       }
@@ -2024,11 +2026,8 @@
         const bar = el('div', 'bar note');
         bar.append(icon('stop'), el('div', 'tx', s.attentionReason));
         parts.push(bar);
-      } else if (s.finalMessage && isTerminalSession(s)) {
-        const bar = el('div', 'bar note');
-        bar.append(icon('done'), el('div', 'tx', s.finalMessage));
-        parts.push(bar);
       }
+      // 에이전트의 마지막 답은 위에 크게 띄우지 않는다 (터미널에 이미 있고, 기록 탭 맨 위에 "마지막 답"으로 보인다).
 
       const tabs = el('div', 'tabs');
       const d = diffCache.get(s.id);
@@ -2173,11 +2172,12 @@
         n.appendChild(enhanceSelect(sel([['ERRORS_AND_APPROVALS', '에러·확인 필요'], ['NEEDS_REVIEW_ONLY', '확인 필요만'], ['ALL', '전체']], s.notificationLevel, v => updatePrefs(s.id, s.autonomyLevel, v))));
         prefs.append(a, n);
         wrap.appendChild(prefs);
-        if (s.finalMessage) {
-          const res = el('div', 'result');
-          res.append(el('span', 'lb', '결과'), s.finalMessage);
-          wrap.appendChild(res);
-        }
+      }
+      // 에이전트의 마지막 답 (모든 세션)
+      if (s.finalMessage) {
+        const res = el('div', 'result');
+        res.append(el('span', 'lb', '마지막 답'), s.finalMessage);
+        wrap.appendChild(res);
       }
       const tl = el('div', 'tl');
       if (!s.logs.length) tl.appendChild(el('div', 'muted', '아직 기록이 없어요.'));
@@ -2631,7 +2631,7 @@
         el('span', null, `${agoText(f.createdAt)} 시작`), '·', el('span', null, `세션 ${(f.sessions || []).length}개`));
       ttlb.append(h1, sub);
       const acts = el('div', 'acts');
-      if (!isFinished(f)) acts.appendChild(button('btn ghost', '흐름 종료', () => cancelFlow(f), 'stop'));
+      if (!isFinished(f)) acts.appendChild(button('btn ghost line', '흐름 종료', () => cancelFlow(f), 'stop'));
       head.append(flowBadge(f, true), ttlb, acts);
       return head;
     }
