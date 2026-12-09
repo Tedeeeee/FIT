@@ -26,6 +26,8 @@
 - [x] **백엔드 Java → Rust 전환** ([ADR-0002](adr/0002-rust-migration.md)): 같은 동작·메시지·REST/WebSocket API를 유지하고 UI(`ui/index.html`)는 그대로 바이너리에 내장. 설정은 `application.properties` → `fit.toml`, CLI 프로세스 트리 종료는 Windows Job Object. Java 테스트 68건을 한글 이름 Rust 테스트로 옮기고 보강해 **전체 77건 통과**, `cargo clippy` 경고 0
   - 실서버(18080) 동등성 확인: 체험 하네스 3종(정상·확인 필요·`.env` 차단), 400/404 응답, `claude`(`haiku`)·`agy`(`gemini-4-neon-low`)·`codex`(`gpt-5.6-terra`) 정상 완료, 3개 CLI 동시 취소 후 1초 뒤 확인 시 손자 프로세스까지 7개 모두 종료·`CANCELLED` 유지, 파일 쓰기·셸·읽기·웹 검색 공격 모두 차단(파일 미생성), WebSocket 스냅샷 전송·출처 검사(localhost 101 / 외부 403)·UI 화면 확인
   - 전환 중 고친 점: WebSocket 종료 시 Close 응답을 보내 정상 종료(1000)되게 함, Origin 헤더가 UTF-8이 아니면 거부, JSONL 시각을 `Z` 형식으로 통일
+  - 재검증 (push된 상태 기준): GitHub에서 새로 clone해 `cargo fmt --check`·`clippy`(경고 0)·`cargo test`(77건) 통과, Java 테스트 68건이 Rust 테스트와 1:1 대응함을 이름으로 대조, release 바이너리를 실제 Edge로 조작한 UI E2E 9개 시나리오 통과(읽음 처리·확인 필요 필터·설정 변경·CLI 3종 실행·취소 버튼), `fit.toml` 없는 폴더에서 내장 기본값으로 실행, Ctrl+C 종료가 WebSocket 연결 중·CLI 실행 중에도 1초 안에 되고 자식 CLI까지 정리됨
+  - 미검증: macOS/Linux 프로세스 그룹 종료 경로(Windows에서만 실행해 봄), 동시 세션 다수·장시간 실행
 
 ## 마일스톤 체크리스트
 
@@ -71,6 +73,7 @@
 - [ ] `Gate 1` 계획 승인 · 실패 노드 단독 재실행 · `Gate 2` 최종 검수
 
 ## 다음 세션에서 바로 할 일
+0. **새 PC 준비**: Rust 설치(`rustup` → `stable-x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 필요) 후 저장소 루트에서 `cargo test`(77건 통과 확인) → `cargo run --release`(`http://127.0.0.1:8080`). `cargo`를 못 찾으면 `%USERPROFILE%\.cargo\bin`을 PATH에 추가. 실제 CLI 어댑터를 쓰려면 그 PC에 `claude`·`agy`·`codex`(npm 설치본, `codex.cmd`)가 설치·로그인돼 있어야 한다.
 1. **마일스톤 3 — 격리와 공용 기억 (Gate 1 설계 합의 후 진행)**:
    - 세션별 Git Worktree 자동 생성·정리·롤백
    - **Worktree 격리가 생기면 그 안에서 CLI 내장 도구 허용 재검토** (Orca·Hide 방식: CLI가 자기 도구로 일하고 관제실은 세션·격리만 담당)
