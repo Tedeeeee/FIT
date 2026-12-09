@@ -48,5 +48,7 @@ pub fn run(url: &str) -> Result<(), String> {
 
 /// 화면 저장소(쿠키·캐시) 폴더. 실행 파일 옆을 어지럽히지 않게 사용자 로컬 앱 데이터 아래에 둔다.
 fn webview_data_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("FIT").join("webview"))
+    fit::control::config::fit_data_dir()
+        .ok()
+        .map(|dir| dir.join("webview"))
 }

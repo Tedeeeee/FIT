@@ -33,7 +33,34 @@ pub struct FitConfig {
 #[serde(deny_unknown_fields)]
 pub struct TerminalConfig {
     /// 세션별 worktree를 만들 폴더. 워크스페이스 저장소 밖이어야 한다 (상대 경로는 실행 위치 기준).
-    pub worktree_dir: PathBuf,
+    /// 비우면 FIT 데이터 폴더(`%LOCALAPPDATA%\FIT\worktrees\<저장소 이름>`)를 쓴다.
+    #[serde(default)]
+    pub worktree_dir: String,
+}
+
+impl TerminalConfig {
+    /// 실제로 쓸 worktree 폴더. 비어 있으면 FIT 데이터 폴더 아래 저장소 이름 폴더.
+    pub fn resolve_worktree_dir(&self, workspace_root: &Path) -> Result<PathBuf, String> {
+        let configured = self.worktree_dir.trim();
+        if !configured.is_empty() {
+            return Ok(absolute(Path::new(configured)));
+        }
+        let repo_name = workspace_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "workspace".to_string());
+        Ok(fit_data_dir()?.join("worktrees").join(repo_name))
+    }
+}
+
+/// FIT가 자기 데이터를 두는 폴더: Windows는 `%LOCALAPPDATA%\FIT`, 그 밖에는 `~/.local/share/fit`.
+pub fn fit_data_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        return Ok(PathBuf::from(dir).join("FIT"));
+    }
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".local").join("share").join("fit"))
+        .ok_or_else(|| "FIT 데이터 폴더를 정하지 못했습니다 (LOCALAPPDATA·HOME 없음).".to_string())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -153,10 +180,15 @@ impl FitConfig {
         let Some(terminal) = &self.terminal else {
             return Ok(Vec::new());
         };
+        let workspace = self.workspace_root();
         let worktrees = Arc::new(WorktreeManager::new(
-            &self.workspace_root(),
-            &absolute(&terminal.worktree_dir),
+            &workspace,
+            &terminal.resolve_worktree_dir(&workspace)?,
         )?);
+        tracing::info!(
+            "세션 worktree 폴더: {}",
+            worktrees.worktrees_dir().display()
+        );
         worktrees.prune()?;
         let claude = &self.cli.claude;
         Ok(vec![Arc::new(TerminalAgentAdapter::claude(

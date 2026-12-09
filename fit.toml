@@ -11,10 +11,12 @@ root = "."
 log_dir = "logs"
 
 # 터미널 세션 (M3): 세션마다 git worktree를 만들고 CLI를 진짜 터미널로 띄운다.
-# 워크스페이스(root)가 git 저장소여야 하며, worktree_dir은 그 저장소 밖이어야 한다.
+# 워크스페이스(root)가 git 저장소여야 한다.
+# worktree_dir: 세션 작업 폴더를 만들 곳 (저장소 밖이어야 함). 비우면 FIT 데이터 폴더
+#   (Windows: %LOCALAPPDATA%\FIT\worktrees\<저장소 이름>)를 쓴다.
 # 이 절을 지우면 터미널 세션 어댑터를 만들지 않는다.
 [terminal]
-worktree_dir = "../fit-worktrees"
+worktree_dir = ""
 
 # 구독 로그인된 CLI 어댑터.
 # models: 관제실에서 고를 수 있는 모델 목록 (비우면 모델 선택 끔)

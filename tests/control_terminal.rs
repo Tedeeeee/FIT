@@ -436,3 +436,34 @@ async fn 웹_터미널_화면_파일을_내장해_제공한다() {
         assert!(content_type.contains(kind), "{uri}: {content_type}");
     }
 }
+
+#[test]
+fn worktree_폴더를_비우면_fit_데이터_폴더_아래_저장소_이름_폴더를_쓴다() {
+    let config = FitConfig::embedded().terminal.unwrap();
+    assert_eq!(config.worktree_dir, "");
+
+    let dir = config
+        .resolve_worktree_dir(Path::new("C:/work/my-repo"))
+        .unwrap();
+
+    assert!(
+        dir.ends_with(Path::new("worktrees").join("my-repo")),
+        "{dir:?}"
+    );
+    assert_eq!(
+        dir.parent().unwrap().parent().unwrap(),
+        fit::control::config::fit_data_dir().unwrap()
+    );
+}
+
+#[test]
+fn worktree_폴더를_적으면_그_경로를_쓴다() {
+    let mut config = FitConfig::embedded().terminal.unwrap();
+    config.worktree_dir = "D:/agent-worktrees".to_string();
+
+    let dir = config
+        .resolve_worktree_dir(Path::new("C:/work/my-repo"))
+        .unwrap();
+
+    assert_eq!(dir, PathBuf::from("D:/agent-worktrees"));
+}
