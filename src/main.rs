@@ -1,26 +1,37 @@
-//! FIT 관제실 실행 파일: 설정을 읽고 어댑터를 조립해 로컬 웹 관제실을 띄운다.
-//! 사용법: fit [--config <fit.toml 경로>] [--port <포트>]
+//! FIT 관제실 실행 파일: 설정을 읽고 어댑터를 조립해 로컬 관제실 서버를 띄우고, 기본으로 FIT 창에 화면을 연다.
+//! 사용법: fit [--config <fit.toml 경로>] [--port <포트>] [--server]
+//! - 기본: 데스크톱 창 모드. 서버는 뒤에서 돌고, 창을 닫으면 FIT가 끝난다.
+//! - `--server`: 창 없이 서버만 띄운다 (브라우저로 `http://127.0.0.1:<포트>` 접속, Ctrl+C로 종료).
+
+mod desktop;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use axum::Router;
 use fit::control::config::FitConfig;
 use fit::control::terminal::TerminalRegistry;
 use fit::control::web;
 use fit::harness::log::JsonlEventLogger;
+use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
+
+const USAGE: &str = "사용법: fit [--config <fit.toml 경로>] [--port <포트>] [--server]";
 
 struct Args {
     config: Option<PathBuf>,
     port: Option<u16>,
+    /// 창 없이 서버만 띄운다
+    server_only: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         config: None,
         port: None,
+        server_only: false,
     };
     let mut iter = std::env::args().skip(1);
     while let Some(arg) = iter.next() {
@@ -40,23 +51,21 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| format!("올바른 포트 번호가 아닙니다: {value}"))?,
                 );
             }
-            "-h" | "--help" => {
-                return Err("사용법: fit [--config <fit.toml 경로>] [--port <포트>]".to_string());
-            }
+            "--server" => args.server_only = true,
+            "-h" | "--help" => return Err(USAGE.to_string()),
             other => return Err(format!("알 수 없는 인자입니다: {other}")),
         }
     }
     Ok(args)
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
-    match run().await {
+    match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{message}");
@@ -65,8 +74,35 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run() -> Result<(), String> {
+fn run() -> Result<(), String> {
     let args = parse_args()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("비동기 런타임을 만들지 못했습니다: {e}"))?;
+    let (app, listener) = runtime.block_on(prepare(&args))?;
+    let address = listener
+        .local_addr()
+        .map_err(|e| format!("서버 주소를 확인하지 못했습니다: {e}"))?;
+    let url = format!("http://{address}");
+    tracing::info!("FIT 관제실: {url}");
+
+    if args.server_only {
+        return runtime.block_on(serve(listener, app, async {
+            let _ = tokio::signal::ctrl_c().await;
+        }));
+    }
+    runtime.spawn(async move {
+        if let Err(e) = serve(listener, app, std::future::pending()).await {
+            tracing::error!("{e}");
+        }
+    });
+    desktop::run(&url)
+}
+
+/// 설정을 읽고 어댑터를 조립해 라우터를 만들고, 서버 포트를 연다.
+/// 창 모드에서 설정한 포트가 이미 쓰이고 있으면 빈 포트로 대신 연다 (창은 그 주소를 연다).
+async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
     let (config, source) = FitConfig::load(args.config.as_deref())?;
     let port = args.port.unwrap_or(config.server.port);
     let address: SocketAddr = format!("{}:{port}", config.server.address)
@@ -86,17 +122,29 @@ async fn run() -> Result<(), String> {
         Err(e) => tracing::warn!("터미널 세션을 끄고 시작합니다: {e}"),
     }
     let app = web::build_app_with_terminals(adapters, logger, terminals);
-    let listener = tokio::net::TcpListener::bind(address)
-        .await
-        .map_err(|e| format!("{address}에서 서버를 열지 못했습니다: {e}"))?;
+    let listener = match TcpListener::bind(address).await {
+        Ok(listener) => listener,
+        Err(e) if !args.server_only => {
+            tracing::warn!("{address}를 쓸 수 없어 빈 포트로 엽니다: {e}");
+            TcpListener::bind(SocketAddr::new(address.ip(), 0))
+                .await
+                .map_err(|e| format!("서버를 열지 못했습니다: {e}"))?
+        }
+        Err(e) => return Err(format!("{address}에서 서버를 열지 못했습니다: {e}")),
+    };
 
     tracing::info!("설정: {source}");
     tracing::info!("워크스페이스: {}", config.workspace_root().display());
-    tracing::info!("FIT 관제실: http://{address}");
+    Ok((app, listener))
+}
+
+async fn serve(
+    listener: TcpListener,
+    app: Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), String> {
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown)
         .await
         .map_err(|e| format!("서버 실행 중 오류: {e}"))
 }

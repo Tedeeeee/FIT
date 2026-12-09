@@ -5,7 +5,7 @@
 ## 현재 위치
 - **현재 단계**: **마일스톤 2 완료 + 백엔드 Rust 전환 완료** ([ADR-0002](adr/0002-rust-migration.md)) → 로드맵을 Hide·Orca 기준으로 조정 ([ADR-0003](adr/0003-terminal-sessions.md)) → 다음: 마일스톤 3(터미널 세션) Gate 1 설계
 - **흐름 문서**: 코드를 읽지 않고 동작을 파악하려면 [`docs/flow.md`](flow.md)부터 본다.
-- **빌드·실행**: `cargo test` (108건) · `cargo run --release` (`http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
+- **빌드·실행**: `cargo test` (108건) · `cargo run --release` (FIT 창이 뜸, `--server`면 창 없이 `http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
 - **최종 갱신**: 2026-12-09
 
 ## 완료된 항목
@@ -69,6 +69,7 @@
 - [x] CLI를 PTY(ConPTY) 대화형 터미널로 실행하고 웹 UI에 터미널 화면 표시·입력 — `claude-terminal` 어댑터(세션 시작 시 worktree 생성 → 그 안에서 `claude` 실행), `/ws/terminals/{id}`, xterm.js 6.0.0 내장, 테스트 17건 추가 (**전체 108건 통과**)
   - 실제 확인 (2026-12-09, Windows 11): 웹 UI에서 `claude`(`haiku`) 터미널 세션 시작 → `hello.txt`가 worktree에만 생성(원본 `main`·작업 폴더 무변경), 웹 터미널에서 한글 추가 질문 입력·응답, 새로고침 후 다시 열어도 화면 이어짐, `/exit` 후 세션 `UNREAD` + 작업 폴더·브랜치 안내
   - 고친 점: Windows ConPTY가 시작 시 커서 위치를 묻고(`ESC[6n`) 답을 기다려 화면을 열기 전엔 CLI가 멈추던 문제 → FIT가 첫 질문에 대신 답하고 기록에서 뺌
+  - 데스크톱 창 확인 (2026-12-09): `fit.exe` 실행 시 `FIT 관제실` 창에 화면 정상 표시, 터미널 세션 실행 중 창을 닫으면 FIT와 그 세션의 `claude`가 함께 종료, `--server`는 창 없이 HTTP 200
   - 알아 둘 점: 터미널 `claude`는 개인 `~/.claude` 설정을 그대로 쓴다. 개인 설정이 auto mode면 승인 없이 파일을 고친다 (이번 확인에서도 auto mode로 바로 씀) → 4단계 가드레일 hook이 중요
 - [ ] CLI hook으로 상태 판정(멈춤·질문 → 확인 필요, 완료 → 안 읽음)을 기존 상태 머신에 연결 (`claude` 먼저)
 - [ ] 가드레일 hook(PreToolUse): worktree 밖 경로·`.env`·위험 git 명령 차단
@@ -87,6 +88,7 @@
 0. **새 PC 준비**: Rust 설치(`rustup` → `stable-x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 필요) 후 저장소 루트에서 `cargo test`(77건 통과 확인) → `cargo run --release`(`http://127.0.0.1:8080`). `cargo`를 못 찾으면 `%USERPROFILE%\.cargo\bin`을 PATH에 추가. 실제 CLI 어댑터를 쓰려면 그 PC에 `claude`·`agy`·`codex`(npm 설치본, `codex.cmd`)가 설치·로그인돼 있어야 한다.
 1. **마일스톤 3 — 터미널 세션과 격리 (Gate 1 설계 합의 후 진행)**:
    - ~~1단계 Worktree 모듈~~ · ~~2단계 터미널 세션~~ 완료 → **다음: 3단계 상태 읽기** (`claude --settings`로 FIT hook을 심어 승인 대기·질문 → 확인 필요, 응답 끝 → 안 읽음. 지금은 터미널이 닫힐 때까지 계속 `작업 중`)
+   - ~~데스크톱 창~~ 완료 ([ADR-0004](adr/0004-desktop-window.md)): `fit.exe`를 실행하면 FIT 자기 창(`tao` + `wry`/WebView2)이 뜨고 서버는 뒤에서 돈다. `--server`는 창 없이 서버만
    - 남은 정리: 끝난 세션의 worktree는 아직 자동으로 지우지 않는다(5단계 남기기·버리기 전까지 수동 `git worktree remove` + `git branch -D`), 터미널 기록은 서버를 끄면 사라진다
    - 대상 저장소는 FIT 레포 자신부터 시작 (FIT로 FIT를 고친다)
    - CLI는 `claude` 먼저, `codex`·`agy`는 그다음

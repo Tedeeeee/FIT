@@ -9,6 +9,7 @@
 
 - **아래층 하네스** (`src/harness`): 에이전트 한 명이 일하는 루프. LLM에게 묻고 → 도구를 실행하고 → 훅으로 막거나 통과시키고 → 모든 일을 이벤트로 남긴다.
 - **위층 관제실** (`src/control`): 여러 에이전트 세션을 동시에 띄우고, 이벤트를 보고 상태를 규칙 코드로 정하고, 웹 UI에 실시간으로 보여 준다.
+- **창** (`src/desktop.rs`): `fit.exe`를 실행하면 서버는 뒤에서 돌고, 그 화면을 FIT 자기 창(WebView2)에 띄운다. 창을 닫으면 FIT가 끝난다. `--server`면 창 없이 서버만 ([ADR-0004](adr/0004-desktop-window.md)).
 
 ```mermaid
 flowchart LR
@@ -167,7 +168,8 @@ sequenceDiagram
 
 ```
 src/
-  main.rs                 실행 파일 (설정 읽기 → 어댑터 조립 → 서버 시작)
+  main.rs                 실행 파일 (설정 읽기 → 어댑터 조립 → 서버 시작 → 창 열기)
+  desktop.rs              FIT 창 (tao + wry)
   harness/                아래층 하네스
     agent_loop.rs         턴 루프 (4절)
     event.rs  llm.rs      이벤트 / LLM 요청·응답 모양

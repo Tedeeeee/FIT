@@ -23,12 +23,13 @@
 - **Backend Core**: Rust (edition 2024) 단일 실행 파일 — `tokio` + `axum`(REST·WebSocket), `serde`, Windows Job Object 프로세스 트리 제어 ([ADR-0002](docs/adr/0002-rust-migration.md))
 - **Storage**: SQLite (세션·로그·메모리 카드·Mission DAG 상태 저장, 추후 FTS5) — M3부터
 - **Agent Runtime**: 구독 로그인된 로컬 CLI(`claude`, `agy`, `codex`) + 자체 하네스
-- **Web UI**: 바이너리에 내장된 로컬 웹 관제실 (`ui/index.html`)
+- **UI**: 바이너리에 내장된 관제실 화면 (`ui/index.html`)을 FIT 자기 창(`tao` + `wry`, Windows는 WebView2)에 띄운다 ([ADR-0004](docs/adr/0004-desktop-window.md)). 터미널 화면은 xterm.js
 
 ## 실행
 ```bash
-cargo run --release                 # http://127.0.0.1:8080
-cargo run --release -- --port 18080 # 포트 바꾸기
+cargo run --release                     # FIT 창이 뜬다 (서버는 뒤에서 http://127.0.0.1:8080)
+cargo run --release -- --server         # 창 없이 서버만 (브라우저로 접속, Ctrl+C로 종료)
+cargo run --release -- --server --port 18080 # 포트 바꾸기
 cargo test                          # 동작 명세 테스트
 ```
 설정은 저장소 루트의 [`fit.toml`](fit.toml)에서 바꾼다 (파일이 없으면 내장 기본값).
