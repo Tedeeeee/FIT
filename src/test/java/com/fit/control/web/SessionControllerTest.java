@@ -53,12 +53,12 @@ class SessionControllerTest {
     }
 
     @Test
-    @DisplayName("등록된 어댑터 목록에 내장 체험 하네스와 Claude/AGY 구독 CLI 어댑터가 모두 포함된다")
+    @DisplayName("등록된 어댑터 목록에 내장 체험 하네스와 Claude·AGY·Codex 구독 CLI 어댑터가 모두 포함된다")
     void listsAllRegisteredAdapters() throws Exception {
         mockMvc.perform(get("/api/adapters"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[*].id", org.hamcrest.Matchers.containsInAnyOrder(
-                        "fit-demo", "claude-cli", "agy-cli")));
+                        "fit-demo", "claude-cli", "agy-cli", "codex-cli")));
     }
 
     @Test

@@ -5,5 +5,6 @@ package com.fit.harness.cli;
  */
 public enum CliVendor {
     CLAUDE,
-    AGY
+    AGY,
+    CODEX
 }

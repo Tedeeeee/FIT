@@ -17,6 +17,7 @@
 - [x] 위층 관제실 MVP 구현 (`AgentAdapter` + `DemoHarnessAdapter` + `CliAgentAdapter`, `SessionStateMachine`, `SessionManager` SSOT 코어, REST `/api/sessions` + WebSocket `/ws/sessions`, 다크 테마 로컬 웹 UI `index.html`) — **전체 53건 테스트 통과** (M1 36건 + M2 17건)
 - [x] 마일스톤 2 Claude 리뷰 반영: CLI 내장 도구 자율성 무관 상시 차단(`--tools ""`), 취소 시 CLI 프로세스 트리 즉시 종료, 취소 후 늦은 `FAILED` 결과·예외가 `CANCELLED`를 덮어쓰지 않게 수정, 서버 `127.0.0.1` 바인딩 — **전체 56건 통과**, 실제 `claude-cli` 세션 취소 시 `claude.exe` 281ms 내 종료 확인
 - [x] `agy` 내장 도구 잠금: 기본 실행 시 `write_file`·`run_command`가 승인 없이 실행되는 것을 실측 → `--settings` 임시 파일(`toolPermission: strict` + `permissions.deny` 5종)로 차단, stream-json에서 도구 실행(`DONE`)이 보이면 세션을 실패 처리하는 2차 방어 추가 — **전체 58건 통과**, FIT 경유 `agy-cli` 세션에서 쓰기·셸·`.env` 읽기 모두 거부 확인
+- [x] `codex` 구독 CLI 어댑터(`codex-cli`) 추가: `codex exec --json --ephemeral --ignore-user-config --sandbox read-only` + 셸 도구·커넥터·플러그인·브라우저 등 기능 플래그 비활성화, JSONL 파서와 도구 실행 감지 2차 방어 — **전체 62건 통과**, FIT 경유 세션에서 인사 정상 완료·쓰기/셸/읽기 모두 차단·취소 시 cmd→node→`codex.exe` 131ms 내 종료 확인
 
 ## 마일스톤 체크리스트
 
@@ -31,19 +32,22 @@
 - [x] 전수 로깅(`JsonlEventLogger`) + 실제 파일·대용량 출력·한글·8.3 경로·타임아웃 통합 테스트 (총 36건 통과)
 
 ### 마일스톤 2: 위층 관제실 MVP (로컬 웹 UI + `Needs You`) — 완료
-- [x] `AgentAdapter` 공통 인터페이스 및 어댑터(`fit-demo` 체험 하네스 · `claude-cli` · `agy-cli`)
+- [x] `AgentAdapter` 공통 인터페이스 및 어댑터(`fit-demo` 체험 하네스 · `claude-cli` · `agy-cli` · `codex-cli`)
 - [x] 결정론적 세션 상태 머신(`WORKING` / `NEEDS_YOU` / `UNREAD` / `DONE` / `FAILED` / `CANCELLED`) 및 `SIDEBAR_ORDER` 우선순위 정렬
 - [x] 자율성 수준(`MANUAL`/`ASSISTED`/`AUTO`) & 알림 수준(`ALL`/`ERRORS_AND_APPROVALS`/`NEEDS_YOU_ONLY`) 설정
 - [x] REST API(`/api/adapters`, `/api/sessions`) + WebSocket(`/ws/sessions`) + 로컬 웹 관제실 UI(`src/main/resources/static/index.html`)
 - [x] 관제실 단위·통합 테스트 17건 추가 및 전체 53건 통과 (`.\gradlew.bat clean test`)
 - [x] 리뷰 반영(내장 도구 상시 차단·취소 즉시 종료·`CANCELLED` 유지·localhost 바인딩) 및 회귀 테스트 3건 추가 (전체 56건 통과)
 - [x] `agy` 내장 도구 잠금(`--settings` strict + deny 규칙) 및 도구 실행 감지 2차 방어, 테스트 2건 추가 (전체 58건 통과)
+- [x] `codex-cli` 어댑터 추가(read-only 샌드박스 + 셸 도구 비활성화 + JSONL 파서·도구 실행 감지), 테스트 4건 추가 (전체 62건 통과)
 
 > **알려진 한계 (M2 범위 밖)**
-> - CLI 어댑터(`claude-cli`, `agy-cli`)는 내장 도구 없이 텍스트 응답만 위임하므로 파일 수정 등 실제 작업은 못 한다. AUTO와 ASSISTED가 CLI 어댑터에서는 동일하게 동작한다.
+> - CLI 어댑터(`claude-cli`, `agy-cli`, `codex-cli`)는 내장 도구 없이 텍스트 응답만 위임하므로 파일 수정 등 실제 작업은 못 한다. AUTO와 ASSISTED가 CLI 어댑터에서는 동일하게 동작한다.
 > - `agy`는 Claude의 `--tools ""` 같은 끄기 옵션이 없어 `--settings` 잠금(`strict` + deny `command(*)`·`read_file(*)`·`write_file(*)`·`mcp(*)`·`read_url(*)`)으로 막는다. 설정 키는 공식 문서가 아니라 `agy` 바이너리와 실측으로 확인한 것이라 `agy` 업데이트 시 다시 확인해야 한다.
 > - `agy`의 `search_web`, 서브에이전트(`invoke_subagent` 등), `schedule`, `run_workflow`, `swarm`은 deny 규칙 문법을 몰라 막혔는지 확인하지 않았다. 실제로 실행되면 2차 방어(도구 실행 감지)로 세션이 실패 처리된다.
 > - `agy`는 대화 기록 저장을 끄는 옵션을 찾지 못해 FIT 세션이 `agy` 대화 기록에 남는다.
+> - `codex`는 개인 `~/.codex/config.toml`을 무시하고 기본 모델로 실행한다(개인 설정의 `gpt-6.1-sol`은 ChatGPT 계정에서 400 오류). 모델은 `fit.cli.codex-model`로 지정할 수 있다. 실행 파일은 npm 설치본이라 기본값이 `codex.cmd`(`fit.cli.codex-executable`)다.
+> - `codex`가 막힌 도구 시도는 `--json`이 아니라 stderr에만 남아서, 2차 방어는 실제로 실행된 도구(`command_execution`·`file_change`·`mcp_tool_call`·`web_search`)만 잡는다. 호출 1회 입력이 약 3~4만 토큰으로 무겁다.
 > - `agy` 모델 이름 하드코딩, 세션 로그 무제한 누적, 실행 중 자율성 변경 미반영은 남아 있다.
 
 ### 마일스톤 3: 격리와 공용 기억

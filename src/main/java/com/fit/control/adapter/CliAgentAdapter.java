@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.RequiredArgsConstructor;
 
 /**
- * 로컬에 구독 로그인된 CLI(claude / agy)를 관제실 공통 AgentAdapter로 감싸는 어댑터.
+ * 로컬에 구독 로그인된 CLI(claude / agy / codex)를 관제실 공통 AgentAdapter로 감싸는 어댑터.
  * - 자율성 수준과 관계없이 CLI 내장 도구는 끈 채 텍스트 응답만 위임한다 (Worktree 격리 전까지 FIT 보안 훅 우회 방지).
  * - 세션 취소 신호를 CliProcessRunner에 넘겨 취소 즉시 CLI 프로세스 트리를 정리한다.
  */

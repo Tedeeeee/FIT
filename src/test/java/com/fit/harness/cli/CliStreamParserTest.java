@@ -112,6 +112,86 @@ class CliStreamParserTest {
     }
 
     @Test
+    @DisplayName("Codex는 exec stdin(-) 모드에 개인 설정 무시·기록 미저장·read-only 샌드박스·셸 도구 비활성화를 적용한다")
+    void buildsLockedDownCodexCommand() {
+        CliProcessRunner codexRunner = new CliProcessRunner(
+                CliVendor.CODEX, "codex.cmd", null, Path.of("."), Duration.ofSeconds(30), () -> false, parser
+        );
+
+        List<String> cmd = codexRunner.buildCommand(null);
+
+        assertThat(cmd).startsWith(
+                "codex.cmd", "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
+                "--sandbox", "read-only"
+        );
+        assertThat(cmd).endsWith("-");
+        for (String feature : List.of("shell_tool", "unified_exec", "apps", "plugins", "browser_use", "computer_use")) {
+            assertThat(String.join(" ", cmd)).contains("--disable " + feature);
+        }
+        assertThat(cmd).doesNotContain("-m", "--dangerously-bypass-approvals-and-sandbox");
+
+        CliProcessRunner withModel = new CliProcessRunner(
+                CliVendor.CODEX, "codex.cmd", "gpt-5.5", Path.of("."), Duration.ofSeconds(30), () -> false, parser
+        );
+        assertThat(withModel.buildCommand(null)).containsSubsequence("-m", "gpt-5.5", "-");
+    }
+
+    @Test
+    @DisplayName("Codex JSONL에서 thread_id·마지막 agent_message·토큰을 읽고, 경고 item(error)은 실패로 보지 않는다")
+    void parsesCodexJsonl() {
+        List<String> lines = List.of(
+                "2026-12-09T07:21:56Z ERROR rmcp::transport::worker: stderr 경고 줄은 무시",
+                "{\"type\":\"thread.started\",\"thread_id\":\"codex-thread-1\"}",
+                "{\"type\":\"turn.started\"}",
+                "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"error\",\"message\":\"Model metadata not found\"}}",
+                "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"agent_message\",\"text\":\"확인하겠습니다.\"}}",
+                "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"agent_message\",\"text\":\"최종 답변\"}}",
+                "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":36327,\"cached_input_tokens\":12928,\"output_tokens\":293}}"
+        );
+
+        CliExecutionResult result = parser.parse(CliVendor.CODEX, lines, 0);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.vendor()).isEqualTo(CliVendor.CODEX);
+        assertThat(result.remoteSessionId()).isEqualTo("codex-thread-1");
+        assertThat(result.responseText()).isEqualTo("최종 답변");
+        assertThat(result.inputTokens()).isEqualTo(36327L);
+        assertThat(result.outputTokens()).isEqualTo(293L);
+    }
+
+    @Test
+    @DisplayName("Codex turn.failed는 오류 메시지와 함께 실패로, 완료 이벤트가 없으면 결과 누락 실패로 처리한다")
+    void reportsCodexFailures() {
+        CliExecutionResult failed = parser.parse(CliVendor.CODEX, List.of(
+                "{\"type\":\"thread.started\",\"thread_id\":\"t1\"}",
+                "{\"type\":\"error\",\"message\":\"model_not_found\"}",
+                "{\"type\":\"turn.failed\",\"error\":{\"message\":\"The model is not supported\"}}"
+        ), 1);
+        assertThat(failed.success()).isFalse();
+        assertThat(failed.errorMessage()).contains("not supported");
+
+        CliExecutionResult missing = parser.parse(CliVendor.CODEX, List.of(
+                "{\"type\":\"thread.started\",\"thread_id\":\"t2\"}"
+        ), 0);
+        assertThat(missing.success()).isFalse();
+        assertThat(missing.errorMessage()).contains("찾지 못했습니다");
+    }
+
+    @Test
+    @DisplayName("Codex가 명령 실행·파일 변경 등 내장 도구 항목을 완료하면 응답이 성공이어도 실패로 바꾼다")
+    void rejectsCodexResultWhenNativeToolRan() {
+        CliExecutionResult result = parser.parse(CliVendor.CODEX, List.of(
+                "{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"command\":\"type .env\",\"status\":\"completed\"}}",
+                "{\"type\":\"item.completed\",\"item\":{\"type\":\"file_change\",\"status\":\"completed\"}}",
+                "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"완료\"}}",
+                "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}"
+        ), 0);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.errorMessage()).contains("FIT 보안 훅").contains("command_execution, file_change");
+    }
+
+    @Test
     @DisplayName("agy 잠금 설정은 strict 모드와 셸·파일 읽기/쓰기·MCP·URL 읽기 deny 규칙을 담은 유효한 JSON이다")
     void agyLockdownSettingsDenyAllNativeToolCategories() {
         JsonNode settings = new ObjectMapper().readTree(CliProcessRunner.AGY_LOCKDOWN_SETTINGS);

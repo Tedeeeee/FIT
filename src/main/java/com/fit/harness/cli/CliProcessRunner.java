@@ -19,11 +19,12 @@ import java.util.function.BooleanSupplier;
 import lombok.RequiredArgsConstructor;
 
 /**
- * 로컬에 구독 로그인된 에이전트 CLI(claude / agy)를 비대화형 stream-json 모드로 실행한다.
- * - Claude와 Agy 모두 프롬프트를 argv가 아닌 UTF-8 stdin으로 전달해 Windows argv 인젝션과 32KB 명령줄 한도를 원천 차단한다.
+ * 로컬에 구독 로그인된 에이전트 CLI(claude / agy / codex)를 비대화형 JSON 스트림 모드로 실행한다.
+ * - 모든 벤더에서 프롬프트를 argv가 아닌 UTF-8 stdin으로 전달해 Windows argv 인젝션과 32KB 명령줄 한도를 원천 차단한다.
  * - 별도 Virtual Thread에서 stdout을 동시에 읽어 파이프 버퍼 데드락을 방지하고, 타임아웃 시 손자 프로세스까지 정리한다.
  * - Claude CLI의 내장 도구는 항상 꺼서(--tools "") FIT 보안 훅 우회를 막는다.
  *   agy는 끄기 옵션이 없어 --settings 잠금 파일(strict + deny 규칙)로 막는다.
+ *   codex는 셸 도구 기능 플래그를 끄고 read-only 샌드박스로 실행한다.
  *   Worktree 격리(마일스톤 3)가 생기기 전까지는 켜는 경로 자체를 두지 않는다.
  * - 취소 신호(cancelRequested)를 짧은 간격으로 확인해 제한 시간을 기다리지 않고 프로세스 트리를 즉시 정리한다.
  */
@@ -41,6 +42,15 @@ public class CliProcessRunner {
     static final String AGY_LOCKDOWN_SETTINGS = """
             {"toolPermission":"strict","permissions":{"deny":["command(*)","read_file(*)","write_file(*)","mcp(*)","read_url(*)"]}}
             """;
+
+    /**
+     * codex에서 끄는 기능 플래그. 셸 도구(shell_tool, unified_exec)를 아예 제공하지 않고,
+     * ChatGPT 커넥터(apps)·플러그인·브라우저·컴퓨터 조작·이미지 생성도 끈다.
+     * read-only 샌드박스와 --ignore-user-config(개인 MCP·모델 설정 무시)를 함께 쓴다.
+     */
+    static final List<String> CODEX_DISABLED_FEATURES = List.of(
+            "shell_tool", "unified_exec", "apps", "plugins", "browser_use", "computer_use", "image_generation"
+    );
 
     private final CliVendor vendor;
     private final String executable;
@@ -91,35 +101,42 @@ public class CliProcessRunner {
         List<String> cmd = new ArrayList<>();
         cmd.add(executable);
         switch (vendor) {
-            case CLAUDE -> {
-                cmd.add("-p");
-                cmd.add("--output-format");
-                cmd.add("stream-json");
-                cmd.add("--verbose");
-                cmd.add("--no-session-persistence");
-                cmd.add("--tools");
-                cmd.add("");
-                if (model != null && !model.isBlank()) {
-                    cmd.add("--model");
-                    cmd.add(model);
-                }
-            }
-            case AGY -> {
-                cmd.add("--input-format");
-                cmd.add("text");
-                cmd.add("--output-format");
-                cmd.add("stream-json");
-                cmd.add("--settings");
-                cmd.add(Objects.requireNonNull(agySettingsFile, "agy 잠금 설정 파일이 필요합니다.").toString());
-                if (model != null && !model.isBlank()) {
-                    cmd.add("--model");
-                    cmd.add(model);
-                }
-                cmd.add("--print-timeout");
-                cmd.add(timeout.toSeconds() + "s");
-            }
+            case CLAUDE -> addClaudeArgs(cmd);
+            case AGY -> addAgyArgs(cmd, agySettingsFile);
+            case CODEX -> addCodexArgs(cmd);
         }
         return cmd;
+    }
+
+    private void addClaudeArgs(List<String> cmd) {
+        cmd.addAll(List.of("-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence"));
+        cmd.addAll(List.of("--tools", ""));
+        addModel(cmd, "--model");
+    }
+
+    private void addAgyArgs(List<String> cmd, Path agySettingsFile) {
+        cmd.addAll(List.of("--input-format", "text", "--output-format", "stream-json"));
+        cmd.add("--settings");
+        cmd.add(Objects.requireNonNull(agySettingsFile, "agy 잠금 설정 파일이 필요합니다.").toString());
+        addModel(cmd, "--model");
+        cmd.addAll(List.of("--print-timeout", timeout.toSeconds() + "s"));
+    }
+
+    private void addCodexArgs(List<String> cmd) {
+        cmd.addAll(List.of("exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config"));
+        cmd.addAll(List.of("--sandbox", "read-only"));
+        for (String feature : CODEX_DISABLED_FEATURES) {
+            cmd.addAll(List.of("--disable", feature));
+        }
+        addModel(cmd, "-m");
+        cmd.add("-");
+    }
+
+    private void addModel(List<String> cmd, String flag) {
+        if (model != null && !model.isBlank()) {
+            cmd.add(flag);
+            cmd.add(model);
+        }
     }
 
     private Path writeAgyLockdownSettings() throws IOException {

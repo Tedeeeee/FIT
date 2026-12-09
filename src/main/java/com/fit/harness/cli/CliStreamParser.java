@@ -9,7 +9,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Claude Code 및 Antigravity(agy)의 --output-format stream-json(NDJSON) 출력을 파싱한다.
+ * Claude Code·Antigravity(agy)의 --output-format stream-json, Codex의 exec --json(JSONL) 출력을 파싱한다.
  */
 @RequiredArgsConstructor
 public class CliStreamParser {
@@ -24,6 +24,7 @@ public class CliStreamParser {
         return switch (vendor) {
             case CLAUDE -> parseClaude(lines, exitCode);
             case AGY -> parseAgy(lines, exitCode);
+            case CODEX -> parseCodex(lines, exitCode);
         };
     }
 
@@ -110,11 +111,12 @@ public class CliStreamParser {
     }
 
     /**
-     * 잠금 설정(--settings)이 우회되거나 agy 업데이트로 무시돼 내장 도구가 실제로 실행된 경우,
+     * 잠금 설정이 우회되거나 CLI 업데이트로 무시돼 내장 도구가 실제로 실행된 경우(agy·codex),
      * 응답을 그대로 신뢰하지 않고 실패로 바꿔 FIT 보안 훅 우회를 드러낸다 (fail-closed).
      */
     private CliExecutionResult rejectNativeToolUse(CliExecutionResult result, Set<String> executedTools) {
-        String message = "agy 내장 도구가 FIT 보안 훅을 거치지 않고 실행되었습니다: " + String.join(", ", executedTools);
+        String message = result.vendor() + " 내장 도구가 FIT 보안 훅을 거치지 않고 실행되었습니다: "
+                + String.join(", ", executedTools);
         return new CliExecutionResult(
                 result.vendor(), result.remoteSessionId(), false, result.responseText(), result.stopReason(),
                 result.inputTokens(), result.outputTokens(), result.costUsd(), result.exitCode(), message
@@ -142,6 +144,83 @@ public class CliStreamParser {
                 CliVendor.AGY, conversationId, success, finalText, StopReason.END_TURN,
                 inputTokens, outputTokens, 0.0, exitCode, errorMessage
         );
+    }
+
+    private CliExecutionResult parseCodex(List<String> lines, int exitCode) {
+        CodexState state = new CodexState();
+        for (String line : lines) {
+            JsonNode node = parseJsonOrNull(line);
+            if (node != null) {
+                state.accept(node);
+            }
+        }
+
+        if (!state.turnCompleted && !state.turnFailed) {
+            return missingResult(CliVendor.CODEX, state.threadId, state.lastAgentMessage, exitCode);
+        }
+        CliExecutionResult result = toCodexResult(state, exitCode);
+        return state.executedTools.isEmpty() ? result : rejectNativeToolUse(result, state.executedTools);
+    }
+
+    private CliExecutionResult toCodexResult(CodexState state, int exitCode) {
+        boolean success = state.turnCompleted && !state.turnFailed && exitCode == 0;
+        String errorMessage = success
+                ? null
+                : firstNonNull(state.errorMessage, "Codex CLI 실행 실패 (exitCode=" + exitCode + ")");
+        return new CliExecutionResult(
+                CliVendor.CODEX, state.threadId, success, state.lastAgentMessage, StopReason.END_TURN,
+                state.inputTokens, state.outputTokens, 0.0, exitCode, errorMessage
+        );
+    }
+
+    /**
+     * codex exec --json 이벤트 누적 상태.
+     * - 응답은 마지막 agent_message만 쓴다 (앞선 메시지는 "확인하겠습니다" 같은 진행 안내).
+     * - item 타입 error는 경고(모델 메타데이터 누락 등)라 실패로 보지 않고, turn.failed만 실패로 본다.
+     * - 도구 실행 항목(command_execution 등)이 완료되면 내장 도구가 실행된 것으로 기록한다.
+     */
+    private static final class CodexState {
+        private static final Set<String> TOOL_ITEM_TYPES = Set.of(
+                "command_execution", "file_change", "mcp_tool_call", "web_search"
+        );
+
+        String threadId;
+        String lastAgentMessage = "";
+        String errorMessage;
+        boolean turnCompleted;
+        boolean turnFailed;
+        long inputTokens;
+        long outputTokens;
+        final Set<String> executedTools = new LinkedHashSet<>();
+
+        void accept(JsonNode node) {
+            switch (node.path("type").asString("")) {
+                case "thread.started" -> threadId = textOrNull(node.get("thread_id"));
+                case "item.completed" -> acceptItem(node.path("item"));
+                case "turn.completed" -> acceptUsage(node.path("usage"));
+                case "turn.failed" -> {
+                    turnFailed = true;
+                    errorMessage = firstNonNull(textOrNull(node.path("error").get("message")), errorMessage);
+                }
+                case "error" -> errorMessage = firstNonNull(textOrNull(node.get("message")), errorMessage);
+                default -> {}
+            }
+        }
+
+        private void acceptItem(JsonNode item) {
+            String type = item.path("type").asString("");
+            if ("agent_message".equals(type)) {
+                lastAgentMessage = item.path("text").asString("");
+            } else if (TOOL_ITEM_TYPES.contains(type)) {
+                executedTools.add(type);
+            }
+        }
+
+        private void acceptUsage(JsonNode usage) {
+            turnCompleted = true;
+            inputTokens = usage.path("input_tokens").asLong(0L);
+            outputTokens = usage.path("output_tokens").asLong(0L);
+        }
     }
 
     private CliExecutionResult missingResult(CliVendor vendor, String id, String fallbackText, int exitCode) {
