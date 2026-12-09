@@ -9,14 +9,15 @@
 - **구독 기반 CLI 연동**: 추가 API 과금 없이 이미 로그인된 에이전트 CLI(`claude`, `agy`, `codex`)와 내가 만든 아래층 하네스를 공통 어댑터로 함께 운용한다.
 - **이론 공부와 구현의 분리**: 이론·개념 노트는 별도 학습 저장소에서 관리하고, 이 저장소에는 **실제 구현과 구현에 직접 필요한 설계 문서**만 남긴다.
 
-## 4단계 마일스톤
+## 5단계 마일스톤
 
 | 마일스톤 | 목표 | 핵심 부품 |
 | :-: | --- | --- |
-| **M1** | 아래층 작은 하네스 동작 | 비동기 이벤트 루프, 공통 `Tool`(복원력 파이프라인), `append-only` 지침/메모리 목차, 최소 4훅(`SessionStart`·`PreToolUse`·`PostToolUse`·`Stop`), 전수 로깅, 자체 자동 테스트 |
-| **M2** | 위층 관제실 MVP (로컬 웹 UI) | `AgentAdapter`(내 하네스 · `claude` · `agy` · `codex`), `작업 중 / 확인 필요 / 안 읽음 / 완료` 상태 머신, 자율성·알림 수준, N회 막힘 시 `확인 필요` 에스컬레이션 |
-| **M3** | 격리와 공용 기억 | 세션별 Git Worktree(충돌 방지·즉시 롤백), 벤더 중립 Project Memory 카드(LLM Wiki), SQLite FTS(BM25) 통합 검색 |
-| **M4** | 멀티 오케스트레이션 | `중앙 관리자(Supervisor) + 워커 + 리뷰어(Critic)`, SQLite Mission DAG 상태 머신(`Gate 1` 승인 → 의존성 실행 → 실패 노드만 재실행 → `Gate 2` 검수) |
+| **M1** | 아래층 작은 하네스 동작 (완료, 학습용으로 유지) | 비동기 이벤트 루프, 공통 `Tool`(복원력 파이프라인), `append-only` 지침/메모리 목차, 최소 4훅(`SessionStart`·`PreToolUse`·`PostToolUse`·`Stop`), 전수 로깅, 자체 자동 테스트 |
+| **M2** | 위층 관제실 MVP (로컬 웹 UI) (완료) | `AgentAdapter`(내 하네스 · `claude` · `agy` · `codex`), `작업 중 / 확인 필요 / 안 읽음 / 완료` 상태 머신, 자율성·알림 수준, N회 막힘 시 `확인 필요` 에스컬레이션 |
+| **M3** | 터미널 세션과 격리 ([ADR-0003](docs/adr/0003-terminal-sessions.md)) | 세션마다 Git Worktree + CLI를 진짜 터미널(PTY)로 실행하고 웹 UI에 표시, CLI가 자기 도구로 작업, CLI hook으로 상태(확인 필요·완료) 판정, 가드레일 hook |
+| **M4** | 공용 기억 | 벤더 중립 Project Memory 카드(LLM Wiki), SQLite FTS(BM25) 통합 검색 |
+| **M5** | 멀티 오케스트레이션 | `중앙 관리자(Supervisor) + 워커 + 리뷰어(Critic)`, SQLite Mission DAG 상태 머신(`Gate 1` 승인 → 의존성 실행 → 실패 노드만 재실행 → `Gate 2` 검수) |
 
 ## 기술 스택
 - **Backend Core**: Rust (edition 2024) 단일 실행 파일 — `tokio` + `axum`(REST·WebSocket), `serde`, Windows Job Object 프로세스 트리 제어 ([ADR-0002](docs/adr/0002-rust-migration.md))
