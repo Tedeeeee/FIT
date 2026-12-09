@@ -643,7 +643,7 @@ impl ManagedSession {
         self.cancel.store(true, Ordering::SeqCst);
         state.status = state_machine::mark_cancelled(state.status);
         state.updated_at = Utc::now();
-        let reason = "사용자에 의해 취소 요청됨";
+        let reason = "사용자가 종료했어요. 작업 폴더와 바꾼 파일은 그대로 남아요.";
         state.attention_reason = Some(reason.to_string());
         let at = state.updated_at;
         state.logs.push(SessionLogEntry {

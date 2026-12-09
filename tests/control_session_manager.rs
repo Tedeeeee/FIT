@@ -390,7 +390,7 @@ fn 실행_중인_세션을_취소하면_취소_신호가_전달되고_늦은_완
     assert_eq!(cancelled.status, SessionStatus::Cancelled);
     assert_eq!(
         cancelled.attention_reason.as_deref(),
-        Some("사용자에 의해 취소 요청됨")
+        Some("사용자가 종료했어요. 작업 폴더와 바꾼 파일은 그대로 남아요.")
     );
     assert!(has_log(&cancelled, "CancelRequested", false));
     observed_rx.recv_timeout(WAIT).unwrap();
@@ -457,7 +457,7 @@ fn 취소_이후_어댑터가_failed_결과나_오류를_돌려주거나_패닉�
     assert_eq!(after_failed_result.status, SessionStatus::Cancelled);
     assert_eq!(
         after_failed_result.attention_reason.as_deref(),
-        Some("사용자에 의해 취소 요청됨")
+        Some("사용자가 종료했어요. 작업 폴더와 바꾼 파일은 그대로 남아요.")
     );
 
     let after_error = cancel_then_finish(|| Err("CLI 프로세스 강제 종료".to_string()));
