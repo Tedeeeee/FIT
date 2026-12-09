@@ -12,7 +12,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,8 @@ use crate::harness::event::Timestamp;
 pub const PLAN_FILE: &str = ".fit/plan.json";
 /// 계획 파일을 못 읽었을 때 계획 담당에게 다시 쓰라고 하는 횟수.
 const PLAN_RETRIES: u32 = 2;
+/// 다시 시킨 뒤 새 턴이 시작되길 기다리는 시간.
+const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 /// 한 흐름의 작업 수 상한.
 pub const MAX_TASKS: usize = 6;
 
@@ -151,6 +153,8 @@ pub struct FlowSnapshot {
     pub integration_files: Vec<String>,
     pub result_review_session: Option<String>,
     pub result_review: Option<String>,
+    /// 이 흐름이 띄운 모든 세션 (다시 짠 계획의 이전 검토 세션 포함)
+    pub sessions: Vec<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -209,6 +213,8 @@ struct FlowState {
     snapshot: FlowSnapshot,
     /// 세션 ID → 다시 시킬 때의 끝난 턴 수 (그보다 늘어야 끝난 것으로 본다)
     waiting_turns: HashMap<String, usize>,
+    /// 세션 ID → (다시 시킨 때, 그때까지 시작한 턴 수). 새 턴이 시작되면 지운다.
+    asked: HashMap<String, (Instant, usize)>,
     plan_retries: u32,
 }
 
@@ -218,6 +224,8 @@ pub struct FlowManager {
     projects: Arc<ProjectRegistry>,
     terminals: Arc<TerminalRegistry>,
     tick: Duration,
+    /// 다시 시킨 뒤 이 시간 안에 새 턴이 시작되지 않으면 사람에게 알린다.
+    ask_timeout: Duration,
     defaults_store: Option<PathBuf>,
     defaults: Mutex<RoleDefaults>,
 }
@@ -240,6 +248,7 @@ impl FlowManager {
             projects,
             terminals,
             tick: Duration::from_millis(300),
+            ask_timeout: ASK_TIMEOUT,
             defaults_store,
             defaults: Mutex::new(defaults),
         })
@@ -250,6 +259,14 @@ impl FlowManager {
         let mut this =
             Arc::try_unwrap(self).unwrap_or_else(|_| panic!("공유 전에만 바꿀 수 있습니다"));
         this.tick = tick;
+        Arc::new(this)
+    }
+
+    /// 다시 시킨 뒤 기다리는 시간을 바꾼다 (테스트용).
+    pub fn with_ask_timeout(self: Arc<Self>, timeout: Duration) -> Arc<Self> {
+        let mut this =
+            Arc::try_unwrap(self).unwrap_or_else(|_| panic!("공유 전에만 바꿀 수 있습니다"));
+        this.ask_timeout = timeout;
         Arc::new(this)
     }
 
@@ -313,6 +330,7 @@ impl FlowManager {
             integration_files: Vec::new(),
             result_review_session: None,
             result_review: None,
+            sessions: Vec::new(),
             created_at: now,
             updated_at: now,
         };
@@ -323,6 +341,7 @@ impl FlowManager {
             planner_prompt(&snapshot.goal),
             None,
         )?;
+        snapshot.sessions.push(planner.clone());
         snapshot.planner_session = Some(planner);
         self.remember(|d| {
             d.planner = Some(request.planner.clone());
@@ -334,6 +353,7 @@ impl FlowManager {
             state: Mutex::new(FlowState {
                 snapshot: snapshot.clone(),
                 waiting_turns: HashMap::new(),
+                asked: HashMap::new(),
                 plan_retries: 0,
             }),
         });
@@ -390,7 +410,10 @@ impl FlowManager {
                         prompt,
                         None,
                     ) {
-                        Ok(session) => started.push(session),
+                        Ok(session) => {
+                            state.snapshot.sessions.push(session.clone());
+                            started.push(session);
+                        }
                         Err(e) => {
                             for session in &started {
                                 let _ = self.sessions.cancel_session(session);
@@ -431,8 +454,11 @@ impl FlowManager {
                     "사람의 의견: {feedback} — 이 의견대로 계획을 고쳐 {PLAN_FILE} 파일을 다시 저장하고, 고친 점을 한두 문장으로 답하세요."
                 );
                 self.ask_again(&mut state, &planner, &message)?;
+                // 이전 계획에 대한 검토는 끝났으니 그 세션은 닫는다 (다시 짠 계획은 새로 검토).
+                if let Some(old_review) = state.snapshot.plan_review_session.take() {
+                    let _ = self.sessions.cancel_session(&old_review);
+                }
                 state.snapshot.plan_review = None;
-                state.snapshot.plan_review_session = None;
                 state.plan_retries = 0;
                 state.snapshot.stage = FlowStage::Planning;
                 state.snapshot.attention = None;
@@ -586,13 +612,17 @@ impl FlowManager {
         let session = state.snapshot.planner_session.clone().unwrap_or_default();
         match self.turn_result(state, &session) {
             Turn::Running(snapshot) => {
-                state.snapshot.attention =
-                    (snapshot.status == SessionStatus::NeedsReview).then(|| {
-                        format!(
-                            "계획 담당이 확인을 기다려요: {}",
-                            snapshot.attention_reason.unwrap_or_default()
-                        )
-                    });
+                let unheard = self.unheard(state, &snapshot);
+                state.snapshot.attention = if snapshot.status == SessionStatus::NeedsReview {
+                    Some(format!(
+                        "계획 담당이 확인을 기다려요: {}",
+                        snapshot.attention_reason.unwrap_or_default()
+                    ))
+                } else {
+                    unheard.then(|| {
+                        "계획 담당이 FIT가 보낸 의견을 받지 못한 것 같아요 (터미널에 다른 창이 떠 있을 수 있어요). 계획 담당 터미널을 열어 창을 닫고 의견을 직접 입력해 주세요.".to_string()
+                    })
+                };
             }
             Turn::Broken(reason) => {
                 state.snapshot.attention = Some(format!("계획 담당 세션이 멈췄어요: {reason}"));
@@ -612,6 +642,7 @@ impl FlowManager {
                                 None,
                             ) {
                                 Ok(review) => {
+                                    state.snapshot.sessions.push(review.clone());
                                     state.snapshot.plan_review_session = Some(review);
                                     state.snapshot.stage = FlowStage::PlanReview;
                                 }
@@ -705,6 +736,7 @@ impl FlowManager {
                             branch.as_deref(),
                         ) {
                             Ok(review) => {
+                                state.snapshot.sessions.push(review.clone());
                                 state.snapshot.result_review_session = Some(review);
                                 state.snapshot.stage = FlowStage::ResultReview;
                             }
@@ -835,7 +867,27 @@ impl FlowManager {
             })
             .map_err(FlowError::Conflict)?;
         state.waiting_turns.insert(session.to_string(), turns);
+        let started = self
+            .sessions
+            .get_session(session)
+            .map(|s| count_events(&s, "TurnStarted"))
+            .unwrap_or(0);
+        state
+            .asked
+            .insert(session.to_string(), (Instant::now(), started));
         Ok(())
+    }
+
+    /// 다시 시켰는데 정해진 시간 안에 새 턴이 시작되지 않았는지. 새 턴이 시작됐으면 기록을 지운다.
+    fn unheard(&self, state: &mut FlowState, snapshot: &SessionSnapshot) -> bool {
+        let Some(&(when, started)) = state.asked.get(&snapshot.id) else {
+            return false;
+        };
+        if count_events(snapshot, "TurnStarted") > started {
+            state.asked.remove(&snapshot.id);
+            return false;
+        }
+        when.elapsed() >= self.ask_timeout
     }
 
     fn turn_result(&self, state: &mut FlowState, session: &str) -> Turn {
@@ -879,15 +931,7 @@ impl FlowManager {
     }
 
     fn close_sessions(&self, flow: &FlowSnapshot) {
-        let sessions = [
-            &flow.planner_session,
-            &flow.plan_review_session,
-            &flow.result_review_session,
-        ]
-        .into_iter()
-        .flatten()
-        .chain(flow.tasks.iter().filter_map(|t| t.session_id.as_ref()));
-        for session in sessions {
+        for session in &flow.sessions {
             let _ = self.sessions.cancel_session(session);
         }
     }
@@ -955,10 +999,14 @@ enum Turn {
 }
 
 fn count_completed(snapshot: &SessionSnapshot) -> usize {
+    count_events(snapshot, "TurnCompleted")
+}
+
+fn count_events(snapshot: &SessionSnapshot, event_type: &str) -> usize {
     snapshot
         .logs
         .iter()
-        .filter(|l| l.event_type == "TurnCompleted")
+        .filter(|l| l.event_type == event_type)
         .count()
 }
 

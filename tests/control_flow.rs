@@ -104,6 +104,7 @@ struct Fixture {
     manager: Arc<WorktreeManager>,
     registry: Arc<ProjectRegistry>,
     store: PathBuf,
+    terminals: Arc<TerminalRegistry>,
 }
 
 impl Fixture {
@@ -125,6 +126,7 @@ impl Fixture {
             ProjectRegistry::new(manager.clone(), root.join("data").join("worktrees"), None);
         Self {
             store: root.join("data").join("flow-defaults.json"),
+            terminals: TerminalRegistry::new(),
             _dir: dir,
             repo,
             manager,
@@ -156,7 +158,7 @@ impl Fixture {
         let flows = FlowManager::new(
             sessions.clone(),
             self.registry.clone(),
-            TerminalRegistry::new(),
+            self.terminals.clone(),
             Some(self.store.clone()),
         )
         .with_tick(Duration::from_millis(30));
@@ -509,6 +511,106 @@ fn 마지막에_고른_ai를_기억하고_다음에_다시_읽는다() {
     assert_eq!(defaults.planner, Some(choice("planner-ai")));
     assert_eq!(defaults.plan_reviewer, None);
     assert_eq!(defaults.worker, Some(choice("worker-a")));
+}
+
+// ---- 의견 보내 다시 ----
+
+/// 턴을 끝낸 뒤에도 살아 있는 가짜 AI: 진짜 터미널(입력은 무시)을 등록하고, 턴 끝을 알린 뒤 취소될 때까지 기다린다.
+fn idle_agent(
+    fx: &Fixture,
+    id: &str,
+    closed: Arc<std::sync::atomic::AtomicBool>,
+    work: impl Fn(&Worktree) -> String + Send + Sync + 'static,
+) -> Arc<dyn AgentAdapter> {
+    use fit::control::terminal::{Terminal, TerminalSpec};
+    use fit::harness::event::AgentEvent;
+    use std::sync::atomic::Ordering;
+    let terminals = fx.terminals.clone();
+    fx.agent(id, move |run, wt| {
+        let (program, args) = if cfg!(windows) {
+            (
+                "cmd",
+                vec!["/c".to_string(), "ping -n 120 127.0.0.1 >nul".to_string()],
+            )
+        } else {
+            ("sh", vec!["-c".to_string(), "sleep 120".to_string()])
+        };
+        let terminal = Terminal::spawn(&TerminalSpec::new(program, args, wt.path.clone()))?;
+        terminals.insert(&run.session_id, terminal.clone());
+        let reply = work(wt);
+        run.listener.on_event(&AgentEvent::TurnCompleted {
+            session_id: run.session_id.clone(),
+            final_message: reply.clone(),
+            turn_count: 1,
+            timestamp: chrono::Utc::now(),
+        });
+        while !run.cancel.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        terminal.kill();
+        closed.store(true, Ordering::SeqCst);
+        Ok(reply)
+    })
+}
+
+#[test]
+fn 의견을_보내면_이전_검토_세션을_닫고_의견이_안_먹히면_알린다() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let fx = Fixture::new();
+    let planner_closed = Arc::new(AtomicBool::new(false));
+    let review_closed = Arc::new(AtomicBool::new(false));
+    let planner = idle_agent(&fx, "planner-ai", planner_closed.clone(), |wt| {
+        write(&wt.path, PLAN_FILE, PLAN);
+        "계획 저장".into()
+    });
+    let reviewer = idle_agent(&fx, "review-ai", review_closed.clone(), |_wt| {
+        "문제 없음".into()
+    });
+    let sessions = Arc::new(SessionManager::new(
+        vec![planner, reviewer],
+        noop_listener(),
+        noop_broadcaster(),
+    ));
+    let flows = FlowManager::new(sessions, fx.registry.clone(), fx.terminals.clone(), None)
+        .with_tick(Duration::from_millis(30))
+        .with_ask_timeout(Duration::from_millis(500));
+
+    let id = flows.start(new_flow(Some("review-ai"), None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    assert_eq!(gate1.plan_review.as_deref(), Some("문제 없음"));
+    assert_eq!(gate1.sessions.len(), 2);
+
+    let revised = flows
+        .decide_gate1(
+            &id,
+            Gate1Decision::Revise {
+                feedback: "작업을\n하나로   합쳐 주세요".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(revised.stage, FlowStage::Planning);
+    assert_eq!(revised.plan_review_session, None);
+    let deadline = Instant::now() + WAIT;
+    while !review_closed.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "이전 검토 세션이 닫히지 않았다");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    // 가짜 터미널은 입력을 무시하므로 새 턴이 시작되지 않는다 → 사람에게 알린다.
+    let stuck = wait_for(&flows, &id, |s| s.attention.is_some());
+    assert_eq!(stuck.stage, FlowStage::Planning);
+    assert!(stuck.attention.unwrap().contains("의견을 받지 못한"));
+    assert!(
+        !planner_closed.load(Ordering::SeqCst),
+        "계획 담당은 살아 있다"
+    );
+
+    flows.cancel(&id).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while !planner_closed.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "취소하면 계획 담당도 닫힌다");
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 // ---- 계획 읽기 ----
