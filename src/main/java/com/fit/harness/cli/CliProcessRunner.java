@@ -1,0 +1,127 @@
+package com.fit.harness.cli;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import lombok.RequiredArgsConstructor;
+
+/**
+ * 로컬에 구독 로그인된 에이전트 CLI(claude / agy)를 비대화형 stream-json 모드로 실행한다.
+ * - Claude와 Agy 모두 프롬프트를 argv가 아닌 UTF-8 stdin으로 전달해 Windows argv 인젝션과 32KB 명령줄 한도를 원천 차단한다.
+ * - 별도 Virtual Thread에서 stdout을 동시에 읽어 파이프 버퍼 데드락을 방지하고, 타임아웃 시 손자 프로세스까지 정리한다.
+ * - 기본값(allowNativeTools=false)에서는 Claude CLI의 내장 도구를 꺼서 FIT 보안 훅 우회를 방지한다.
+ */
+@RequiredArgsConstructor
+public class CliProcessRunner {
+
+    private static final Executor DRAIN_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
+
+    private final CliVendor vendor;
+    private final String executable;
+    private final String model;
+    private final Path workingDirectory;
+    private final Duration timeout;
+    private final boolean allowNativeTools;
+    private final CliStreamParser parser;
+
+    public CliExecutionResult executePrompt(String prompt) {
+        List<String> command = buildCommand();
+        ProcessBuilder builder = new ProcessBuilder(command);
+        if (workingDirectory != null) {
+            builder.directory(workingDirectory.toFile());
+        }
+        builder.redirectErrorStream(true);
+
+        try {
+            Process process = builder.start();
+            CompletableFuture<String> stdoutFuture = CompletableFuture.supplyAsync(
+                    () -> readAllUtf8(process.getInputStream()), DRAIN_EXECUTOR
+            );
+            writeStdinAndClose(process, prompt);
+
+            boolean finished = process.waitFor(timeout.toSeconds(), TimeUnit.SECONDS);
+            if (!finished) {
+                destroyProcessTree(process);
+                throw new IllegalStateException(vendor + " CLI 실행이 제한 시간(" + timeout.toSeconds() + "초)을 초과했습니다.");
+            }
+
+            String stdout = stdoutFuture.get();
+            return parser.parse(vendor, stdout.lines().toList(), process.exitValue());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(vendor + " CLI 실행이 인터럽트되었습니다.", e);
+        } catch (IOException | ExecutionException e) {
+            throw new IllegalStateException(vendor + " CLI 프로세스 실행 실패: " + e.getMessage(), e);
+        }
+    }
+
+    List<String> buildCommand() {
+        List<String> cmd = new ArrayList<>();
+        cmd.add(executable);
+        switch (vendor) {
+            case CLAUDE -> {
+                cmd.add("-p");
+                cmd.add("--output-format");
+                cmd.add("stream-json");
+                cmd.add("--verbose");
+                cmd.add("--no-session-persistence");
+                if (!allowNativeTools) {
+                    cmd.add("--tools");
+                    cmd.add("");
+                }
+                if (model != null && !model.isBlank()) {
+                    cmd.add("--model");
+                    cmd.add(model);
+                }
+            }
+            case AGY -> {
+                cmd.add("--input-format");
+                cmd.add("text");
+                cmd.add("--output-format");
+                cmd.add("stream-json");
+                if (model != null && !model.isBlank()) {
+                    cmd.add("--model");
+                    cmd.add(model);
+                }
+                cmd.add("--print-timeout");
+                cmd.add(timeout.toSeconds() + "s");
+            }
+        }
+        return cmd;
+    }
+
+    private void writeStdinAndClose(Process process, String prompt) throws IOException {
+        try (OutputStream stdin = process.getOutputStream()) {
+            if (prompt != null) {
+                stdin.write(prompt.getBytes(StandardCharsets.UTF_8));
+                if (!prompt.endsWith("\n")) {
+                    stdin.write('\n');
+                }
+                stdin.flush();
+            }
+        }
+    }
+
+    private String readAllUtf8(InputStream stream) {
+        try (stream) {
+            return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private void destroyProcessTree(Process process) {
+        process.toHandle().descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
+    }
+}
