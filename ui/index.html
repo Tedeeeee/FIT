@@ -93,6 +93,33 @@
     .pop-add input:focus { border-color: var(--acc-line); }
     .pop-add input::placeholder { color: var(--t3); font-family: var(--sans); }
     .pop-add .err { color: var(--fail); font-size: 12px; }
+    .pop { width: 380px; max-height: calc(100vh - 24px); overflow-y: auto; }
+    .pop > .err { color: var(--fail); font-size: 12px; padding: 6px 8px 4px; white-space: pre-wrap; word-break: break-word; }
+    .pop .muted { color: var(--t3); font-size: 12px; padding: 4px 2px; line-height: 1.55; }
+    .pop input[type="text"] { flex: 1; min-width: 0; height: 30px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--panel); padding: 0 10px; outline: none; font-family: var(--mono); font-size: 12px; }
+    .pop input[type="text"]:focus { border-color: var(--acc-line); }
+    .pop input[type="text"]::placeholder { color: var(--t3); font-family: var(--sans); }
+    .pop-acts { display: flex; flex-direction: column; gap: 2px; padding: 0 2px 6px; }
+    .pop-act { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 1px 10px; align-items: center; width: 100%; padding: 8px; border-radius: 8px; text-align: left; }
+    .pop-act:hover, .pop-act.on { background: var(--hover); }
+    .pop-act > .svg { grid-row: 1 / 3; color: var(--acc); }
+    .pop-act .tt { font-weight: 650; }
+    .pop-act .ds { color: var(--t3); font-size: 11.5px; }
+    .pop-form { margin: 0 2px 8px; padding: 10px; border-radius: 9px; background: var(--panel); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+    .pop-form .fr { display: flex; align-items: center; gap: 8px; }
+    .pop-form .fl { width: 28px; flex-shrink: 0; color: var(--t3); font-size: 12px; }
+    .pop-form .pv { color: var(--t3); font-family: var(--mono); font-size: 11.5px; padding-left: 36px; word-break: break-all; }
+    .pop-form .pv:empty { display: none; }
+    .pop-found { border-top: 1px solid var(--line); padding: 8px 2px 4px; }
+    .pop-found .lb { color: var(--t3); font-size: 11.5px; font-weight: 600; padding: 0 6px 4px; }
+    .pop-found .list { max-height: 200px; overflow-y: auto; }
+    .pop-found .fd { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 7px; }
+    .pop-found .fd:hover { background: var(--hover); }
+    .pop-found .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .pop-found .nm { font-weight: 600; }
+    .pop-found .pt { font-family: var(--mono); font-size: 11px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pop .past { margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0; padding-top: 9px; }
+    .pop-manual { display: flex; gap: 6px; padding: 4px 6px 4px; }
     .proj { color: var(--t2); }
     .tb-win { margin-left: auto; display: flex; height: 100%; }
     .tb-win button { width: 46px; height: 100%; display: grid; place-items: center; color: var(--t2); transition: background 0.1s; }
@@ -247,6 +274,8 @@
     .proj-h:hover .new, .proj-h:focus-within .new { opacity: 1; }
     .proj-h .new:hover { background: var(--raised); color: var(--text); }
     .proj-h .new .svg { width: 14px; height: 14px; }
+    .proj-h .new.rm:hover { background: var(--fail-bg); color: var(--fail); }
+    .proj-h .new.rm .svg { width: 12px; height: 12px; }
     .proj-body { padding-left: 14px; margin-left: 11px; border-left: 1px solid var(--line); }
     .proj-empty { color: var(--t3); font-size: 12px; padding: 4px 8px 8px; }
     .past { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 6px; border-radius: 6px; color: var(--t3); font-size: 11.5px; font-weight: 600; text-align: left; }
@@ -814,7 +843,8 @@
       popOpen = null;
     }
 
-    // anchor: 메뉴를 띄울 기준 (사이드바 "프로젝트" 옆 +). 같은 곳을 다시 누르면 닫는다.
+    // 사이드바 "프로젝트" 옆 +를 누르면 뜨는 "프로젝트 추가" 메뉴. 같은 곳을 다시 누르면 닫는다.
+    // ① 기존 폴더 열기(FIT 창에서만, Windows 폴더 고르기 창) ② 새 폴더 만들기 ③ 찾은 저장소 ④ 경로 직접 입력
     function openProjectMenu(anchor) {
       if (popOpen) {
         const same = popOpen.anchor === anchor;
@@ -823,67 +853,156 @@
       }
       const pop = el('div', 'pop');
       pop.setAttribute('role', 'dialog');
-      pop.setAttribute('aria-label', '프로젝트');
-      pop.appendChild(el('div', 'pop-h', '프로젝트 · 새 세션을 시작할 저장소'));
-      const current = currentProject();
-      projects.list.forEach(p => {
-        const item = button(`pop-item${current && p.id === current.id ? ' on' : ''}`, null, () => { selectProject(p.id); closePopover(); });
-        const check = icon('check');
-        check.classList.add('ck');
-        item.append(check, el('span', 'nm', p.name));
-        if (p.id === projects.defaultId) {
-          item.appendChild(el('span', 'tag', '기본'));
-        } else {
-          const rm = button('rm', null, () => removeProject(p), 'x');
-          rm.title = '목록에서 빼기 (저장소와 작업 폴더는 그대로)';
-          rm.setAttribute('aria-label', `${p.name} 목록에서 빼기`);
-          item.appendChild(rm);
-        }
-        item.appendChild(el('span', 'pt', p.path));
-        item.title = p.path;
-        pop.appendChild(item);
-      });
-
-      const add = el('div', 'pop-add');
-      add.appendChild(el('div', 'lb', '저장소 추가'));
-      const row = el('div', 'r');
-      const input = el('input');
-      input.type = 'text';
-      input.spellcheck = false;
-      input.placeholder = 'git 저장소 폴더 경로 (예: C:\\code\\shop)';
+      pop.setAttribute('aria-label', '프로젝트 추가');
+      pop.appendChild(el('div', 'pop-h', '프로젝트 추가'));
       const err = el('div', 'err');
       err.hidden = true;
-      const addBtn = button('btn sm acc', '추가', () => submit());
-      const submit = async () => {
-        const path = input.value.trim();
-        if (!path) { err.textContent = '폴더 경로를 적어 주세요.'; err.hidden = false; input.focus(); return; }
-        addBtn.disabled = true;
+      const showError = (message) => { err.textContent = message; err.hidden = false; };
+
+      // 추가·만들기에 성공하면: 메뉴를 닫고, 그 프로젝트를 고르고, 사이드바에서 펼쳐 둔다.
+      const finish = async (project, verb) => {
+        closePopover();
+        ui.collapsed.delete(project.id);
+        writePref('fit.collapsed', JSON.stringify([...ui.collapsed]));
+        await loadProjects();
+        selectProject(project.id);
+        toast(`${verb}: ${project.name}. 새 세션은 이 저장소에서 시작해요.`);
+      };
+      const addPath = async (path, btn) => {
+        err.hidden = true;
+        if (btn) btn.disabled = true;
         try {
-          const project = await postJson('/api/projects', 'POST', { path });
-          closePopover();
-          await loadProjects();
-          selectProject(project.id);
-          toast(`프로젝트를 추가했어요: ${project.name}. 새 세션은 이 저장소에서 시작해요.`);
+          await finish(await postJson('/api/projects', 'POST', { path }), '프로젝트를 추가했어요');
         } catch (e) {
-          err.textContent = e.message;
-          err.hidden = false;
-          addBtn.disabled = false;
+          showError(e.message);
+          if (btn) btn.disabled = false;
         }
       };
-      input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } };
-      input.oninput = () => { err.hidden = true; };
-      row.append(input, addBtn);
-      add.append(row, err);
-      pop.appendChild(add);
+      const textInput = (placeholder, value) => {
+        const input = el('input');
+        input.type = 'text';
+        input.spellcheck = false;
+        input.placeholder = placeholder;
+        if (value) input.value = value;
+        input.oninput = () => { err.hidden = true; };
+        return input;
+      };
+
+      // ① ② 큰 단추 두 개
+      const actions = el('div', 'pop-acts');
+      if (window.ipc) {
+        const open = button('pop-act', null, () => {
+          err.hidden = true;
+          window.fitFolderPicked = (path) => { if (path && popOpen?.el === pop) addPath(path); };
+          window.ipc.postMessage('pick-folder');
+        }, 'folders');
+        open.append(el('span', 'tt', '기존 폴더 열기…'), el('span', 'ds', '이미 있는 git 저장소 폴더를 골라요'));
+        actions.appendChild(open);
+      }
+      const form = el('div', 'pop-form');
+      form.hidden = true;
+      const create = button('pop-act', null, () => {
+        form.hidden = !form.hidden;
+        create.classList.toggle('on', !form.hidden);
+        if (!form.hidden) nameInput.focus();
+      }, 'plus');
+      create.append(el('span', 'tt', '새 폴더 만들기'), el('span', 'ds', '폴더를 만들고 git 저장소로 시작해요'));
+      actions.appendChild(create);
+      pop.appendChild(actions);
+
+      // ② 새 폴더 만들기: 위치 + 이름 → 만들 경로 미리 보기
+      const parentInput = textInput('만들 위치 (예: C:\\)', defaultCreateParent());
+      const nameInput = textInput('폴더 이름 (예: my-app)');
+      const preview = el('div', 'pv');
+      const updatePreview = () => {
+        const parent = parentInput.value.trim().replace(/[\\/]+$/, '');
+        const name = nameInput.value.trim();
+        preview.textContent = name ? `만들 폴더: ${parent}\\${name}` : '';
+      };
+      parentInput.addEventListener('input', updatePreview);
+      nameInput.addEventListener('input', updatePreview);
+      const makeBtn = button('btn sm acc', '만들기', async () => {
+        const parent = parentInput.value.trim();
+        const name = nameInput.value.trim();
+        if (!parent || !name) { showError('위치와 폴더 이름을 모두 적어 주세요.'); return; }
+        err.hidden = true;
+        makeBtn.disabled = true;
+        try {
+          await finish(await postJson('/api/projects/create', 'POST', { parent, name }), '새 프로젝트를 만들었어요');
+        } catch (e) {
+          showError(e.message);
+          makeBtn.disabled = false;
+        }
+      });
+      nameInput.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); makeBtn.click(); } };
+      const r1 = el('label', 'fr');
+      r1.append(el('span', 'fl', '위치'), parentInput);
+      const r2 = el('label', 'fr');
+      r2.append(el('span', 'fl', '이름'), nameInput, makeBtn);
+      form.append(r1, r2, preview);
+      pop.appendChild(form);
+
+      // ③ 찾은 저장소: 흔한 위치에서 아직 목록에 없는 git 저장소, 누르면 바로 추가
+      const found = el('div', 'pop-found');
+      const foundList = el('div', 'list');
+      foundList.appendChild(el('div', 'muted', '찾는 중…'));
+      found.append(el('div', 'lb', '찾은 저장소'), foundList);
+      pop.appendChild(found);
+      fetch('/api/projects/discover')
+        .then(res => (res.ok ? res.json() : []))
+        .catch(() => [])
+        .then(repos => {
+          foundList.replaceChildren();
+          if (!repos.length) {
+            foundList.appendChild(el('div', 'muted', '목록에 없는 저장소를 찾지 못했어요 (드라이브·사용자·문서·바탕화면 바로 아래만 봐요).'));
+            return;
+          }
+          repos.forEach(repo => {
+            const row = el('div', 'fd');
+            const text = el('div', 'tx');
+            text.append(el('span', 'nm', repo.name), el('span', 'pt', repo.path));
+            text.title = repo.path;
+            const addBtn = button('btn sm', '추가', () => addPath(repo.path, addBtn));
+            row.append(text, addBtn);
+            foundList.appendChild(row);
+          });
+        });
+
+      // ④ 경로 직접 입력 (접힘)
+      const manual = el('div', 'pop-manual');
+      manual.hidden = true;
+      const pathInput = textInput('git 저장소 폴더 경로 (예: C:\\code\\shop)');
+      const pathBtn = button('btn sm acc', '추가', () => {
+        const path = pathInput.value.trim();
+        if (!path) { showError('폴더 경로를 적어 주세요.'); pathInput.focus(); return; }
+        addPath(path, pathBtn);
+      });
+      pathInput.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); pathBtn.click(); } };
+      manual.append(pathInput, pathBtn);
+      const manualToggle = button('past', '경로 직접 입력', () => {
+        manual.hidden = !manual.hidden;
+        manualToggle.querySelector('svg').replaceWith(icon(manual.hidden ? 'right' : 'down'));
+        if (!manual.hidden) pathInput.focus();
+      });
+      manualToggle.appendChild(icon(window.ipc ? 'right' : 'down'));
+      // 브라우저로 열었으면 폴더 고르기 창이 없으니 경로 입력을 펼쳐 둔다.
+      if (!window.ipc) manual.hidden = false;
+      pop.append(manualToggle, manual, err);
 
       document.body.appendChild(pop);
       const r = anchor.getBoundingClientRect();
-      pop.style.top = `${r.bottom + 6}px`;
+      pop.style.top = `${Math.min(r.bottom + 6, window.innerHeight - pop.offsetHeight - 8)}px`;
       pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8))}px`;
       anchor.setAttribute('aria-expanded', 'true');
       popOpen = { el: pop, anchor };
-      // 사이드바 +로 열었으니 바로 경로를 쓸 수 있게
-      input.focus();
+    }
+
+    // 새 폴더를 만들 기본 위치: 기본 프로젝트가 있는 폴더의 상위 (예: C:\fit → C:\)
+    function defaultCreateParent() {
+      const base = projectById(projects.defaultId)?.path || '';
+      const parent = base.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]+$/, '');
+      if (!parent) return '';
+      return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
     }
 
     document.addEventListener('mousedown', (e) => {
@@ -1171,7 +1290,14 @@
       const start = button('new', null, () => { selectProject(p.id); openComposer(); }, 'plus');
       start.title = `${p.name}에서 새 세션`;
       start.setAttribute('aria-label', `${p.name}에서 새 세션`);
-      head.append(cnt, start);
+      head.appendChild(cnt);
+      if (p.id !== projects.defaultId) {
+        const rm = button('new rm', null, () => removeProject(p), 'x');
+        rm.title = '목록에서 빼기 (저장소와 작업 폴더는 그대로)';
+        rm.setAttribute('aria-label', `${p.name} 목록에서 빼기`);
+        head.appendChild(rm);
+      }
+      head.appendChild(start);
       node.appendChild(head);
       if (open) {
         const body = el('div', 'proj-body');

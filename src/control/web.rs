@@ -21,7 +21,7 @@ use tokio::sync::broadcast;
 use super::adapter::AgentAdapter;
 use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
 use super::model::{AutonomyLevel, NotificationLevel, SessionSnapshot};
-use super::projects::{Project, ProjectError, ProjectRegistry};
+use super::projects::{FoundRepo, Project, ProjectError, ProjectRegistry};
 use super::session_manager::{NewSession, SessionBroadcaster, SessionError, SessionManager};
 use super::terminal::{Terminal, TerminalEvent, TerminalRegistry};
 use super::worktree_service::{WorktreeError, WorktreeService};
@@ -119,6 +119,8 @@ pub fn router(state: AppState) -> Router {
         .route("/ws/terminals/{id}", get(terminal_socket))
         .route("/api/hooks/{id}", post(receive_hook))
         .route("/api/projects", get(list_projects).post(add_project))
+        .route("/api/projects/discover", get(discover_projects))
+        .route("/api/projects/create", post(create_project))
         .route("/api/projects/{id}", axum::routing::delete(remove_project))
         .route("/api/worktrees", get(list_worktrees))
         .route("/api/worktrees/{id}", get(get_worktree))
@@ -335,6 +337,53 @@ async fn add_project(
             ApiError(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("프로젝트 추가 중 오류: {e}"),
+            )
+            .into_response()
+        })?
+        .map_err(|e| ApiError::from(e).into_response())?;
+    Ok((StatusCode::CREATED, Json(project)))
+}
+
+/// 흔한 위치에서 아직 목록에 없는 git 저장소 (폴더를 훑으므로 블로킹 스레드에서).
+async fn discover_projects(State(state): State<AppState>) -> ApiResult<Vec<FoundRepo>> {
+    let projects = projects_of(&state)?;
+    let found = tokio::task::spawn_blocking(move || projects.discover())
+        .await
+        .map_err(|e| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("저장소를 찾는 중 오류: {e}"),
+            )
+        })?;
+    Ok(Json(found))
+}
+
+#[derive(serde::Deserialize)]
+struct CreateProject {
+    /// 새 폴더를 만들 위치 (예: `C:\`)
+    parent: String,
+    /// 새 폴더 이름
+    name: String,
+}
+
+/// 새 폴더를 만들어 git 저장소로 시작하고 프로젝트로 추가한다.
+async fn create_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<CreateProject>, JsonRejection>,
+) -> Result<(StatusCode, Json<Project>), Response> {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return Err(forbidden);
+    }
+    let projects = projects_of(&state).map_err(IntoResponse::into_response)?;
+    let Json(request) = body.map_err(|e| ApiError::from(e).into_response())?;
+    let parent = std::path::PathBuf::from(request.parent.trim().trim_matches('"'));
+    let project = tokio::task::spawn_blocking(move || projects.create(&parent, &request.name))
+        .await
+        .map_err(|e| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("프로젝트 만들기 중 오류: {e}"),
             )
             .into_response()
         })?

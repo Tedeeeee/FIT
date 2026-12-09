@@ -4,9 +4,13 @@
 //! - 프로젝트마다 자기 worktree 관리자를 갖는다. 작업 폴더는 `<FIT 데이터>\worktrees\<프로젝트 ID>\<세션ID>`.
 //! - 프로젝트 ID는 저장소 폴더 이름(영문·숫자·`-`·`_` 외 문자는 `-`)이고, 겹치면 `-2`, `-3`을 붙인다.
 //! - 목록에서 빼도 저장소와 이미 만든 작업 폴더·브랜치는 그대로 둔다.
+//! - 새 폴더 만들기: 폴더를 만들고 `git init` + 빈 첫 커밋까지 한 뒤 추가한다 (작업 폴더를 만들려면 커밋이 하나는 있어야 한다).
+//! - 저장소 찾기: 흔한 위치(드라이브 바로 아래, 사용자·문서·바탕화면·source\repos 등)의 한 단계 아래 폴더 중
+//!   아직 목록에 없는 git 저장소를 보여 준다. 깊이 뒤지지 않는다.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +24,14 @@ pub struct Project {
     /// 화면에 보여 줄 이름 (저장소 폴더 이름)
     pub name: String,
     /// 저장소 최상위 폴더
+    pub path: PathBuf,
+}
+
+/// 찾은 저장소 (아직 프로젝트 목록에 없음)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundRepo {
+    pub name: String,
     pub path: PathBuf,
 }
 
@@ -147,6 +159,44 @@ impl ProjectRegistry {
             .collect()
     }
 
+    /// `parent` 아래에 `name` 폴더를 새로 만들어 git 저장소로 시작하고 프로젝트로 추가한다.
+    /// 이미 있는 폴더면 거절한다 (기존 폴더는 "기존 폴더 열기"로 추가). 중간에 실패하면 만든 폴더를 지운다.
+    pub fn create(&self, parent: &Path, name: &str) -> Result<Project, ProjectError> {
+        let name = name.trim();
+        validate_folder_name(name).map_err(ProjectError::BadRequest)?;
+        if !parent.is_dir() {
+            return Err(ProjectError::BadRequest(format!(
+                "만들 위치가 없습니다: {}",
+                parent.display()
+            )));
+        }
+        let target = parent.join(name);
+        if target.exists() {
+            return Err(ProjectError::BadRequest(format!(
+                "이미 있는 폴더입니다: {} (기존 폴더 열기로 추가하세요)",
+                target.display()
+            )));
+        }
+        fs::create_dir(&target).map_err(|e| {
+            ProjectError::Failed(format!(
+                "폴더를 만들지 못했습니다 ({}): {e}",
+                target.display()
+            ))
+        })?;
+        let result = init_repository(&target).and_then(|()| self.add(&target));
+        if result.is_err() {
+            // 방금 만든 빈 저장소라 지워도 잃을 것이 없다.
+            let _ = fs::remove_dir_all(&target);
+        }
+        result
+    }
+
+    /// 흔한 위치에서 아직 목록에 없는 git 저장소를 찾는다.
+    pub fn discover(&self) -> Vec<FoundRepo> {
+        let known: Vec<PathBuf> = self.lock().iter().map(|e| e.project.path.clone()).collect();
+        discover_in(&default_search_roots(), &known)
+    }
+
     fn insert(&self, path: &Path) -> Result<Project, ProjectError> {
         if !path.is_dir() {
             return Err(ProjectError::BadRequest(format!(
@@ -215,6 +265,165 @@ impl ProjectRegistry {
     fn lock(&self) -> MutexGuard<'_, Vec<Entry>> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// 새로 만들 폴더 이름 검사 (Windows에서 못 쓰는 글자·이름, 경로 구분자, 앞뒤 공백·점).
+pub fn validate_folder_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("폴더 이름을 적어 주세요.".to_string());
+    }
+    if name.chars().count() > 100 {
+        return Err("폴더 이름이 너무 깁니다 (100자까지).".to_string());
+    }
+    if name == "." || name == ".." {
+        return Err("쓸 수 없는 폴더 이름입니다.".to_string());
+    }
+    if let Some(bad) = name.chars().find(|c| {
+        matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control()
+    }) {
+        return Err(format!("폴더 이름에 쓸 수 없는 글자가 있습니다: {bad:?}"));
+    }
+    if name.ends_with('.') || name.ends_with(' ') || name.starts_with(' ') {
+        return Err("폴더 이름은 공백으로 시작하거나 점·공백으로 끝날 수 없습니다.".to_string());
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"];
+    let numbered = (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.len() == 4
+        && stem.as_bytes()[3].is_ascii_digit();
+    if reserved.contains(&stem.as_str()) || numbered {
+        return Err(format!("Windows에서 쓸 수 없는 폴더 이름입니다: {name}"));
+    }
+    Ok(())
+}
+
+/// 빈 폴더를 git 저장소로 시작한다: `git init -b main` + 빈 첫 커밋.
+/// 사용자 git 이름·메일이 없으면 커밋이 실패하므로 그때만 FIT 이름으로 커밋한다.
+fn init_repository(dir: &Path) -> Result<(), ProjectError> {
+    run_git(dir, &["init", "-q", "-b", "main"])?;
+    let message = "첫 커밋 (FIT에서 만든 프로젝트)";
+    if run_git(dir, &["commit", "-q", "--allow-empty", "-m", message]).is_err() {
+        run_git(
+            dir,
+            &[
+                "-c",
+                "user.name=FIT",
+                "-c",
+                "user.email=fit@localhost.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> Result<(), ProjectError> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| ProjectError::Failed(format!("git을 실행하지 못했습니다: {e}")))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(ProjectError::Failed(format!(
+            "git {} 실패: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )))
+    }
+}
+
+/// 저장소를 찾아볼 흔한 위치. 있는 폴더만 쓴다.
+fn default_search_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(drive) = std::env::var_os("SystemDrive") {
+        let mut root = PathBuf::from(drive);
+        root.push("\\");
+        roots.push(root);
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let home = PathBuf::from(home);
+        for sub in [
+            "",
+            "Desktop",
+            "Documents",
+            "source/repos",
+            "Documents/GitHub",
+            "Projects",
+            "projects",
+            "dev",
+            "code",
+            "repos",
+            "workspace",
+        ] {
+            roots.push(if sub.is_empty() {
+                home.clone()
+            } else {
+                home.join(sub)
+            });
+        }
+    }
+    roots.retain(|r| r.is_dir());
+    roots
+}
+
+/// `roots` 바로 아래 폴더 중 `.git`이 있는 것 (이미 `known`에 있는 저장소 제외, 이름순, 최대 60개).
+/// 숨김(`.`으로 시작)·`$`로 시작·Windows 시스템 폴더는 건너뛴다.
+pub fn discover_in(roots: &[PathBuf], known: &[PathBuf]) -> Vec<FoundRepo> {
+    const SKIP: [&str; 8] = [
+        "windows",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "appdata",
+        "recovery",
+        "perflogs",
+        "system volume information",
+    ];
+    let normalize = |p: &Path| {
+        dunce::canonicalize(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .to_string_lossy()
+            .to_lowercase()
+    };
+    let known: Vec<String> = known.iter().map(|p| normalize(p)).collect();
+    let mut found: Vec<FoundRepo> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for root in roots {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.')
+                || name.starts_with('$')
+                || SKIP.contains(&name.to_lowercase().as_str())
+            {
+                continue;
+            }
+            if !path.is_dir() || !path.join(".git").exists() {
+                continue;
+            }
+            let key = normalize(&path);
+            if known.contains(&key) || seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            found.push(FoundRepo {
+                name,
+                path: dunce::canonicalize(&path).unwrap_or(path),
+            });
+        }
+    }
+    found.sort_by_key(|p| p.name.to_lowercase());
+    found.truncate(60);
+    found
 }
 
 /// 저장소 폴더 이름으로 프로젝트를 만든다. ID가 이미 쓰이고 있으면 `-2`, `-3`을 붙인다.

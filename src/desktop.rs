@@ -2,7 +2,8 @@
 //! - 창은 `tao`, 화면은 `wry`(Windows는 WebView2)로 그린다. Tauri가 안에서 쓰는 것과 같은 라이브러리다.
 //! - 창 안의 화면은 로컬 관제실 서버(`http://127.0.0.1:<포트>`)를 그대로 연다. 화면 코드는 브라우저 때와 같다.
 //! - Windows 기본 제목줄은 끄고, 화면(`ui/index.html`)이 그린 제목줄을 쓴다.
-//!   화면이 `window.ipc`로 보내는 정해진 말(`drag`·`minimize`·`maximize`·`close`)만 받아 창을 움직인다.
+//!   화면이 `window.ipc`로 보내는 정해진 말(`drag`·`minimize`·`maximize`·`close`·`pick-folder`)만 받아 창을 움직인다.
+//! - `pick-folder`: Windows 폴더 고르기 창을 FIT 창 위에 띄우고, 고른 경로(취소면 null)를 `window.fitFolderPicked`로 돌려준다.
 //! - 창 이벤트 루프는 메인 스레드에서 돌아야 해서, 이 함수는 창이 닫힐 때까지 돌아오지 않는다.
 //!   창을 닫으면 프로세스가 끝나고, 터미널 세션의 CLI 프로세스는 Job Object가 함께 정리한다.
 
@@ -28,6 +29,8 @@ enum WindowRequest {
     /// 최대화 ↔ 원래 크기
     ToggleMaximize,
     Close,
+    /// 프로젝트로 추가할 폴더 고르기
+    PickFolder,
 }
 
 impl WindowRequest {
@@ -37,6 +40,7 @@ impl WindowRequest {
             "minimize" => Some(Self::Minimize),
             "maximize" => Some(Self::ToggleMaximize),
             "close" => Some(Self::Close),
+            "pick-folder" => Some(Self::PickFolder),
             _ => None,
         }
     }
@@ -98,6 +102,18 @@ pub fn run(url: &str) -> Result<(), String> {
             Event::UserEvent(WindowRequest::Minimize) => window.set_minimized(true),
             Event::UserEvent(WindowRequest::ToggleMaximize) => {
                 window.set_maximized(!window.is_maximized())
+            }
+            Event::UserEvent(WindowRequest::PickFolder) => {
+                // 창 위에 뜨는 모달 대화상자라 고를 때까지 이 루프는 기다린다.
+                let picked = rfd::FileDialog::new()
+                    .set_title("프로젝트로 추가할 폴더 고르기")
+                    .set_parent(&window)
+                    .pick_folder()
+                    .map(|path| path.to_string_lossy().into_owned());
+                let value = serde_json::to_string(&picked).unwrap_or_else(|_| "null".into());
+                let _ = webview.evaluate_script(&format!(
+                    "window.fitFolderPicked && window.fitFolderPicked({value})"
+                ));
             }
             // 크기가 바뀌면 최대화 여부를 화면에 알려 제목줄 단추 그림을 맞춘다.
             Event::WindowEvent {

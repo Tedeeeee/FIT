@@ -11,6 +11,7 @@ chrono = { version = "0.4.45", features = ["serde"] }
 dunce = "1.0.5"
 portable-pty = "0.9.0"
 regex = "1.13.2"
+rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 tao = "0.38.0"
