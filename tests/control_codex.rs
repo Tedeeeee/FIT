@@ -199,7 +199,7 @@ fn 작업_폴더_안_패치는_통과하고_밖이나_비밀_파일_패치는_�
         &worktree(),
     )
     .unwrap();
-    assert!(outside.contains("작업 폴더 밖"), "{outside}");
+    assert!(outside.contains("일하는 폴더 밖"), "{outside}");
 
     let moved = check(
         &patch(&["*** Update File: a.rs", "*** Move to: ../elsewhere/a.rs"]),

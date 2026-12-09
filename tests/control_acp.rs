@@ -503,7 +503,7 @@ fn 묻지_않고_작업_폴더_밖에_쓰면_멈추고_확인_필요로_알린�
     let id = start_session(&sessions, "일해 줘");
     let stopped = wait_session(&sessions, &id, |s| s.status == SessionStatus::NeedsReview);
     let reason = stopped.attention_reason.unwrap();
-    assert!(reason.contains("작업 폴더 밖 파일을 썼습니다"), "{reason}");
+    assert!(reason.contains("워크트리 밖 파일을 썼습니다"), "{reason}");
     wait_until(
         "에이전트에 멈춤(session/cancel)을 보낸다",
         || cancelled.load(Ordering::SeqCst),

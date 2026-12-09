@@ -610,7 +610,7 @@ impl AgentAdapter for TerminalAgentAdapter {
                 worktree.branch
             ),
             WorkspaceKind::Worktree => format!(
-                "작업 폴더: {} (브랜치 {})",
+                "워크트리: {} (브랜치 {})",
                 worktree.path.display(),
                 worktree.branch
             ),
@@ -662,7 +662,7 @@ impl TerminalAgentAdapter {
         let worktree = self.worktree_manager(project_id)?.open(session_id)?;
         if !worktree.path.is_dir() {
             return Err(format!(
-                "작업 폴더가 정리돼서 이어 갈 수 없습니다. 바뀐 내용은 브랜치 {}에 남아 있습니다.",
+                "워크트리가 정리돼서 이어 갈 수 없습니다. 바뀐 내용은 브랜치 {}에 남아 있습니다.",
                 worktree.branch
             ));
         }

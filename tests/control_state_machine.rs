@@ -255,5 +255,6 @@ fn snapshot(id: &str, status: SessionStatus, updated_at: DateTime<Utc>) -> Sessi
         branch: None,
         base_commit: None,
         conversation_id: None,
+        running: false,
     }
 }

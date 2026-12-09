@@ -112,7 +112,7 @@ impl AcpAgentAdapter {
         Self::new(
             "agy-acp",
             "Antigravity",
-            "Antigravity(agy)를 ACP 메시지로 실행 — 세션마다 별도 작업 폴더, 허락 요청은 FIT 안전장치가 답함",
+            "Antigravity(agy)를 ACP 메시지로 실행 — 세션마다 별도 워크트리, 허락 요청은 FIT 안전장치가 답함",
             models,
             default_model,
             worktrees,
@@ -242,7 +242,7 @@ impl AgentAdapter for AcpAgentAdapter {
         (process.kill)();
 
         let location = format!(
-            "작업 폴더: {} (브랜치 {})",
+            "워크트리: {} (브랜치 {})",
             worktree.path.display(),
             worktree.branch
         );
@@ -504,7 +504,7 @@ impl Conn<'_> {
             let target = guard::resolve(&self.worktree, &path);
             if writes && !self.writable(&target) {
                 return Some(format!(
-                    "작업 폴더 밖 파일을 썼습니다 ({})",
+                    "워크트리 밖 파일을 썼습니다 ({})",
                     target.display()
                 ));
             }
@@ -614,14 +614,14 @@ impl Conn<'_> {
             let target = guard::resolve(&self.worktree, path);
             if writes && !self.writable(&target) {
                 return Decision::Block(format!(
-                    "FIT 안전장치: 작업 폴더 밖 파일은 고칠 수 없습니다 ({}). 이 세션의 작업 폴더는 {} 입니다.",
+                    "FIT 안전장치: 이 세션이 일하는 폴더 밖 파일은 고칠 수 없습니다 ({}). 이 세션의 폴더는 {} 입니다.",
                     target.display(),
                     self.worktree.display()
                 ));
             }
             if !writes && !guard::is_within(&target, &self.worktree) {
                 return Decision::Ask(format!(
-                    "작업 폴더 밖 파일을 읽으려 합니다 ({})",
+                    "워크트리 밖 파일을 읽으려 합니다 ({})",
                     target.display()
                 ));
             }

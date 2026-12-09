@@ -225,7 +225,7 @@ impl ProjectRegistry {
             .map_err(ProjectError::BadRequest)?;
         if let Err(e) = manager.prune() {
             tracing::warn!(
-                "사라진 작업 폴더 기록을 정리하지 못했습니다 ({}): {e}",
+                "사라진 워크트리 기록을 정리하지 못했습니다 ({}): {e}",
                 project.id
             );
         }

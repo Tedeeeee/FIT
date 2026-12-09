@@ -195,9 +195,9 @@ impl SessionManager {
         }
         let managed = Arc::new(session);
         self.lock_sessions().insert(id, managed.clone());
+        managed.running.store(true, Ordering::SeqCst);
         let initial = managed.snapshot();
         safe_broadcast(&self.broadcaster, &initial);
-        managed.running.store(true, Ordering::SeqCst);
         self.spawn_run(managed, adapter, false);
         Ok(initial)
     }
@@ -454,12 +454,13 @@ fn run_adapter(
         conversation_id,
         on_workspace: Arc::new(on_workspace),
     };
-    let final_snapshot = match catch_panic(|| adapter.execute(run)) {
+    match catch_panic(|| adapter.execute(run)) {
         Ok(Ok(result)) => managed.reconcile(&result),
         Ok(Err(reason)) | Err(reason) => managed.mark_unexpected_failure(&reason),
     };
+    // 터미널이 꺼진 뒤의 모습(running: false)으로 알린다.
     managed.running.store(false, Ordering::SeqCst);
-    safe_broadcast(&broadcaster, &final_snapshot);
+    safe_broadcast(&broadcaster, &managed.snapshot());
 }
 
 fn safe_broadcast(broadcaster: &Arc<dyn SessionBroadcaster>, snapshot: &SessionSnapshot) {
@@ -573,7 +574,8 @@ impl ManagedSession {
         let mut updated_at = saved.updated_at;
         let mut logs = saved.logs;
         if !status.is_terminal() {
-            let reason = "FIT가 꺼지면서 터미널도 닫혔어요. 이어 가기로 같은 작업 폴더에서 다시 열 수 있어요.";
+            let reason =
+                "FIT가 꺼지면서 터미널도 닫혔어요. 이어 가기로 같은 폴더에서 다시 열 수 있어요.";
             status = SessionStatus::Cancelled;
             attention_reason = Some(reason.to_string());
             updated_at = Utc::now();
@@ -623,7 +625,7 @@ impl ManagedSession {
         let at = state.updated_at;
         state.logs.push(SessionLogEntry {
             event_type: "Resumed".into(),
-            summary: "같은 작업 폴더에서 이어 가기".into(),
+            summary: "같은 폴더에서 이어 가기".into(),
             is_error: false,
             timestamp: at,
         });
@@ -674,6 +676,7 @@ impl ManagedSession {
             branch: state.branch.clone(),
             base_commit: state.base_commit.clone(),
             conversation_id: state.conversation_id.clone(),
+            running: self.running.load(Ordering::SeqCst),
         }
     }
 
@@ -754,7 +757,7 @@ impl ManagedSession {
         self.cancel.store(true, Ordering::SeqCst);
         state.status = state_machine::mark_cancelled(state.status);
         state.updated_at = Utc::now();
-        let reason = "사용자가 종료했어요. 작업 폴더와 바꾼 파일은 그대로 남아요.";
+        let reason = "사용자가 종료했어요. 바꾼 파일은 그대로 남아요.";
         state.attention_reason = Some(reason.to_string());
         let at = state.updated_at;
         state.logs.push(SessionLogEntry {

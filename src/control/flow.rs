@@ -690,7 +690,7 @@ impl FlowManager {
                 Err(problem) if state.plan_retries < PLAN_RETRIES => {
                     state.plan_retries += 1;
                     let message = format!(
-                        "{PLAN_FILE} 파일을 읽지 못했습니다 ({problem}). 안내한 JSON 모양 그대로 이 작업 폴더의 {PLAN_FILE}에 다시 저장하세요."
+                        "{PLAN_FILE} 파일을 읽지 못했습니다 ({problem}). 안내한 JSON 모양 그대로 이 폴더의 {PLAN_FILE}에 다시 저장하세요."
                     );
                     if let Err(e) = self.ask_again(state, &session, &message) {
                         state.snapshot.attention = Some(format!(
@@ -802,7 +802,7 @@ impl FlowManager {
                 .unwrap_or_default();
             let worktree = manager
                 .open(&session)
-                .map_err(|e| format!("작업 {}의 작업 폴더를 찾지 못했어요: {e}", i + 1))?;
+                .map_err(|e| format!("작업 {}의 워크트리를 찾지 못했어요: {e}", i + 1))?;
             let title = one_line(&state.snapshot.tasks[i].task.title, 60);
             if worktree.path.is_dir() {
                 manager

@@ -165,7 +165,7 @@ impl WorktreeManager {
         validate_session_id(session_id)?;
         let branch = format!("{BRANCH_PREFIX}{session_id}");
         if !self.branch_exists(&branch)? {
-            return Err(format!("FIT 작업 폴더를 찾을 수 없습니다: {session_id}"));
+            return Err(format!("FIT 워크트리를 찾을 수 없습니다: {session_id}"));
         }
         let base_commit = match self.branch_config(&branch, "fitbase") {
             Some(commit) => commit,
@@ -233,7 +233,7 @@ impl WorktreeManager {
     pub fn retire(&self, worktree: &Worktree) -> Result<(), String> {
         if self.status(worktree)?.dirty {
             return Err(format!(
-                "커밋 안 한 변경이 있어 작업 폴더를 정리하지 않았습니다: {}",
+                "커밋 안 한 변경이 있어 워크트리를 정리하지 않았습니다: {}",
                 worktree.session_id
             ));
         }

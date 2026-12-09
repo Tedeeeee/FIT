@@ -140,7 +140,10 @@ fn 단일_세션은_기본으로_작업_폴더_없이_원본_폴더와_지금_�
 
     let started = start(&manager, None, None);
     assert_eq!(started.workspace, WorkspaceKind::Original);
-    let done = wait_until(&manager, &started.id, |s| s.status == SessionStatus::Unread);
+    assert!(started.running, "시작하면 터미널이 살아 있다");
+    let done = wait_until(&manager, &started.id, |s| {
+        s.status == SessionStatus::Unread && !s.running
+    });
 
     assert_eq!(
         done.workspace_path.as_deref().map(PathBuf::from),

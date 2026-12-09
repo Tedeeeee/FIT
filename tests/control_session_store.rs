@@ -496,7 +496,7 @@ fn 작업_폴더가_정리된_터미널_세션은_이어_갈_수_없다고_알�
     let error = manager.resume_session(&started.id).unwrap_err();
     match error {
         SessionError::BadRequest(message) => {
-            assert!(message.contains("작업 폴더가 정리돼서"), "{message}");
+            assert!(message.contains("워크트리가 정리돼서"), "{message}");
             assert!(message.contains(&worktree.branch), "{message}");
         }
         other => panic!("{other:?}"),
@@ -533,6 +533,7 @@ fn saved_snapshot(id: &str, status: SessionStatus) -> SessionSnapshot {
         branch: None,
         base_commit: None,
         conversation_id: None,
+        running: false,
     }
 }
 

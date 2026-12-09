@@ -813,7 +813,7 @@ async fn with_worktrees<T: Send + 'static>(
     let service = state.worktrees.clone().ok_or_else(|| {
         ApiError(
             StatusCode::NOT_FOUND,
-            "터미널 세션(작업 폴더)이 꺼져 있습니다. fit.toml의 [terminal]을 확인하세요."
+            "터미널 세션(워크트리)이 꺼져 있습니다. fit.toml의 [terminal]을 확인하세요."
                 .to_string(),
         )
     })?;
@@ -822,7 +822,7 @@ async fn with_worktrees<T: Send + 'static>(
         .map_err(|e| {
             ApiError(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("작업 폴더 처리 중 오류: {e}"),
+                format!("워크트리 처리 중 오류: {e}"),
             )
         })?;
     Ok(Json(result?))

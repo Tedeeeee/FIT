@@ -68,7 +68,7 @@ fn 작업_폴더_밖_파일은_고칠_수_없다() {
         &worktree(),
     )
     .unwrap();
-    assert!(reason.contains("작업 폴더 밖"), "{reason}");
+    assert!(reason.contains("일하는 폴더 밖"), "{reason}");
 
     let escape = check(
         &tool("Write", json!({ "file_path": "../../fit/src/main.rs" })),

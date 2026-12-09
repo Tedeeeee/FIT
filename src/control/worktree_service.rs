@@ -97,7 +97,7 @@ impl WorktreeService {
                 Ok(worktrees) => worktrees,
                 Err(e) => {
                     tracing::warn!(
-                        "작업 폴더 목록을 읽지 못한 프로젝트를 건너뜁니다 ({}): {e}",
+                        "워크트리 목록을 읽지 못한 프로젝트를 건너뜁니다 ({}): {e}",
                         project.id
                     );
                     continue;
@@ -126,7 +126,7 @@ impl WorktreeService {
         } = self.open(session_id)?;
         if !worktree.path.is_dir() {
             return Err(WorktreeError::NotFound(format!(
-                "작업 폴더가 이미 정리되었습니다: {session_id}"
+                "워크트리가 이미 정리되었습니다: {session_id}"
             )));
         }
         let files = manager
@@ -166,7 +166,7 @@ impl WorktreeService {
         } = self.open_idle(session_id)?;
         if !worktree.path.is_dir() {
             return Err(WorktreeError::NotFound(format!(
-                "작업 폴더가 이미 정리되었습니다. 브랜치 {}는 남아 있습니다.",
+                "워크트리가 이미 정리되었습니다. 브랜치 {}는 남아 있습니다.",
                 worktree.branch
             )));
         }
@@ -201,12 +201,12 @@ impl WorktreeService {
                 match manager.retire(&worktree) {
                     Ok(()) => {
                         tracing::info!(
-                            "합쳐진 작업 폴더를 정리했습니다 (브랜치 {}는 남김): {id}",
+                            "합쳐진 워크트리를 정리했습니다 (브랜치 {}는 남김): {id}",
                             worktree.branch
                         );
                         retired.push(id.clone());
                     }
-                    Err(e) => tracing::warn!("작업 폴더 자동 정리를 건너뜁니다: {e}"),
+                    Err(e) => tracing::warn!("워크트리 자동 정리를 건너뜁니다: {e}"),
                 }
             }
         }
@@ -236,7 +236,7 @@ impl WorktreeService {
 
     /// 세션 ID로 작업 폴더를 찾는다 (모든 프로젝트에서).
     fn open(&self, session_id: &str) -> Result<Found, WorktreeError> {
-        let mut last_error = format!("FIT 작업 폴더를 찾을 수 없습니다: {session_id}");
+        let mut last_error = format!("FIT 워크트리를 찾을 수 없습니다: {session_id}");
         for (project, manager) in self.projects.all() {
             match manager.open(session_id) {
                 Ok(worktree) => {

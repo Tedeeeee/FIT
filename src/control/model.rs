@@ -118,4 +118,8 @@ pub struct SessionSnapshot {
     /// CLI 쪽 대화 ID (hook으로 알게 된다). 이어 가기는 이 대화를 연다.
     #[serde(default)]
     pub conversation_id: Option<String>,
+    /// 터미널(어댑터 실행)이 아직 살아 있는지. 답을 끝내고 다음 지시를 기다리는 터미널도 true.
+    /// 저장 기록에서 다시 불러온 세션은 늘 false (FIT와 함께 꺼졌다).
+    #[serde(default)]
+    pub running: bool,
 }

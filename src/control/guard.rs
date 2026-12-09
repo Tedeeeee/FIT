@@ -54,7 +54,7 @@ pub fn check(payload: &Value, worktree: &Path) -> Option<String> {
         let target = resolve(&cwd, path);
         if !is_allowed_write(&target, worktree, payload) {
             return Some(format!(
-                "FIT 안전장치: 작업 폴더 밖 파일은 고칠 수 없습니다 ({}). 이 세션의 작업 폴더는 {} 입니다.",
+                "FIT 안전장치: 이 세션이 일하는 폴더 밖 파일은 고칠 수 없습니다 ({}). 이 세션의 폴더는 {} 입니다.",
                 target.display(),
                 worktree.display()
             ));
@@ -73,7 +73,7 @@ pub fn check(payload: &Value, worktree: &Path) -> Option<String> {
             let target = resolve(&cwd, &path);
             if !is_allowed_write(&target, worktree, payload) {
                 return Some(format!(
-                    "FIT 안전장치: 작업 폴더 밖 파일은 고칠 수 없습니다 ({}). 이 세션의 작업 폴더는 {} 입니다.",
+                    "FIT 안전장치: 이 세션이 일하는 폴더 밖 파일은 고칠 수 없습니다 ({}). 이 세션의 폴더는 {} 입니다.",
                     target.display(),
                     worktree.display()
                 ));
