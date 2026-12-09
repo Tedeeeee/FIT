@@ -246,6 +246,65 @@ pub fn agy_resume_args(model: Option<&str>) -> Vec<String> {
     args
 }
 
+/// agy 사용자 설정 파일 (`~/.gemini/antigravity-cli/settings.json`).
+pub fn agy_settings_path() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(
+        PathBuf::from(home)
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("settings.json"),
+    )
+}
+
+/// agy 설정 파일을 동시에 고치지 않게 잠근다.
+static AGY_SETTINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 작업 폴더를 agy 신뢰 폴더(`trustedWorkspaces`)에 넣는다 — 사람이 신뢰 질문에 "Yes"를 누를 때 agy가 하는 일과 같다.
+/// - agy 신뢰는 하위 폴더에 이어지지 않아(홈을 신뢰해도 새 작업 폴더마다 묻는다) 세션마다 넣는다.
+/// - 같은 프로젝트의 FIT 작업 폴더(`<작업 폴더 상위>` 아래) 중 이미 지워진 것은 이때 목록에서 뺀다.
+/// - 다른 설정은 순서까지 그대로 두고, 임시 파일에 쓴 뒤 바꿔 끼운다. 파일이 JSON이 아니면 건드리지 않는다.
+pub fn trust_agy_workspace(settings: &Path, worktree: &Path) -> Result<(), String> {
+    let _guard = AGY_SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut root = match std::fs::read_to_string(settings) {
+        Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .filter(serde_json::Value::is_object)
+            .ok_or("agy 설정 파일을 읽을 수 없는 모양이라 건드리지 않습니다")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(format!("agy 설정 파일을 읽지 못했습니다: {e}")),
+    };
+    let target = worktree.to_string_lossy().into_owned();
+    let managed = worktree.parent().map(Path::to_path_buf);
+    let list: Vec<serde_json::Value> = root["trustedWorkspaces"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut kept: Vec<serde_json::Value> = list
+        .into_iter()
+        .filter(|entry| {
+            let Some(path) = entry.as_str() else {
+                return true;
+            };
+            let stale = managed
+                .as_deref()
+                .is_some_and(|dir| Path::new(path).parent() == Some(dir))
+                && !Path::new(path).exists();
+            !stale && !path.eq_ignore_ascii_case(&target)
+        })
+        .collect();
+    kept.push(serde_json::Value::String(target));
+    root["trustedWorkspaces"] = serde_json::Value::Array(kept);
+    let text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    if let Some(dir) = settings.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("agy 설정 폴더를 만들지 못했습니다: {e}"))?;
+    }
+    let temp = settings.with_extension("json.fit-tmp");
+    std::fs::write(&temp, text).map_err(|e| format!("agy 설정을 쓰지 못했습니다: {e}"))?;
+    std::fs::rename(&temp, settings).map_err(|e| format!("agy 설정을 바꾸지 못했습니다: {e}"))
+}
+
 /// 작업 폴더의 `.agents/hooks.json`에 FIT hook 묶음을 넣는다. 저장소에 이미 그 파일이 있으면 FIT 묶음만 더한다.
 pub fn write_agy_hooks(worktree: &Path, spec: serde_json::Value) -> Result<(), String> {
     let path = worktree.join(AGY_HOOKS_FILE);
@@ -556,7 +615,18 @@ impl TerminalAgentAdapter {
                         worktree,
                         agy_hook_spec(&hooks.fit_exe, &url, &token, worktree),
                     )
-                    .map(|()| Some(Vec::new()))
+                    .map(|()| {
+                        // agy는 신뢰 안 한 폴더에서는 시작 때 작업 폴더 hook을 읽지 않아 첫 턴이 안전장치 없이 돈다.
+                        if let Some(settings) = agy_settings_path()
+                            && let Err(e) = trust_agy_workspace(&settings, worktree)
+                        {
+                            tracing::warn!(
+                                "agy 신뢰 폴더에 넣지 못했습니다 ({}): {e}",
+                                run.session_id
+                            );
+                        }
+                        Some(Vec::new())
+                    })
                 }
             },
         };

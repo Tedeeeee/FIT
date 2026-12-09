@@ -229,7 +229,7 @@ agy hook (모두 `fit.exe agy-hook <작업 폴더> <주소> <토큰>`, stdin = a
 - agy 도구 → Claude 모양: `CommandLine`이 있으면 Bash, 경로 인자가 있으면 이름에 write/edit/replace/delete/move/create가 들어가면 Write, 아니면 Read.
 - hook 파일은 `worktree::FIT_SESSION_FILES`로 변경 보기·커밋·작업 상태에서 뺀다.
 - agy는 hook이 **실패하면 그냥 진행**한다 — 명령 줄 따옴표가 깨지지 않게 주의(바깥은 agy가 감싼다).
-- 신뢰 안 한 폴더에서는 시작 때 작업 폴더 hook을 읽지 않는다 → 신뢰 질문에 답한 첫 턴은 hook 없이 돈다.
+- 신뢰 안 한 폴더에서는 시작 때 작업 폴더 hook을 읽지 않는다(신뢰는 하위 폴더로 안 이어짐) → FIT가 띄우기 전에 작업 폴더를 agy `trustedWorkspaces`에 넣고, 지워진 FIT 작업 폴더 항목은 그때 뺀다(`trust_agy_workspace`).
 
 ## 6-5. ACP 세션 (`agy-acp`, `control::adapter::acp`) — 목록에서 뺌, 코드만 남김
 

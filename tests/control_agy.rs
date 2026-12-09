@@ -265,3 +265,62 @@ fn fit가_써_넣은_hook_파일은_변경_보기와_커밋에_섞이지_않는�
     let committed = git(&wt.path, &["show", "--name-only", "--format=", "HEAD"]);
     assert_eq!(committed.trim(), "work.txt");
 }
+
+#[test]
+fn 작업_폴더를_agy_신뢰_목록에_넣고_지워진_fit_작업_폴더는_뺀다() {
+    use fit::control::adapter::trust_agy_workspace;
+    let dir = TempDir::new().unwrap();
+    let worktrees = dir.path().join("worktrees").join("proj");
+    let live = worktrees.join("sess-live");
+    let gone = worktrees.join("sess-gone");
+    let new = worktrees.join("sess-new");
+    fs::create_dir_all(&live).unwrap();
+    fs::create_dir_all(&new).unwrap();
+    let other_gone = dir.path().join("elsewhere").join("missing");
+    let settings = dir.path().join("agy").join("settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    fs::write(
+        &settings,
+        json!({
+            "colorScheme": "dark",
+            "title": { "type": "command", "command": "a > b" },
+            "trustedWorkspaces": [s(dir.path()), s(&live), s(&gone), s(&other_gone)]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    trust_agy_workspace(&settings, &new).unwrap();
+    trust_agy_workspace(&settings, &new).unwrap();
+    let text = fs::read_to_string(&settings).unwrap();
+    let written: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        written["trustedWorkspaces"],
+        json!([s(dir.path()), s(&live), s(&other_gone), s(&new)]),
+        "새 폴더는 한 번만, 지워진 FIT 작업 폴더만 빠지고 다른 곳은 그대로"
+    );
+    assert_eq!(written["title"]["command"], "a > b");
+    let keys: Vec<&String> = written.as_object().unwrap().keys().collect();
+    assert_eq!(
+        keys,
+        ["colorScheme", "title", "trustedWorkspaces"],
+        "순서 유지"
+    );
+    assert!(!settings.with_extension("json.fit-tmp").exists());
+}
+
+#[test]
+fn agy_설정_파일이_json이_아니면_건드리지_않는다() {
+    use fit::control::adapter::trust_agy_workspace;
+    let dir = TempDir::new().unwrap();
+    let settings = dir.path().join("settings.json");
+    fs::write(&settings, "// 주석 { 깨진").unwrap();
+    assert!(trust_agy_workspace(&settings, &dir.path().join("wt")).is_err());
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "// 주석 { 깨진");
+
+    let fresh = dir.path().join("new").join("settings.json");
+    trust_agy_workspace(&fresh, &dir.path().join("wt")).unwrap();
+    let written: Value = serde_json::from_str(&fs::read_to_string(&fresh).unwrap()).unwrap();
+    assert_eq!(written["trustedWorkspaces"].as_array().unwrap().len(), 1);
+}
