@@ -461,6 +461,203 @@
     .toast.err { border-color: var(--fail-line); }
     .toast[hidden] { display: none; }
 
+    /* ---------- 멀티 에이전트 흐름 ---------- */
+    .pill.ok { color: var(--add); border-color: rgba(108, 194, 138, 0.35); }
+    .ags { display: inline-flex; align-items: center; gap: 3px; vertical-align: middle; }
+    .ags .ag { width: 18px; height: 18px; border-radius: 5px; }
+    .c-acc, .mrow .sb.c-acc { color: var(--acc); }
+    /* 흐름 표시: 사람이 정할 차례(Gate)면 주황, 아니면 회색 */
+    .ag.flow { color: var(--t2); background: #1E1C19; }
+    .ag.flow .svg { width: 13px; height: 13px; stroke-width: 2; }
+    .ag.flow.big .svg { width: 20px; height: 20px; }
+    .ag.flow.acc { color: var(--acc); background: var(--acc-bg); box-shadow: inset 0 0 0 1px var(--acc-line); }
+    .row.flow .sb .n { color: var(--t3); }
+
+    /* 흐름 화면 틀: 위(제목·단계) 고정 + 가운데 스크롤 + 아래 결정 막대 고정 */
+    .flv { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+    .flv .s-head h1 .tx { max-width: 640px; }
+    .fl-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 22px 28px; }
+
+    /* 단계 줄: 원 = 에이전트가 하는 단계, 네모 = 사람이 정하는 단계(Gate) */
+    .steps { display: flex; align-items: flex-start; margin: 14px 22px 0; padding: 14px 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+    .stp { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; position: relative; text-align: center; }
+    .stp::before { content: ""; position: absolute; top: 12px; left: calc(-50% + 16px); right: calc(50% + 16px); height: 2px; border-radius: 2px; background: var(--line-2); }
+    .stp:first-child::before { display: none; }
+    .stp.done::before, .stp.cur::before, .stp.skip::before { background: #4b4740; }
+    .stp .k { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; position: relative; z-index: 1; background: var(--raised); border: 1.5px solid var(--line-2); color: var(--t3); }
+    .stp.gate .k { border-radius: 8px; }
+    .stp .k .svg { width: 13px; height: 13px; stroke-width: 2.2; }
+    .stp.done .k { border-color: #5c574f; color: var(--t2); }
+    .stp.cur .k { border-color: var(--work); color: var(--work); }
+    .stp.cur:not(.gate) .k .svg { animation: spin 1.1s linear infinite; }
+    .stp.cur.gate .k { border-color: var(--acc); background: var(--acc); color: #1d1006; box-shadow: 0 0 0 4px var(--acc-bg); }
+    .stp.skip .k { border-style: dashed; opacity: 0.55; }
+    .stp.stop .k { border-color: var(--line-2); color: var(--t3); }
+    .stp .lb { font-size: 12px; font-weight: 650; color: var(--t3); white-space: nowrap; }
+    .stp.done .lb { color: var(--t2); }
+    .stp.cur .lb { color: var(--text); }
+    .stp.cur.gate .lb { color: var(--acc); }
+    .stp .who { display: flex; gap: 3px; justify-content: center; align-items: center; min-height: 18px; color: var(--t3); font-size: 11px; white-space: nowrap; }
+    .stp .who .ag { width: 18px; height: 18px; border-radius: 5px; }
+    .stp .who .me { color: var(--t2); font-weight: 600; }
+    .stp.cur.gate .who .me { color: var(--acc); }
+
+    /* 공통 카드 */
+    .fcard { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; display: flex; flex-direction: column; gap: 9px; }
+    .fcard.acc { border-color: var(--acc-line); }
+    .fcard.fail { border-color: var(--fail-line); }
+    .fcard-h { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .fcard-h .lb { font-weight: 650; }
+    .fcard-h .sub { color: var(--t3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .fcard-h .r { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+    .fcard .say { color: var(--t2); line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+    .fcard .say.text { color: var(--text); }
+    .fchips { display: flex; flex-wrap: wrap; gap: 4px; }
+    .fchip { font-family: var(--mono); font-size: 11px; color: var(--t2); background: var(--raised); border-radius: 5px; padding: 1px 6px; white-space: nowrap; }
+    .fchip.warn { color: var(--acc); background: var(--acc-bg); }
+    .fchip.add { color: var(--add); }
+    .linkbtn { color: var(--t3); font-size: 12px; display: inline-flex; align-items: center; gap: 4px; }
+    .linkbtn:hover { color: var(--text); }
+    .linkbtn .svg { width: 13px; height: 13px; }
+
+    /* 두 칸 (왼쪽 넓게 + 오른쪽 의견) */
+    .g-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 22px; align-items: start; }
+    .g-side { display: flex; flex-direction: column; gap: 12px; position: sticky; top: 0; }
+    .plan-sum { color: var(--t2); line-height: 1.6; margin: -2px 0 12px; }
+
+    /* Gate 1: 작업 고치기 */
+    .tks { display: flex; flex-direction: column; gap: 10px; }
+    .tk { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 11px 14px 13px; display: flex; flex-direction: column; gap: 9px; }
+    .tk.warn { border-color: var(--acc-line); }
+    .tk-h { display: flex; align-items: center; gap: 8px; }
+    .tk-no { width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0; display: grid; place-items: center; background: var(--raised); border: 1px solid var(--line-2); font-size: 11.5px; font-weight: 700; color: var(--t2); }
+    .tk .ti { flex: 1; min-width: 0; height: 30px; padding: 0 8px; border-radius: 7px; border: 1px solid transparent; background: transparent; outline: none; font-size: 14px; font-weight: 650; }
+    .tk .ti:hover { border-color: var(--line-2); }
+    .tk .ti:focus { border-color: var(--acc-line); background: var(--bg); }
+    .tk-x { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; color: var(--t3); flex-shrink: 0; }
+    .tk-x:hover { background: var(--fail-bg); color: var(--fail); }
+    .tk-x .svg { width: 13px; height: 13px; }
+    .tk-g { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 7px 10px; align-items: center; padding-left: 30px; }
+    .tk-g .k { color: var(--t3); font-size: 12px; align-self: start; padding-top: 6px; }
+    .tk-g textarea, .tk-g input { width: 100%; min-width: 0; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); outline: none; color: var(--t2); }
+    .tk-g textarea { resize: vertical; min-height: 46px; padding: 6px 9px; line-height: 1.55; }
+    .tk-g input { height: 29px; padding: 0 9px; }
+    .tk-g input.mono { font-family: var(--mono); font-size: 11.5px; }
+    .tk-g textarea:focus, .tk-g input:focus { border-color: var(--acc-line); color: var(--text); }
+    .tk-g .ap { padding-top: 1px; }
+    .tk-warn { grid-column: 2; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--acc); font-size: 12px; }
+    .tk-warn .svg { width: 14px; height: 14px; }
+    .tk-add { width: 100%; height: 40px; border-radius: 12px; border: 1px dashed var(--line-2); color: var(--t3); display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 600; }
+    .tk-add:hover:not(:disabled) { color: var(--text); border-color: #5c574f; }
+    .revise textarea { width: 100%; min-height: 70px; resize: vertical; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); padding: 8px 10px; outline: none; line-height: 1.55; }
+    .revise textarea:focus { border-color: var(--acc-line); }
+    .revise textarea::placeholder { color: var(--t3); }
+    .revise .btn { align-self: flex-end; }
+
+    /* AI 고르기 (아이콘 + 에이전트 + 모델) */
+    .ap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+    .ap .dd-btn { max-width: 190px; height: 28px; font-size: 12px; }
+    .ap .ag { width: 22px; height: 22px; }
+    .ap .ag.none { color: var(--t3); }
+    .ap .ag.none .svg { width: 12px; height: 12px; }
+
+    /* 아래 결정 막대 */
+    .fl-act { flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 11px 22px; border-top: 1px solid var(--line); background: var(--side); }
+    .fl-act .sum { margin-right: auto; color: var(--t3); font-size: 12.5px; display: flex; align-items: center; gap: 12px; min-width: 0; flex-wrap: wrap; }
+    .fl-act .sum b { color: var(--text); font-weight: 650; }
+    .fl-act .sum .warn { color: var(--acc); display: inline-flex; align-items: center; gap: 4px; }
+    .fl-act .sum .warn .svg { width: 13px; height: 13px; }
+    .fl-act .sum .ags { display: inline-flex; align-items: center; gap: 4px; }
+    .fl-act .sum .ags .ag { width: 18px; height: 18px; border-radius: 5px; }
+
+    /* 작업 중: 작업자 카드 */
+    .wk-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .wk-head .prog { display: flex; gap: 3px; }
+    .wk-head .prog i { width: 26px; height: 5px; border-radius: 3px; background: var(--line-2); }
+    .wk-head .prog i.done { background: var(--t2); }
+    .wk-head .prog i.acc { background: var(--acc); }
+    .wk-head .prog i.fail { background: var(--fail); }
+    .wk-head .prog i.work { background: var(--work); opacity: 0.6; }
+    .wk-head .t { color: var(--t2); }
+    .wk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+    .wk .no { color: var(--t3); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+    .wk .ttl { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .wk .say { font-size: 12.5px; }
+    .wk .say.acc { color: var(--acc); }
+    .wk .say.fail { color: var(--fail); }
+    .wk .say.log { font-family: var(--mono); font-size: 11.5px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .wk-f { display: flex; gap: 6px; margin-top: 2px; }
+    .fl-more { margin-top: 22px; }
+
+    /* Gate 2: 합친 결과 */
+    .mg-row { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 4px 10px; padding: 12px 0; border-top: 1px solid var(--line); align-items: start; }
+    .mg-row:first-of-type { border-top: none; padding-top: 4px; }
+    .mg-row .ag { margin-top: 1px; }
+    .mg-row .t { font-weight: 650; }
+    .mg-row .say { grid-column: 2; color: var(--t2); font-size: 12.5px; line-height: 1.55; }
+    .mg-row .fchips { grid-column: 2; }
+    .mg-row .btn { grid-column: 3; grid-row: 1 / 4; }
+    .flist2 { display: flex; flex-direction: column; gap: 3px; font-family: var(--mono); font-size: 11.5px; color: var(--t2); }
+    .flist2 span::before { content: "+ "; color: var(--add); }
+    .done-card { display: flex; gap: 14px; align-items: flex-start; }
+    .done-card .svg { width: 22px; height: 22px; color: var(--add); margin-top: 1px; }
+    .done-card.off .svg { color: var(--t3); }
+    .done-card b { display: block; font-size: 15px; margin-bottom: 3px; }
+    .done-card p { color: var(--t2); line-height: 1.6; }
+
+    /* 흐름 목록 */
+    .fl-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 26px; }
+    .flc { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 3px 14px; align-items: center; width: 100%; text-align: left; padding: 13px 15px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+    .flc:hover { background: #1e1d1a; border-color: var(--line-2); }
+    .flc.acc { border-color: var(--acc-line); }
+    .flc .ag.big { grid-row: 1 / 3; }
+    .flc .t { font-weight: 650; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .flc .t span:first-child { overflow: hidden; text-overflow: ellipsis; }
+    .flc .m { color: var(--t3); font-size: 12px; display: flex; gap: 8px; align-items: center; white-space: nowrap; overflow: hidden; }
+    .flc .r { grid-row: 1 / 3; grid-column: 3; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+    .flc .r .tm { color: var(--t3); font-size: 11.5px; }
+    .dots { display: flex; gap: 3px; }
+    .dots i { width: 14px; height: 4px; border-radius: 2px; background: var(--line-2); }
+    .dots i.done { background: #6f6a62; }
+    .dots i.cur { background: var(--work); }
+    .dots i.cur.gate { background: var(--acc); }
+    .dots i.skip { background: transparent; box-shadow: inset 0 0 0 1px var(--line-2); }
+    .fl-empty { padding: 22px; }
+    .page-h { display: flex; align-items: flex-end; gap: 16px; margin-bottom: 22px; }
+    .page-h .hello { flex: 1; }
+
+    /* 새 흐름 */
+    .nf { max-width: 1000px; }
+    .nf .composer { margin-top: 18px; }
+    .nf .composer textarea { min-height: 76px; }
+    .roles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+    .role { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px 14px; display: flex; flex-direction: column; gap: 8px; }
+    .role-h { display: flex; align-items: center; gap: 8px; font-weight: 650; }
+    .role-h .opt { margin-left: auto; color: var(--t3); font-size: 11.5px; font-weight: 500; }
+    .role p { color: var(--t3); font-size: 12.5px; line-height: 1.55; }
+    .gates-note { margin-top: 12px; padding: 11px 14px; border-radius: 10px; border: 1px dashed var(--acc-line); color: var(--t2); display: flex; align-items: center; gap: 10px; line-height: 1.55; }
+    .gates-note .svg { width: 17px; height: 17px; color: var(--acc); flex-shrink: 0; }
+    .gates-note b { color: var(--acc); font-weight: 650; }
+    .nf-foot { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
+    .nf-foot .note { margin-right: auto; color: var(--t3); font-size: 12px; }
+    .nf .steps { margin: 16px 0 0; }
+
+    /* 홈 "결정할 것"의 흐름 카드 */
+    .dcard .flow-why { color: var(--t2); font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+    .dcard .flow-why .warn { color: var(--acc); font-size: 12.5px; }
+    .c-flow { color: var(--t3); }
+
+    /* 세션 화면 위: 이 세션이 속한 흐름으로 돌아가기 */
+    .s-head .sub .flowlink { display: inline-flex; align-items: center; gap: 4px; color: var(--t2); border: 1px solid var(--line-2); border-radius: 6px; padding: 0 6px; font-size: 11.5px; }
+    .s-head .sub .flowlink:hover { color: var(--text); background: var(--hover); }
+    .s-head .sub .flowlink .svg { width: 12px; height: 12px; }
+
+    @media (max-width: 1100px) {
+      .g-grid { grid-template-columns: minmax(0, 1fr); }
+      .g-side { position: static; }
+      .roles { grid-template-columns: minmax(0, 1fr); }
+    }
+
     /* 창을 좁히면 홈은 한 줄로, 변경 사항의 파일 목록은 좁게 */
     @media (max-width: 1100px) {
       .hgrid { grid-template-columns: minmax(0, 1fr); }
@@ -518,6 +715,7 @@
         <select id="adapterSelect" title="에이전트"></select>
         <select id="modelSelect" title="모델"></select>
         <button id="moreBtn" type="button" class="btn sm ghost"></button>
+        <button id="flowBtn" type="button" class="btn sm ghost" hidden></button>
         <span id="composerError" class="c-err"></span>
         <span class="c-hint"><span class="kbd">Ctrl Enter</span></span>
         <button id="startBtn" type="button" class="btn acc">시작</button>
@@ -622,7 +820,10 @@
       sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
       sparkle: '<path d="M12 4l1.8 4.6L18 10l-4.2 1.4L12 16l-1.8-4.6L6 10l4.2-1.4z"/>',
       play: '<path d="M8 5.5v13l10-6.5z"/>',
-      archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>'
+      archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
+      // 흐름: 하나가 여럿으로 갈라진다
+      flow: '<circle cx="5" cy="12" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 12h2c2.4 0 2.6-6 5-6h3M9 12c2.4 0 2.6 6 5 6h3"/>',
+      merge: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10"/><path d="M18 11c0 4.5-5 5-11 6.5"/>'
     };
     function icon(name) {
       const span = document.createElement('span');
@@ -751,7 +952,10 @@
       await loadProjects();
       await loadSessions();
       await loadWorktrees();
+      await loadFlows();
+      loadFlowDefaults();
       setInterval(loadWorktrees, 10000);
+      startFlowPolling();
       setInterval(() => { renderSidebar(); if (ui.view === 'home') renderMain(); }, 30000);
       connectWebSocket();
       startUsagePolling();
@@ -1194,7 +1398,9 @@
       if (diffCache.get(id)?.loading) return;
       diffCache.set(id, { loading: true });
       try {
-        const res = await fetch(`/api/worktrees/${encodeURIComponent(id)}/diff`);
+        const res = await fetch(id.startsWith('flow:')
+          ? `/api/flows/${encodeURIComponent(id.slice(5))}/diff`
+          : `/api/worktrees/${encodeURIComponent(id)}/diff`);
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body.error || `변경 내용을 읽지 못했어요 (${res.status})`);
         const parsed = parseDiff(body.diff || '');
@@ -1265,17 +1471,23 @@
 
     // ================= 사이드바 =================
     function renderSidebar() {
-      const needs = byStatus('NEEDS_REVIEW');
-      renderStatusbar(needs.length);
+      // 내 차례 = 확인이 필요한 세션 + 사람이 정할 차례인 흐름(계획 승인·합칠지 결정)
+      const gates = gateFlows().length;
+      const myTurn = byStatus('NEEDS_REVIEW').length + gates;
+      renderStatusbar(myTurn);
 
       const nav = $('nav');
       nav.replaceChildren();
-      const navItem = (view, label, iconName, count, accent) => {
-        const b = button(ui.view === view ? 'on' : '', label, () => go(view), iconName);
+      const navItem = (view, label, iconName, count, accent, on) => {
+        const b = button(on ?? ui.view === view ? 'on' : '', label, () => go(view), iconName);
         if (count) b.appendChild(el('span', `cnt${accent ? ' acc' : ''}`, String(count)));
         nav.appendChild(b);
       };
-      navItem('home', '홈', 'home', needs.length, true);
+      navItem('home', '홈', 'home', myTurn, true);
+      if (flowsAvailable) {
+        const running = [...flows.values()].filter(f => !isFinished(f)).length;
+        navItem('flows', '흐름', 'flow', gates || running, gates > 0, isFlowView());
+      }
       navItem('worktrees', '작업 폴더', 'folders', worktrees.size, false);
 
       // 프로젝트 나무: 프로젝트(저장소)마다 그 안의 세션. 프로젝트가 없는 세션(체험·headless)은 맨 아래 "기타 세션".
@@ -1324,7 +1536,7 @@
       fold.classList.add('fold');
       head.append(chev, fold, el('span', 'nm', p.name));
       if (p.id === projects.defaultId) head.appendChild(el('span', 'tag', '기본'));
-      const needs = items.filter(s => s.status === 'NEEDS_REVIEW').length;
+      const needs = items.filter(s => s.status === 'NEEDS_REVIEW').length + gateFlows().filter(f => f.projectId === p.id).length;
       const working = items.filter(s => s.status === 'WORKING').length;
       const cnt = el('span', `cnt${needs ? ' acc' : ''}`, needs ? String(needs) : working ? `${working} 작업 중` : items.length ? String(items.length) : '');
       if (needs) cnt.title = `내 차례 ${needs}건`;
@@ -1351,6 +1563,13 @@
 
     // 세션 줄들: 진행 중인 것(내 차례·작업 중·실패·안 읽음)은 그대로, 끝난 것(완료·취소)은 "지난 세션"으로 접는다.
     function appendSessions(box, items, key) {
+      // 이 프로젝트에서 돌고 있는 흐름은 맨 위에 한 줄씩. 흐름이 띄운 세션은 흐름 화면에서 본다.
+      const owned = flowSessionIds();
+      [...flows.values()]
+        .filter(f => f.projectId === key && !isFinished(f))
+        .sort((a, b) => Number(isGate(b)) - Number(isGate(a)) || new Date(b.updatedAt) - new Date(a.updatedAt))
+        .forEach(f => box.appendChild(flowRow(f)));
+      items = items.filter(s => !owned.has(s.id));
       const isPast = (s) => s.status === 'DONE' || s.status === 'CANCELLED';
       items.filter(s => !isPast(s)).forEach(s => box.appendChild(sideRow(s, false, true)));
       const past = items.filter(isPast);
@@ -1477,6 +1696,8 @@
 
     // ================= 메인 =================
     function renderMain() {
+      if (isFlowView()) { renderFlowMain(); return; }
+      flowKey = null;
       const main = $('main');
       const s = ui.view === 'session' ? sessions.get(ui.selectedId) : null;
       if (ui.view === 'session' && !s) ui.view = 'home';
@@ -1525,12 +1746,23 @@
     // helloBox: 맨 위 인사말, restBox: 입력칸 아래 숫자 카드·목록
     function fillHome(helloBox, restBox) {
       const page = el('div');
-      const all = [...sessions.values()];
-      const needs = byStatus('NEEDS_REVIEW');
-      const working = byStatus('WORKING');
-      const failed = byStatus('FAILED');
-      const finished = byStatus('UNREAD', 'DONE', 'CANCELLED').sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
-      const unread = byStatus('UNREAD');
+      // 흐름이 띄운 세션은 "돌고 있는 흐름" 한 줄로 보여 주고, 사람이 답해야 하는 것(확인 필요·실패)만 따로 남긴다.
+      const owned = flowSessionIds();
+      const shown = (s) => !owned.has(s.id) || s.status === 'NEEDS_REVIEW' || s.status === 'FAILED';
+      const pick = (...statuses) => byStatus(...statuses).filter(shown);
+      const all = [...sessions.values()].filter(shown);
+      const standalone = all.filter(s => !owned.has(s.id)).length;
+      const needs = pick('NEEDS_REVIEW');
+      const working = pick('WORKING');
+      const failed = pick('FAILED');
+      const finished = pick('UNREAD', 'DONE', 'CANCELLED').sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+      const unread = pick('UNREAD');
+      const gates = gateFlows();
+      const activeFlows = [...flows.values()].filter(f => !isFinished(f))
+        .sort((a, b) => Number(isGate(b)) - Number(isGate(a)) || new Date(b.updatedAt) - new Date(a.updatedAt));
+      const runningFlows = activeFlows.filter(f => !isGate(f));
+      const myTurn = needs.length + gates.length;
+      const nothing = !all.length && !flows.size;
 
       const hello = el('div', 'hello');
       const date = new Date().toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' });
@@ -1538,14 +1770,15 @@
       hello.appendChild(el('div', 'd', repo ? `${date} · ${repo} 저장소` : date));
       const h1 = el('h1');
       const p = el('p');
-      if (!all.length) {
+      if (nothing) {
         h1.textContent = '에이전트에게 첫 일을 맡겨 보세요.';
         p.textContent = '세션마다 따로 작업 폴더를 만들어 진짜 터미널로 돌려요. 사람이 필요한 순간만 여기로 올라와요.';
-      } else if (needs.length) {
-        h1.append(`세션 ${all.length}개 중 `, el('em', null, `${needs.length}건이 내 차례예요.`));
+      } else if (myTurn) {
+        h1.append(activeFlows.length ? `세션 ${standalone}개 · 흐름 ${activeFlows.length}개 중 ` : `세션 ${all.length}개 중 `,
+          el('em', null, `${myTurn}건이 내 차례예요.`));
         p.textContent = '멈춘 것만 아래에 모았어요. 나머지는 각자 작업 폴더에서 돌고 있어요.';
-      } else if (working.length) {
-        h1.textContent = `에이전트 ${working.length}개가 일하는 중이에요.`;
+      } else if (working.length || runningFlows.length) {
+        h1.textContent = `${[working.length ? `세션 ${working.length}개` : null, runningFlows.length ? `흐름 ${runningFlows.length}개` : null].filter(Boolean).join(' · ')}가 일하는 중이에요.`;
         p.textContent = '지금은 내 차례가 없어요. 확인이 필요해지면 여기에 올라와요.';
       } else {
         h1.textContent = '돌고 있는 세션이 없어요.';
@@ -1567,7 +1800,7 @@
         c.append(l, v);
         stats.appendChild(c);
       };
-      stat('내 차례', 'hand', needs.length, null, needs.length > 0);
+      stat('내 차례', 'hand', myTurn, null, myTurn > 0);
       stat('작업 중', 'loader', working.length, oldestText);
       stat('끝난 세션', 'done', finished.length, unread.length ? `안 읽음 ${unread.length}` : null);
       stat('작업 폴더', 'folders', worktrees.size, pending ? `정리 전 ${pending}` : null);
@@ -1575,15 +1808,17 @@
 
       const grid = el('div', 'hgrid');
       // 왼쪽: 결정할 것 (세션이 하나도 없으면 FIT가 일하는 순서를 대신 보여 준다)
-      const left = all.length ? el('div') : guideSection();
+      const left = nothing ? guideSection() : el('div');
       const decide = [...needs, ...failed.slice(0, 3)];
       const head = el('div', 'sec-h', '결정할 것 ');
-      head.appendChild(el('span', 'n', String(decide.length)));
-      if (all.length) left.appendChild(head);
+      head.appendChild(el('span', 'n', String(gates.length + decide.length)));
+      if (!nothing) left.appendChild(head);
       const queue = el('div', 'queue');
-      if (!all.length) {
+      // 흐름의 계획 승인·합칠지 결정이 맨 위 (오래 기다린 것부터)
+      gates.forEach(f => queue.appendChild(flowDecisionCard(f)));
+      if (nothing) {
         // 안내만 보여 준다
-      } else if (!decide.length) {
+      } else if (!decide.length && !gates.length) {
         const empty = el('div', 'card empty-card');
         const tx = el('div');
         tx.append(el('b', null, '지금은 결정할 게 없어요'), '에이전트가 질문하거나 멈추면 여기에 카드로 올라와요.');
@@ -1591,10 +1826,24 @@
         queue.appendChild(empty);
       }
       decide.forEach(s => queue.appendChild(decisionCard(s)));
-      if (all.length) left.appendChild(queue);
+      if (!nothing) left.appendChild(queue);
 
-      // 오른쪽: 돌고 있는 세션 · 끝난 세션
+      // 오른쪽: 돌고 있는 흐름 · 돌고 있는 세션 · 끝난 세션
       const right = el('div');
+      if (activeFlows.length) {
+        const fh = el('div', 'sec-h', '돌고 있는 흐름 ');
+        fh.appendChild(el('span', 'n', String(activeFlows.length)));
+        fh.appendChild(button('btn sm ghost more', '흐름 보기', () => go('flows')));
+        const fbox = el('div', 'mini');
+        activeFlows.slice(0, 4).forEach(f => {
+          const line = flowLine(f);
+          const row = button('mrow', null, () => openFlow(f.id));
+          row.append(flowBadge(f), el('span', 't', f.goal), el('span', 'r', ago(f.updatedAt)),
+            el('span', `sb${line.cls === 'acc' ? ' c-acc' : ''}`, `${projectById(f.projectId)?.name || f.projectId} · ${line.text}`));
+          fbox.appendChild(row);
+        });
+        right.append(fh, fbox);
+      }
       const miniSection = (title, items, emptyText, dim) => {
         const h = el('div', 'sec-h', `${title} `);
         h.appendChild(el('span', 'n', String(items.length)));
@@ -1710,6 +1959,8 @@
       h1.append(el('span', 'tx', s.title), el('span', `pill ${pillCls}`, STATUS_LABEL[s.status] || s.status));
       const sub = el('div', 'sub');
       const project = projectNameOf(s);
+      const flow = flowOfSession(s.id);
+      if (flow) sub.append(button('flowlink', `흐름 · ${flow.goal.length > 24 ? `${flow.goal.slice(0, 23)}…` : flow.goal}`, () => openFlow(flow.id), 'flow'), '·');
       if (project) sub.append(el('span', 'proj', project), '·');
       sub.append(el('span', null, [adapterName(s), modelLabel(s)].filter(Boolean).join(' · ')));
       if (w) sub.append('·', el('span', 'mono', `⎇ ${w.branch}`));
@@ -1981,12 +2232,12 @@
       return page;
     }
 
-    function openDiffModal(id) {
+    function openDiffModal(id, title) {
       const back = el('div', 'scrim');
       const modal = el('div', 'diff-modal');
       modal.dataset.id = id;
       const mh = el('div', 'mh');
-      mh.append(icon('diff'), `변경 내용 · fit/${id}`);
+      mh.append(icon('diff'), title || `변경 내용 · fit/${id}`);
       const close = () => back.remove();
       back.closeScrim = close;
       mh.appendChild(button('btn sm ghost', '닫기', close, 'x'));
@@ -1997,6 +2248,907 @@
       document.body.appendChild(back);
       diffCache.delete(id);
       body.appendChild(changesBody(id, false));
+    }
+
+    // ================= 멀티 에이전트 흐름 =================
+    // 흐름: 계획 → 계획 검토 → [계획 승인: 사람] → 작업자 여럿 → 합치기 → 결과 검토 → [합칠지 결정: 사람]
+    // API: GET/POST /api/flows · GET /api/flows/defaults · GET /api/flows/{id}(/diff) · POST /api/flows/{id}/gate1|gate2|cancel
+    const flows = new Map();
+    // 서버가 흐름을 지원하는지 (터미널 세션이 꺼져 있으면 /api/flows가 404)
+    let flowsAvailable = false;
+    let flowDefaults = {};
+    // 계획 승인에서 고치는 중인 작업들 (흐름 ID → { ver, planSig, tasks })
+    const flowDrafts = new Map();
+    // 흐름 화면을 마지막으로 그린 기준. 같으면 다시 그리지 않아 쓰던 글·스크롤이 남는다.
+    let flowKey = null;
+    // 새 흐름 입력 (화면을 떠났다 와도 남는다)
+    const nf = { ver: 0, goal: '', projectId: null, planner: null, planReviewer: undefined, resultReviewer: undefined, worker: null };
+
+    const FLOW_STAGE = {
+      PLANNING: ['계획 세우는 중', 'work'], PLAN_REVIEW: ['계획 검토 중', 'work'], GATE1: ['계획 승인 차례', 'acc'],
+      WORKING: ['작업 중', 'work'], MERGING: ['합치는 중', 'work'], RESULT_REVIEW: ['결과 검토 중', 'work'],
+      GATE2: ['합칠지 결정 차례', 'acc'], MERGED: ['합쳐짐', 'ok'], DISCARDED: ['버림', ''], CANCELLED: ['멈춤', '']
+    };
+    // 원 = 에이전트가 하는 단계, 네모(gate) = 사람이 정하는 단계
+    const FLOW_STEPS = [
+      { label: '계획', icon: 'list' },
+      { label: '계획 검토', icon: 'sparkle', optional: 'planReviewer' },
+      { label: '계획 승인', gate: true },
+      { label: '작업', icon: 'terminal' },
+      { label: '합치기', icon: 'merge' },
+      { label: '결과 검토', icon: 'diff', optional: 'resultReviewer' },
+      { label: '합칠지 결정', gate: true }
+    ];
+    const STAGE_AT = { PLANNING: 0, PLAN_REVIEW: 1, GATE1: 2, WORKING: 3, MERGING: 4, RESULT_REVIEW: 5, GATE2: 6, MERGED: 7, DISCARDED: 7 };
+    const MAX_FLOW_TASKS = 6;
+
+    // ---------- 데이터 ----------
+    function flowsSignature() { return [...flows.values()].map(f => `${f.id}:${f.stage}:${f.updatedAt}`).join(); }
+    async function loadFlows() {
+      try {
+        const res = await fetch('/api/flows');
+        if (!res.ok) {
+          // 터미널 세션이 꺼져 있으면 흐름도 없다 (404)
+          C.flowBtn.hidden = true;
+          if (flowsAvailable) { flowsAvailable = false; render(); }
+          return;
+        }
+        const list = await res.json();
+        const before = flowsSignature();
+        const wasAvailable = flowsAvailable;
+        flows.clear();
+        list.forEach(f => flows.set(f.id, f));
+        flowsAvailable = true;
+        C.flowBtn.hidden = false;
+        if (before !== flowsSignature() || !wasAvailable) render();
+      } catch (_) { /* 서버 재시작 중이면 다음에 다시 */ }
+    }
+    async function loadFlowDefaults() {
+      try {
+        const res = await fetch('/api/flows/defaults');
+        if (res.ok) flowDefaults = await res.json();
+      } catch (_) { /* 기본값 없이도 고를 수 있다 */ }
+    }
+    // 흐름은 WebSocket 소식이 없어서, 돌고 있는 흐름이 있거나 흐름 화면을 보고 있으면 3초마다 다시 읽는다.
+    function startFlowPolling() {
+      setInterval(() => {
+        if (!flowsAvailable || document.visibilityState !== 'visible') return;
+        if (isFlowView() || [...flows.values()].some(f => !isFinished(f))) loadFlows();
+      }, 3000);
+    }
+
+    const isGate = (f) => f.stage === 'GATE1' || f.stage === 'GATE2';
+    const isFinished = (f) => f.stage === 'MERGED' || f.stage === 'DISCARDED' || f.stage === 'CANCELLED';
+    const gateFlows = () => [...flows.values()].filter(isGate).sort((a, b) => new Date(a.updatedAt) - new Date(b.updatedAt));
+    function flowSessionIds() {
+      const ids = new Set();
+      flows.forEach(f => (f.sessions || []).forEach(id => ids.add(id)));
+      return ids;
+    }
+    function flowOfSession(id) { return [...flows.values()].find(f => (f.sessions || []).includes(id)) || null; }
+    function liveStatus(t) { return sessions.get(t.sessionId)?.status || t.status || 'WORKING'; }
+    // 흐름 역할을 맡을 수 있는 AI: 진짜 터미널 세션이거나, 같은 세션에 이어서 시킬 수 있는 어댑터
+    function flowAdapters() { return [...adapterById.values()].filter(a => a.terminal || a.messages); }
+    function shortAgentName(a) { return a.displayName.replace(/\s*\((터미널|구독 CLI)\)\s*$/, ''); }
+    function splitFiles(text) { return String(text || '').split(/[,\n]/).map(s => s.trim()).filter(Boolean); }
+    function readPrefObj(key) { try { return JSON.parse(readPref(key) || 'null'); } catch (_) { return null; } }
+    function workerDefault() { return readPrefObj('fit.flowWorker') || flowDefaults.worker || { adapterId: flowAdapters()[0]?.id, model: null }; }
+
+    // 작업끼리 같은 파일을 고치는지: 작업마다 [{ j: 겹치는 작업 번호, files }]
+    function fileOverlaps(tasks) {
+      const owners = new Map();
+      tasks.forEach((t, i) => splitFiles(t.files).forEach(p => {
+        const k = p.toLowerCase();
+        owners.set(k, [...(owners.get(k) || []), i]);
+      }));
+      return tasks.map((t, i) => {
+        const byOther = new Map();
+        splitFiles(t.files).forEach(p => (owners.get(p.toLowerCase()) || []).filter(j => j !== i)
+          .forEach(j => byOther.set(j, [...(byOther.get(j) || []), p])));
+        return [...byOther].map(([j, files]) => ({ j, files }));
+      });
+    }
+
+    function stageIndex(f) {
+      if (f.stage in STAGE_AT) return STAGE_AT[f.stage];
+      // 멈춘 흐름: 어디까지 갔는지 남은 기록으로 짐작한다
+      if (f.resultReview) return 6;
+      if (f.integrationBranch) return 5;
+      if (f.tasks?.length) return 3;
+      if (f.plan) return 2;
+      return 0;
+    }
+
+    // 사이드바·목록 한 줄 설명
+    function flowLine(f) {
+      if (f.attention) return { text: f.attention, cls: 'fail' };
+      if (f.stage === 'GATE1') return { text: `계획 승인 차례 · 작업 ${f.plan?.tasks?.length || 0}개`, cls: 'acc' };
+      if (f.stage === 'GATE2') return { text: `합칠지 결정 차례 · 파일 ${f.integrationFiles.length}개`, cls: 'acc' };
+      if (f.stage === 'WORKING') {
+        const st = f.tasks.map(liveStatus);
+        const done = st.filter(x => x === 'UNREAD' || x === 'DONE').length;
+        const needs = st.indexOf('NEEDS_REVIEW');
+        if (needs >= 0) return { text: `작업 ${needs + 1} 확인 필요 · ${done}/${st.length} 끝남`, cls: 'acc' };
+        return { text: `작업 중 · ${done}/${st.length} 끝남`, cls: '' };
+      }
+      return { text: FLOW_STAGE[f.stage]?.[0] || f.stage, cls: '' };
+    }
+
+    // ---------- 작은 그림 ----------
+    function flowBadge(f, big) {
+      const b = el('span', `ag flow${big ? ' big' : ''}${isGate(f) ? ' acc' : ''}`);
+      b.appendChild(icon('flow'));
+      if (!big && !isGate(f) && !isFinished(f)) b.appendChild(el('span', 'st work'));
+      return b;
+    }
+    function choiceIcon(choice) {
+      if (!choice?.adapterId) {
+        const n = el('span', 'ag none');
+        n.appendChild(icon('x'));
+        n.title = '없음';
+        return n;
+      }
+      const a = agentOf(choice.adapterId);
+      const n = el('span', `ag ${a.cls}`);
+      n.appendChild(agentSvg(a.cls, 13));
+      n.title = choice.model ? `${a.name} · ${choice.model}` : a.name;
+      return n;
+    }
+    function stagePill(f) {
+      const [label, cls] = FLOW_STAGE[f.stage] || [f.stage, ''];
+      return el('span', `pill ${cls}`, label);
+    }
+    function opt(value, text) { const o = el('option', null, text); o.value = value; return o; }
+
+    // AI 고르기: 아이콘 + 에이전트 + 모델. allowNone이면 "없음"(그 단계를 건너뜀)도 고를 수 있다.
+    function agentPicker(choice, allowNone, onChange) {
+      const box = el('span', 'ap');
+      const agents = flowAdapters();
+      const a = el('select');
+      a.title = '맡을 AI';
+      if (allowNone) a.appendChild(opt('', '없음 · 건너뛰기'));
+      agents.forEach(x => a.appendChild(opt(x.id, shortAgentName(x))));
+      a.value = choice?.adapterId || (allowNone ? '' : agents[0]?.id || '');
+      const m = el('select');
+      m.title = '모델';
+      const fillModels = () => {
+        const ad = adapterById.get(a.value);
+        m.replaceChildren(opt('', ad?.defaultModel ? `기본 (${ad.defaultModel})` : '기본 모델'));
+        (ad?.models || []).forEach(x => m.appendChild(opt(x, x)));
+        m.disabled = !ad || !ad.models.length;
+      };
+      fillModels();
+      m.value = choice?.model || '';
+      let ic = choiceIcon(a.value ? { adapterId: a.value } : null);
+      const aWrap = enhanceSelect(a);
+      const mWrap = enhanceSelect(m);
+      mWrap.hidden = !a.value;
+      const emit = () => onChange(a.value ? { adapterId: a.value, model: m.value || null } : null);
+      a.onchange = () => {
+        fillModels();
+        setSelectValue(m, '');
+        const next = choiceIcon(a.value ? { adapterId: a.value } : null);
+        ic.replaceWith(next);
+        ic = next;
+        mWrap.hidden = !a.value;
+        emit();
+      };
+      m.onchange = emit;
+      box.append(ic, aWrap, mWrap);
+      return box;
+    }
+
+    // 단계 줄. stage가 'PREVIEW'면 새 흐름 화면의 미리보기 (아직 아무것도 안 함).
+    function flowSteps(f) {
+      const box = el('div', 'steps');
+      const preview = f.stage === 'PREVIEW';
+      const idx = preview ? -1 : stageIndex(f);
+      const finished = f.stage === 'MERGED' || f.stage === 'DISCARDED';
+      FLOW_STEPS.forEach((st, i) => {
+        let state = 'todo';
+        if (st.optional && !f[st.optional]) state = 'skip';
+        else if (preview) state = 'todo';
+        else if (finished || i < idx) state = 'done';
+        else if (i === idx) state = f.stage === 'CANCELLED' ? 'stop' : 'cur';
+        const node = el('div', `stp ${state}${st.gate ? ' gate' : ''}`);
+        const k = el('span', 'k');
+        const iconName = state === 'done' ? 'check' : state === 'stop' ? 'stop' : state === 'skip' ? 'x'
+          : st.gate ? 'hand' : state === 'cur' ? 'loader' : st.icon;
+        k.appendChild(icon(iconName));
+        const who = el('div', 'who');
+        if (st.gate) who.appendChild(el('span', 'me', '나'));
+        else if (i === 0) who.appendChild(choiceIcon(f.planner));
+        else if (i === 1 || i === 5) who.append(f[st.optional] ? choiceIcon(f[st.optional]) : '건너뜀');
+        else if (i === 3) {
+          if (f.tasks?.length) f.tasks.slice(0, 6).forEach(t => who.appendChild(choiceIcon(t.agent)));
+          else if (preview && f.worker) who.append(choiceIcon(f.worker), '작업마다');
+          else who.append('작업마다');
+        } else if (i === 4) who.append('FIT');
+        node.title = st.gate ? `${st.label} — 사람이 정해요` : st.label;
+        node.append(k, el('span', 'lb', st.label), who);
+        box.appendChild(node);
+      });
+      return box;
+    }
+
+    // 흐름 목록의 작은 진행 막대
+    function flowDots(f) {
+      const box = el('span', 'dots');
+      const idx = stageIndex(f);
+      const finished = f.stage === 'MERGED' || f.stage === 'DISCARDED';
+      FLOW_STEPS.forEach((st, i) => {
+        let cls = '';
+        if (st.optional && !f[st.optional]) cls = 'skip';
+        else if (finished || i < idx) cls = 'done';
+        else if (i === idx && f.stage !== 'CANCELLED') cls = `cur${st.gate ? ' gate' : ''}`;
+        box.appendChild(el('i', cls));
+      });
+      return box;
+    }
+
+    // ---------- 화면 이동 ----------
+    function openFlow(id) {
+      ui.view = 'flow';
+      ui.flowId = id;
+      ui.selectedId = null;
+      render();
+    }
+    function openNewFlow(goal) {
+      if (goal) nf.goal = goal;
+      nf.ver++;
+      ui.view = 'flow-new';
+      ui.selectedId = null;
+      render();
+    }
+    function bumpFlow(f) {
+      const d = flowDrafts.get(f.id);
+      if (d) d.ver++;
+      renderMain();
+    }
+
+    // ---------- 메인: 흐름 화면들 ----------
+    function isFlowView() { return ui.view === 'flows' || ui.view === 'flow' || ui.view === 'flow-new'; }
+    function sessionsSig(ids) { return (ids || []).map(id => { const s = sessions.get(id); return s ? s.status + s.updatedAt : '-'; }).join(); }
+    function flowViewKey(f) {
+      if (ui.view === 'flows') return `list:${[...flows.values()].map(x => x.id + x.stage + x.updatedAt).join()}:${sessionsSig([...flows.values()].flatMap(x => x.sessions || []))}`;
+      if (ui.view === 'flow-new') return `new:${nf.ver}:${projects.list.length}:${adapterById.size}`;
+      return `flow:${f.id}:${f.stage}:${f.updatedAt}:${flowDrafts.get(f.id)?.ver || 0}:${sessionsSig(f.sessions)}`;
+    }
+    function renderFlowMain() {
+      closeTerminalView();
+      bodyKey = null;
+      const main = $('main');
+      let f = null;
+      if (ui.view === 'flow') {
+        f = flows.get(ui.flowId);
+        if (!f) ui.view = 'flows';
+      }
+      const key = flowViewKey(f);
+      const cur = main.firstElementChild;
+      if (key === flowKey && cur?.dataset.flowKey === key) return;
+      // 같은 화면을 다시 그릴 때는 보던 스크롤 위치를 지킨다.
+      const screen = ui.view === 'flow' ? `flow:${f.id}` : ui.view;
+      const scroller = cur?.dataset.flowScreen === screen ? cur.querySelector('.fl-scroll') || (cur.classList.contains('page') ? cur : null) : null;
+      const top = scroller?.scrollTop;
+      flowKey = key;
+      const node = ui.view === 'flows' ? flowsPage() : ui.view === 'flow-new' ? newFlowPage() : flowPage(f);
+      node.dataset.flowKey = key;
+      node.dataset.flowScreen = screen;
+      main.replaceChildren(node);
+      if (top) (node.querySelector('.fl-scroll') || node).scrollTop = top;
+    }
+
+    // ----- 흐름 목록 -----
+    function flowsPage() {
+      const page = el('div', 'page');
+      const head = el('div', 'page-h');
+      const hello = el('div', 'hello');
+      hello.append(el('div', 'd', '멀티 에이전트 흐름'), el('h1', null, '목표 하나를 여럿이 나눠서 해요.'),
+        el('p', null, '계획 담당이 작업을 나누면 작업자들이 각자 작업 폴더에서 동시에 일해요. 계획 승인과 합치기는 사람이 정해요.'));
+      head.append(hello, button('btn acc', '새 흐름', () => openNewFlow(''), 'plus'));
+      page.appendChild(head);
+      const all = [...flows.values()].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+      if (!all.length) {
+        const empty = el('div', 'card empty-card');
+        const tx = el('div');
+        tx.append(el('b', null, '아직 흐름이 없어요'), '큰 일을 맡길 때 새 흐름을 시작해 보세요. 작은 일은 새 세션 하나로 충분해요.');
+        empty.append(icon('flow'), tx);
+        page.appendChild(empty);
+        return page;
+      }
+      [['내 차례', all.filter(isGate)], ['진행 중', all.filter(f => !isGate(f) && !isFinished(f))], ['끝난 흐름', all.filter(isFinished)]]
+        .forEach(([title, list]) => {
+          if (!list.length) return;
+          const h = el('div', 'sec-h', `${title} `);
+          h.appendChild(el('span', 'n', String(list.length)));
+          const box = el('div', 'fl-list');
+          list.forEach(f => box.appendChild(flowCard(f)));
+          page.append(h, box);
+        });
+      return page;
+    }
+    function flowCard(f) {
+      const c = button(`flc${isGate(f) ? ' acc' : ''}`, null, () => openFlow(f.id));
+      const t = el('div', 't');
+      t.append(el('span', null, f.goal), stagePill(f));
+      const r = el('div', 'r');
+      r.append(flowDots(f), el('span', 'tm', agoText(f.updatedAt)));
+      const m = el('div', 'm');
+      const line = flowLine(f);
+      m.append(projectById(f.projectId)?.name || f.projectId, '·');
+      const ags = el('span', 'ags');
+      [f.planner, ...(f.tasks || []).map(x => x.agent)].filter(Boolean).slice(0, 5).forEach(a => ags.appendChild(choiceIcon(a)));
+      m.append(ags, '·', el('span', line.cls === 'acc' ? 'c-acc' : '', line.text));
+      c.append(flowBadge(f, true), t, r, m);
+      return c;
+    }
+
+    // ----- 흐름 하나 -----
+    function flowPage(f) {
+      const wrap = el('section', 'flv');
+      wrap.append(flowHead(f), flowSteps(f));
+      const bar = flowBar(f);
+      if (bar) wrap.appendChild(bar);
+      const scroll = el('div', 'fl-scroll');
+      let act = null;
+      if (f.stage === 'GATE1') { scroll.appendChild(gate1Body(f)); act = gate1Act(f); }
+      else if (f.stage === 'GATE2') { scroll.appendChild(gate2Body(f)); act = gate2Act(f); }
+      else if (f.stage === 'WORKING' || f.stage === 'MERGING') scroll.appendChild(workBody(f));
+      else if (f.stage === 'PLANNING' || f.stage === 'PLAN_REVIEW') scroll.appendChild(planningBody(f));
+      else scroll.appendChild(resultBody(f));
+      wrap.appendChild(scroll);
+      if (act) wrap.appendChild(act);
+      return wrap;
+    }
+
+    function flowHead(f) {
+      const head = el('div', 's-head');
+      const ttlb = el('div', 'ttlb');
+      const h1 = el('h1');
+      h1.append(el('span', 'tx', f.goal), stagePill(f));
+      const sub = el('div', 'sub');
+      sub.append(el('span', 'proj', projectById(f.projectId)?.name || f.projectId), '·',
+        el('span', 'mono', `${f.baseBranch || '커밋'} @ ${f.baseCommit.slice(0, 7)}`), '·',
+        el('span', null, `${agoText(f.createdAt)} 시작`), '·', el('span', null, `세션 ${(f.sessions || []).length}개`));
+      ttlb.append(h1, sub);
+      const acts = el('div', 'acts');
+      if (!isFinished(f)) acts.appendChild(button('btn ghost', '흐름 멈추기', () => cancelFlow(f), 'stop'));
+      head.append(flowBadge(f, true), ttlb, acts);
+      return head;
+    }
+
+    function flowBar(f) {
+      const make = (cls, iconName, title, text) => {
+        const bar = el('div', `bar ${cls}`);
+        const tx = el('div', 'tx');
+        tx.append(el('b', null, title), text);
+        bar.append(icon(iconName), tx);
+        return bar;
+      };
+      if (f.attention) return make('fail', 'alert', '확인이 필요해요', f.attention);
+      if (f.stage === 'GATE1') return make('acc', 'hand', '계획을 확인해 주세요',
+        '작업을 고치거나 작업마다 맡을 AI를 바꾼 뒤 승인하면, 작업자들이 각자 작업 폴더에서 동시에 시작해요.');
+      if (f.stage === 'GATE2') return make('acc', 'hand', '합칠지 정해 주세요',
+        `작업 ${f.tasks.length}개의 결과를 ${f.integrationBranch}에 합쳐 뒀어요. 합치면 ${f.baseBranch || '기준 브랜치'}에 커밋이 하나 생겨요.`);
+      if (f.stage === 'MERGED') return make('note', 'done', `${f.baseBranch}에 합쳤어요`, '작업자들의 작업 폴더는 남아 있어요. 작업 폴더 화면에서 정리할 수 있어요.');
+      if (f.stage === 'DISCARDED') return make('note', 'x', '합치지 않고 끝냈어요', `브랜치 ${f.integrationBranch || ''}와 작업 폴더는 남아 있어요.`);
+      if (f.stage === 'CANCELLED') return make('note', 'stop', '흐름을 멈췄어요', '띄웠던 터미널은 닫았고, 작업 폴더와 브랜치는 남아 있어요.');
+      return null;
+    }
+
+    // 역할 세션 카드 (계획 담당·검토 담당): 아이콘 + 이름 + 상태 + 마지막 말
+    function roleCard(label, choice, sessionId, text, opts = {}) {
+      const card = el('div', `fcard${opts.cls ? ` ${opts.cls}` : ''}`);
+      const h = el('div', 'fcard-h');
+      const s = sessionId ? sessions.get(sessionId) : null;
+      h.append(s ? agentBadge(s) : choiceIcon(choice), el('span', 'lb', label));
+      if (choice?.model) h.appendChild(el('span', 'sub', choice.model));
+      const r = el('span', 'r');
+      if (s) r.appendChild(button('linkbtn', '세션', () => openSession(s.id, opts.tab), 'arrow'));
+      h.appendChild(r);
+      card.appendChild(h);
+      if (text) card.appendChild(el('div', `say${opts.strong ? ' text' : ''}`, text));
+      return card;
+    }
+
+    // ----- 계획 승인 (Gate 1) -----
+    function g1Draft(f) {
+      const planSig = JSON.stringify(f.plan || {});
+      let d = flowDrafts.get(f.id);
+      if (!d || (d.planSig !== planSig && !d.touched)) {
+        d = {
+          ver: (d?.ver || 0) + 1, planSig, touched: false,
+          tasks: (f.plan?.tasks || []).map((t) => ({
+            title: t.title || '', detail: t.detail || '', files: (t.files || []).join(', '), doneWhen: t.doneWhen || '',
+            agent: { ...workerDefault() }
+          }))
+        };
+        flowDrafts.set(f.id, d);
+      }
+      return d;
+    }
+
+    function gate1Body(f) {
+      const d = g1Draft(f);
+      const overlaps = fileOverlaps(d.tasks);
+      const grid = el('div', 'g-grid');
+      const left = el('div');
+      const h = el('div', 'sec-h', '계획 ');
+      h.appendChild(el('span', 'n', `작업 ${d.tasks.length}`));
+      left.appendChild(h);
+      if (f.plan?.summary) left.appendChild(el('p', 'plan-sum', f.plan.summary));
+      const list = el('div', 'tks');
+      d.tasks.forEach((t, i) => list.appendChild(taskEditor(f, d, i, overlaps[i])));
+      const add = button('tk-add', d.tasks.length >= MAX_FLOW_TASKS ? `작업은 ${MAX_FLOW_TASKS}개까지` : '작업 추가', () => {
+        d.tasks.push({ title: '', detail: '', files: '', doneWhen: '', agent: { ...workerDefault() } });
+        d.touched = true;
+        bumpFlow(f);
+        requestAnimationFrame(() => [...document.querySelectorAll('.tk .ti')].pop()?.focus());
+      }, 'plus');
+      add.disabled = d.tasks.length >= MAX_FLOW_TASKS;
+      list.appendChild(add);
+      left.appendChild(list);
+
+      const side = el('div', 'g-side');
+      const reviewText = f.planReview || (f.planReviewer ? '검토 의견이 아직 없어요.' : null);
+      const flagged = reviewText && !/^\s*문제 없음\s*\.?\s*$/.test(reviewText);
+      side.appendChild(f.planReviewer
+        ? roleCard('계획 검토 의견', f.planReviewer, f.planReviewSession, reviewText, { cls: flagged ? 'acc' : '', strong: true })
+        : roleCard('계획 검토 없음', null, null, '흐름을 시작할 때 계획 검토를 건너뛰기로 했어요.'));
+      const planner = sessions.get(f.plannerSession);
+      side.appendChild(roleCard('계획 담당', f.planner, f.plannerSession, planner?.finalMessage || f.plan?.summary || null));
+      // 의견 보내 다시 짜기
+      const rv = el('div', 'fcard revise');
+      const rh = el('div', 'fcard-h');
+      rh.append(icon('refresh'), el('span', 'lb', '다시 짜게 하기'));
+      const ta = el('textarea');
+      ta.placeholder = '예: 3번은 total.ts를 고치지 말고 부르기만 하게 나눠 줘';
+      ta.value = d.feedback || '';
+      ta.oninput = () => { d.feedback = ta.value; };
+      rv.append(rh, el('div', 'say', '계획 담당의 터미널에 의견을 보내요. 계획을 고치면 다시 검토를 받고 이 화면으로 돌아와요.'), ta,
+        button('btn sm', '의견 보내기', () => reviseGate1(f), 'arrow'));
+      side.appendChild(rv);
+      grid.append(left, side);
+      return grid;
+    }
+
+    function taskEditor(f, d, i, overlap) {
+      const t = d.tasks[i];
+      const touch = () => { d.touched = true; };
+      const card = el('div', `tk${overlap.length ? ' warn' : ''}`);
+      const h = el('div', 'tk-h');
+      const title = el('input', 'ti');
+      title.value = t.title;
+      title.placeholder = '작업 제목';
+      title.oninput = () => { t.title = title.value; touch(); };
+      const x = button('tk-x', null, () => { d.tasks.splice(i, 1); touch(); bumpFlow(f); }, 'x');
+      x.title = '이 작업 빼기';
+      x.setAttribute('aria-label', `${i + 1}번 작업 빼기`);
+      h.append(el('span', 'tk-no', String(i + 1)), title, x);
+      const g = el('div', 'tk-g');
+      const detail = el('textarea');
+      detail.rows = 2;
+      detail.value = t.detail;
+      detail.placeholder = '무엇을 어떻게 할지';
+      detail.oninput = () => { t.detail = detail.value; touch(); };
+      const files = el('input', 'mono');
+      files.value = t.files;
+      files.placeholder = '고칠 파일 (쉼표로 나눠요)';
+      files.oninput = () => { t.files = files.value; touch(); };
+      files.onchange = () => bumpFlow(f); // 겹치는 파일 다시 확인
+      const done = el('input');
+      done.value = t.doneWhen;
+      done.placeholder = '다 됐다고 볼 기준';
+      done.oninput = () => { t.doneWhen = done.value; touch(); };
+      g.append(el('span', 'k', '할 일'), detail, el('span', 'k', '고칠 파일'), files);
+      overlap.forEach(o => {
+        const w = el('div', 'tk-warn');
+        w.append(icon('alert'), `${o.j + 1}번 작업과 같은 파일을 고쳐요`);
+        o.files.forEach(p => w.appendChild(el('span', 'fchip warn', p)));
+        g.appendChild(w);
+      });
+      g.append(el('span', 'k', '다 됐다면'), done, el('span', 'k', '맡을 AI'),
+        agentPicker(t.agent, false, (v) => { t.agent = v; touch(); bumpFlow(f); }));
+      card.append(h, g);
+      return card;
+    }
+
+    function gate1Act(f) {
+      const d = g1Draft(f);
+      const bar = el('div', 'fl-act');
+      const sum = el('div', 'sum');
+      sum.appendChild(el('b', null, `작업 ${d.tasks.length}개`));
+      // 맡을 AI 요약: 아이콘 + 수
+      const counts = new Map();
+      d.tasks.forEach(t => { const k = t.agent?.adapterId; if (k) counts.set(k, (counts.get(k) || 0) + 1); });
+      const ags = el('span', 'ags');
+      counts.forEach((n, id) => ags.append(choiceIcon({ adapterId: id }), `${agentOf(id).name} ${n} `));
+      sum.appendChild(ags);
+      const ov = fileOverlaps(d.tasks).filter(x => x.length).length;
+      if (ov) {
+        const w = el('span', 'warn');
+        w.append(icon('alert'), `같은 파일을 고치는 작업 ${ov}개`);
+        sum.appendChild(w);
+      }
+      const go = button('btn acc', '승인하고 작업 시작', () => approveGate1(f), 'play');
+      go.disabled = !d.tasks.length;
+      bar.append(sum, go);
+      return bar;
+    }
+
+    async function approveGate1(f) {
+      const d = g1Draft(f);
+      const tasks = d.tasks.map(t => ({ title: t.title.trim(), detail: t.detail.trim(), files: splitFiles(t.files), doneWhen: t.doneWhen.trim(), agent: t.agent }));
+      if (!tasks.length) { toast('작업이 하나도 없어요.', true); return; }
+      const empty = tasks.findIndex(t => !t.title);
+      if (empty >= 0) { toast(`${empty + 1}번 작업에 제목을 적어 주세요.`, true); return; }
+      if (fileOverlaps(d.tasks).some(x => x.length)) {
+        const ok = await confirmDialog({
+          title: '같은 파일을 고치는 작업이 있어요',
+          body: '두 작업이 같은 파일을 고치면 합칠 때 충돌이 나서 흐름이 멈출 수 있어요.\n그래도 이대로 시작할까요?',
+          okLabel: '그래도 시작'
+        });
+        if (!ok) return;
+      }
+      try {
+        const updated = await postJson(`/api/flows/${encodeURIComponent(f.id)}/gate1`, 'POST', { decision: 'approve', tasks });
+        flows.set(updated.id, updated);
+        flowDrafts.delete(f.id);
+        writePref('fit.flowWorker', JSON.stringify(tasks[tasks.length - 1].agent));
+        toast(`작업자 ${tasks.length}명이 시작했어요.`);
+        render();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function reviseGate1(f) {
+      const d = g1Draft(f);
+      const feedback = (d.feedback || '').trim();
+      if (!feedback) { toast('계획 담당에게 보낼 의견을 적어 주세요.', true); return; }
+      try {
+        const updated = await postJson(`/api/flows/${encodeURIComponent(f.id)}/gate1`, 'POST', { decision: 'revise', feedback });
+        flows.set(updated.id, updated);
+        flowDrafts.delete(f.id);
+        toast('의견을 계획 담당에게 보냈어요. 계획을 고치면 다시 알려 드릴게요.');
+        render();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    // ----- 계획 세우는 중 · 계획 검토 중 -----
+    function planningBody(f) {
+      const box = el('div', 'g-grid');
+      const left = el('div');
+      left.appendChild(el('div', 'sec-h', '지금 하는 일'));
+      const planner = sessions.get(f.plannerSession);
+      const q = el('div', 'tks');
+      q.appendChild(roleCard('계획 담당', f.planner, f.plannerSession,
+        f.stage === 'PLANNING' ? (planner && lastLog(planner)) || '저장소를 살펴보고 목표를 작업으로 나누는 중이에요.' : planner?.finalMessage || '계획을 세웠어요.',
+        { tab: 'terminal' }));
+      if (f.stage === 'PLAN_REVIEW' && f.planReviewer) {
+        const rs = sessions.get(f.planReviewSession);
+        q.appendChild(roleCard('계획 검토', f.planReviewer, f.planReviewSession, (rs && lastLog(rs)) || '계획을 읽고 빠진 점·부딪힐 곳을 찾는 중이에요.', { tab: 'terminal' }));
+      }
+      left.appendChild(q);
+      const side = el('div', 'g-side');
+      const note = el('div', 'fcard');
+      note.append(el('div', 'fcard-h'), el('div', 'say', '계획이 나오면 "계획 승인"에서 작업을 고치고, 작업마다 맡을 AI를 골라 시작해요. 그동안 다른 일을 해도 돼요. 차례가 오면 홈과 사이드바에 올라와요.'));
+      note.firstChild.append(icon('hand'), el('span', 'lb', '다음은 내 차례예요'));
+      side.appendChild(note);
+      box.append(left, side);
+      return box;
+    }
+
+    // ----- 작업 중 · 합치는 중 -----
+    function workBody(f) {
+      const box = el('div');
+      const st = f.tasks.map(liveStatus);
+      const done = st.filter(x => x === 'UNREAD' || x === 'DONE').length;
+      const needs = st.filter(x => x === 'NEEDS_REVIEW').length;
+      const head = el('div', 'wk-head');
+      const prog = el('span', 'prog');
+      st.forEach(x => prog.appendChild(el('i', x === 'UNREAD' || x === 'DONE' ? 'done' : x === 'NEEDS_REVIEW' ? 'acc' : x === 'FAILED' ? 'fail' : 'work')));
+      head.append(prog, el('span', 't', `작업 ${st.length}개 중 ${done}개 끝남${needs ? ` · ${needs}개가 내 차례` : ''}${f.stage === 'MERGING' ? ' · 결과를 합치는 중' : ''}`));
+      box.appendChild(head);
+      const grid = el('div', 'wk-grid');
+      f.tasks.forEach((t, i) => grid.appendChild(workerCard(t, i)));
+      box.appendChild(grid);
+      box.appendChild(planRecap(f));
+      return box;
+    }
+
+    function workerCard(t, i) {
+      const s = sessions.get(t.sessionId);
+      const st = liveStatus(t);
+      const cls = st === 'NEEDS_REVIEW' ? 'acc' : st === 'FAILED' ? 'fail' : '';
+      const card = el('div', `fcard wk${cls ? ` ${cls}` : ''}`);
+      const h = el('div', 'fcard-h');
+      const chip = { NEEDS_REVIEW: 'acc', FAILED: 'fail', WORKING: 'work', UNREAD: 'ok', DONE: 'ok' }[st] || '';
+      const label = st === 'UNREAD' || st === 'DONE' ? '끝남' : STATUS_LABEL[st] || st;
+      h.append(s ? agentBadge(s) : choiceIcon(t.agent), el('span', 'no', `작업 ${i + 1}`), el('span', 'ttl', t.task.title));
+      const r = el('span', 'r');
+      r.appendChild(el('span', `chip ${chip}`, label));
+      h.appendChild(r);
+      card.appendChild(h);
+      if (st === 'NEEDS_REVIEW') card.appendChild(el('div', 'say acc', s?.attentionReason || '확인이 필요해요'));
+      else if (st === 'FAILED') card.appendChild(el('div', 'say fail', s?.attentionReason || '실패했어요'));
+      else if (st === 'UNREAD' || st === 'DONE') card.appendChild(el('div', 'say', t.summary || s?.finalMessage || '끝났어요'));
+      else card.appendChild(el('div', 'say log', (s && lastLog(s)) || '작업 폴더를 준비하는 중…'));
+      const files = t.changedFiles?.length ? t.changedFiles : t.task.files || [];
+      if (files.length) {
+        const chips = el('div', 'fchips');
+        files.forEach(p => chips.appendChild(el('span', `fchip${t.changedFiles?.length ? ' add' : ''}`, p)));
+        card.appendChild(chips);
+      }
+      if (s) {
+        const foot = el('div', 'wk-f');
+        const terminal = isTerminalSession(s);
+        if (st === 'NEEDS_REVIEW') {
+          foot.appendChild(terminal
+            ? button('btn sm acc', '터미널에서 답하기', () => openSession(s.id, 'terminal'), 'terminal')
+            : button('btn sm acc', '세션에서 답하기', () => openSession(s.id), 'arrow'));
+        } else {
+          foot.appendChild(terminal
+            ? button('btn sm', '터미널', () => openSession(s.id, 'terminal'), 'terminal')
+            : button('btn sm', '세션 열기', () => openSession(s.id), 'arrow'));
+        }
+        if (terminal) foot.appendChild(button('btn sm ghost', '변경 사항', () => openSession(s.id, 'changes'), 'diff'));
+        card.appendChild(foot);
+      }
+      return card;
+    }
+
+    // 작업 중 화면 아래: 승인한 계획 다시 보기
+    function planRecap(f) {
+      const box = el('div', 'fl-more');
+      box.appendChild(el('div', 'sec-h', '승인한 계획'));
+      const grid = el('div', 'g-grid');
+      const card = el('div', 'fcard');
+      if (f.plan?.summary) card.appendChild(el('div', 'say text', f.plan.summary));
+      f.tasks.forEach((t, i) => {
+        const row = el('div', 'say');
+        row.append(`${i + 1}. ${t.task.title}`, t.task.doneWhen ? ` — 기준: ${t.task.doneWhen}` : '');
+        card.appendChild(row);
+      });
+      const side = el('div', 'g-side');
+      side.appendChild(roleCard('계획 담당', f.planner, f.plannerSession, null));
+      if (f.planReviewer) side.appendChild(roleCard('계획 검토', f.planReviewer, f.planReviewSession, f.planReview));
+      grid.append(card, side);
+      box.appendChild(grid);
+      return box;
+    }
+
+    // ----- 합칠지 결정 (Gate 2) -----
+    function mergedList(f) {
+      const card = el('div', 'fcard');
+      f.tasks.forEach((t, i) => {
+        const row = el('div', 'mg-row');
+        const s = sessions.get(t.sessionId);
+        const diffBtn = button('btn sm ghost', '변경 보기', () => openDiffModal(t.sessionId), 'diff');
+        diffBtn.disabled = !t.sessionId;
+        row.append(s ? agentBadge(s) : choiceIcon(t.agent), el('span', 't', `${i + 1}. ${t.task.title}`), diffBtn);
+        if (t.summary) row.appendChild(el('div', 'say', t.summary));
+        if (t.changedFiles?.length) {
+          const chips = el('div', 'fchips');
+          t.changedFiles.forEach(p => chips.appendChild(el('span', 'fchip add', p)));
+          row.appendChild(chips);
+        }
+        card.appendChild(row);
+      });
+      return card;
+    }
+
+    function gate2Body(f) {
+      const grid = el('div', 'g-grid');
+      const left = el('div');
+      const h = el('div', 'sec-h', '합친 결과 ');
+      h.appendChild(el('span', 'n', `작업 ${f.tasks.length} · 파일 ${f.integrationFiles.length}`));
+      left.append(h, mergedList(f));
+      const side = el('div', 'g-side');
+      side.appendChild(f.resultReviewer
+        ? roleCard('결과 검토 의견', f.resultReviewer, f.resultReviewSession, f.resultReview || '검토 의견이 아직 없어요.', { strong: true })
+        : roleCard('결과 검토 없음', null, null, '흐름을 시작할 때 결과 검토를 건너뛰기로 했어요.'));
+      const br = el('div', 'fcard');
+      const bh = el('div', 'fcard-h');
+      bh.append(icon('branch'), el('span', 'lb', '합친 브랜치'), el('span', 'sub mono', f.integrationBranch || ''), flowDiffButton(f));
+      const files = el('div', 'flist2');
+      f.integrationFiles.forEach(p => files.appendChild(el('span', null, p)));
+      br.append(bh, el('div', 'say', `${f.baseBranch || '기준'} @ ${f.baseCommit.slice(0, 7)}에서 시작한 작업들을 차례로 합쳤어요. 충돌은 없었어요.`), files);
+      side.appendChild(br);
+      grid.append(left, side);
+      return grid;
+    }
+
+    function gate2Act(f) {
+      const bar = el('div', 'fl-act');
+      const sum = el('div', 'sum');
+      sum.append(el('b', null, `${f.baseBranch || '기준 브랜치'}에 커밋 1개 · 파일 ${f.integrationFiles.length}개`), `버려도 브랜치 ${f.integrationBranch}는 남아요`);
+      bar.append(sum,
+        button('btn ghost danger', '버리기', () => decideGate2(f, 'discard'), 'trash'),
+        button('btn acc', `${f.baseBranch || '기준 브랜치'}에 합치기`, () => decideGate2(f, 'merge'), 'merge'));
+      return bar;
+    }
+
+    async function decideGate2(f, decision) {
+      const base = f.baseBranch || '기준 브랜치';
+      const ok = await confirmDialog(decision === 'merge'
+        ? { title: `${base}에 합칠까요?`, body: `${f.integrationBranch}의 변경(파일 ${f.integrationFiles.length}개)을 ${base}에 커밋 하나로 합쳐요.\n저장소가 ${base}를 체크아웃하고 있고, 커밋 안 한 변경이 없어야 해요.`, okLabel: '합치기' }
+        : { title: '이 결과를 버릴까요?', body: `${base}에는 아무것도 합치지 않아요.\n브랜치 ${f.integrationBranch}와 작업자들의 작업 폴더는 남아서 나중에 볼 수 있어요.`, okLabel: '버리기', danger: true });
+      if (!ok) return;
+      try {
+        const updated = await postJson(`/api/flows/${encodeURIComponent(f.id)}/gate2`, 'POST', { decision });
+        flows.set(updated.id, updated);
+        toast(decision === 'merge' ? `${base}에 합쳤어요.` : '합치지 않고 끝냈어요. 브랜치는 남아 있어요.');
+        render();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    // 합친 브랜치 전체 변경 (기준 커밋 대비). 작업별 변경은 각 줄의 "변경 보기".
+    function flowDiffButton(f) {
+      const r = el('span', 'r');
+      r.appendChild(button('btn sm', '전체 변경', () => openDiffModal(`flow:${f.id}`, `합친 결과 · ${f.integrationBranch}`), 'diff'));
+      return r;
+    }
+
+    // ----- 결과 검토 중 · 끝난 흐름 -----
+    function resultBody(f) {
+      const grid = el('div', 'g-grid');
+      const left = el('div');
+      if (f.tasks.length) {
+        const h = el('div', 'sec-h', f.integrationBranch ? '합친 결과 ' : '작업 ');
+        h.appendChild(el('span', 'n', `작업 ${f.tasks.length}${f.integrationFiles.length ? ` · 파일 ${f.integrationFiles.length}` : ''}`));
+        left.append(h, mergedList(f));
+      } else {
+        left.appendChild(el('div', 'card empty-card', '작업을 시작하기 전에 멈춘 흐름이에요.'));
+      }
+      const side = el('div', 'g-side');
+      if (f.resultReviewer) {
+        const rs = sessions.get(f.resultReviewSession);
+        side.appendChild(roleCard(f.stage === 'RESULT_REVIEW' ? '결과 검토 중' : '결과 검토 의견', f.resultReviewer, f.resultReviewSession,
+          f.resultReview || (rs && lastLog(rs)) || '합친 결과를 읽는 중이에요.', { strong: Boolean(f.resultReview) }));
+      }
+      if (f.integrationBranch) {
+        const br = el('div', 'fcard');
+        const bh = el('div', 'fcard-h');
+        bh.append(icon('branch'), el('span', 'lb', '합친 브랜치'), el('span', 'sub mono', f.integrationBranch), flowDiffButton(f));
+        br.appendChild(bh);
+        side.appendChild(br);
+      }
+      grid.append(left, side);
+      return grid;
+    }
+
+    async function cancelFlow(f) {
+      const ok = await confirmDialog({
+        title: '흐름을 멈출까요?',
+        body: '이 흐름이 띄운 터미널을 모두 닫아요. 작업 폴더와 브랜치, 지금까지 바꾼 파일은 그대로 남아요.',
+        okLabel: '멈추기'
+      });
+      if (!ok) return;
+      try {
+        const updated = await postJson(`/api/flows/${encodeURIComponent(f.id)}/cancel`, 'POST');
+        flows.set(updated.id, updated);
+        render();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    // ----- 새 흐름 -----
+    function initNewFlow() {
+      if (!nf.planner) nf.planner = flowDefaults.planner || { adapterId: flowAdapters()[0]?.id, model: null };
+      if (nf.planReviewer === undefined) nf.planReviewer = flowDefaults.planReviewer ?? null;
+      if (nf.resultReviewer === undefined) nf.resultReviewer = flowDefaults.resultReviewer ?? null;
+      if (!nf.worker) nf.worker = workerDefault();
+      if (!projectById(nf.projectId)) nf.projectId = currentProject()?.id || null;
+    }
+
+    function newFlowPage() {
+      initNewFlow();
+      const page = el('div', 'page');
+      const box = el('div', 'nf');
+      const hello = el('div', 'hello');
+      hello.append(el('div', 'd', '새 흐름'), el('h1', null, '무엇을 여럿이 나눠서 할까요?'),
+        el('p', null, '목표를 적으면 계획 담당이 작업으로 나눠요. 작업자들은 작업마다 따로 작업 폴더에서 동시에 일해요.'));
+      box.appendChild(hello);
+
+      const comp = el('div', 'composer');
+      const ta = el('textarea');
+      ta.placeholder = '예: 장바구니에 쿠폰 적용 기능 추가 — 서버 검증, 할인 계산, 입력 화면까지';
+      ta.value = nf.goal;
+      ta.oninput = () => { nf.goal = ta.value; };
+      ta.onkeydown = (e) => { if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); startFlow(); } };
+      const row = el('div', 'c-row');
+      const ps = el('select');
+      ps.title = '프로젝트';
+      projects.list.forEach(p => ps.appendChild(opt(p.id, p.name)));
+      ps.value = nf.projectId || '';
+      ps.onchange = () => { nf.projectId = ps.value; };
+      row.append(enhanceSelect(ps), el('span', 'c-hint muted', '이 저장소의 지금 HEAD에서 모든 작업 폴더를 만들어요'));
+      comp.append(ta, row);
+      box.appendChild(comp);
+
+      box.appendChild(flowSteps({ stage: 'PREVIEW', planner: nf.planner, planReviewer: nf.planReviewer, resultReviewer: nf.resultReviewer, worker: nf.worker, tasks: [] }));
+
+      const rh = el('div', 'sec-h', '역할 ');
+      rh.appendChild(el('span', 'n', '역할마다 맡을 AI를 골라요'));
+      rh.style.marginTop = '22px';
+      box.appendChild(rh);
+      const roles = el('div', 'roles');
+      const role = (no, title, desc, value, allowNone, set, optional) => {
+        const card = el('div', 'role');
+        const h = el('div', 'role-h');
+        h.append(el('span', 'tk-no', String(no)), title);
+        if (optional) h.appendChild(el('span', 'opt', optional));
+        card.append(h, el('p', null, desc), agentPicker(value, allowNone, (v) => { set(v); nf.ver++; renderMain(); }));
+        roles.appendChild(card);
+      };
+      role(1, '계획 담당', '저장소를 읽고 목표를 작업 1~4개로 나눠요. 코드는 고치지 않아요.', nf.planner, false, v => { nf.planner = v; });
+      role(2, '계획 검토', '나눈 계획에서 빠진 점, 같은 파일을 고쳐 부딪힐 곳을 짚어요.', nf.planReviewer, true, v => { nf.planReviewer = v; }, '건너뛸 수 있어요');
+      role(3, '작업자', '계획 승인 때 작업마다 따로 골라요. 여기서 고른 AI로 미리 채워 둬요.', nf.worker, false, v => { nf.worker = v; }, '작업마다');
+      role(4, '결과 검토', '작업자들의 결과를 합친 뒤 버그·빠진 점을 봐요.', nf.resultReviewer, true, v => { nf.resultReviewer = v; }, '건너뛸 수 있어요');
+      box.appendChild(roles);
+
+      const note = el('div', 'gates-note');
+      const tx = el('div');
+      tx.append(el('b', null, '사람이 정하는 곳은 두 군데예요. '), '계획 승인(작업 나누기·맡길 AI 확인)과 합칠지 결정(결과를 기준 브랜치에 넣을지). 그 사이는 에이전트들이 알아서 해요.');
+      note.append(icon('hand'), tx);
+      box.appendChild(note);
+
+      const foot = el('div', 'nf-foot');
+      foot.append(el('span', 'note', '마지막에 고른 AI를 기억해 다음 흐름에 미리 채워요.'),
+        el('span', 'kbd', 'Ctrl Enter'), button('btn acc', '흐름 시작', startFlow, 'play'));
+      box.appendChild(foot);
+      page.appendChild(box);
+      return page;
+    }
+
+    async function startFlow() {
+      const goal = nf.goal.trim();
+      if (!goal) { toast('목표를 먼저 적어 주세요.', true); return; }
+      try {
+        const f = await postJson('/api/flows', 'POST', {
+          goal, projectId: nf.projectId, planner: nf.planner, planReviewer: nf.planReviewer, resultReviewer: nf.resultReviewer
+        });
+        writePref('fit.flowWorker', JSON.stringify(nf.worker));
+        flows.set(f.id, f);
+        nf.goal = '';
+        openFlow(f.id);
+      } catch (e) { toast(e.message, true); }
+    }
+
+
+    function flowRow(f) {
+      const row = button(`row flow${ui.view === 'flow' && ui.flowId === f.id ? ' sel' : ''}`, null, () => openFlow(f.id));
+      const line = flowLine(f);
+      row.append(flowBadge(f), el('span', 't', f.goal), el('span', 'tm', ago(f.updatedAt)), el('span', `sb ${line.cls}`, line.text));
+      row.title = `흐름 · ${f.goal}`;
+      return row;
+    }
+
+    function flowDecisionCard(f) {
+      const card = el('div', 'dcard acc');
+      const h = el('div', 'dc-h');
+      h.append(flowBadge(f), el('span', 'ttl', f.goal), el('span', 'chip acc', f.stage === 'GATE1' ? '계획 승인' : '합칠지 결정'), el('span', 'tm', agoText(f.updatedAt)));
+      const why = el('div', 'flow-why');
+      if (f.stage === 'GATE1') {
+        const n = f.plan?.tasks?.length || 0;
+        const review = (f.planReview || '').trim();
+        const flagged = review && !/^문제 없음/.test(review);
+        why.append(`계획 담당이 작업 ${n}개로 나눴어요.${f.planReviewer ? (flagged ? ' 검토 담당이 짚은 점이 있어요.' : ' 검토는 문제 없대요.') : ''}`);
+        const ov = fileOverlaps((f.plan?.tasks || []).map(t => ({ files: (t.files || []).join(',') })));
+        const first = ov.findIndex(x => x.length);
+        if (first >= 0) why.appendChild(el('span', 'warn', `${first + 1}번과 ${ov[first][0].j + 1}번 작업이 같은 파일(${ov[first][0].files[0]})을 고쳐요`));
+      } else {
+        why.append(`작업 ${f.tasks.length}개를 ${f.integrationBranch}에 합쳤어요 · 파일 ${f.integrationFiles.length}개. ${f.baseBranch || '기준 브랜치'}에 합칠지 정해 주세요.`);
+        const first = (f.resultReview || '').split('\n')[0];
+        if (first) why.appendChild(el('span', null, `결과 검토: ${first}`));
+      }
+      const foot = el('div', 'dc-f');
+      const meta = el('span', 'meta');
+      meta.append(el('span', null, `흐름 · ${projectById(f.projectId)?.name || f.projectId}`));
+      const ags = el('span', 'ags');
+      [f.planner, f.planReviewer, ...(f.tasks || []).map(t => t.agent), f.resultReviewer].filter(Boolean).slice(0, 6).forEach(a => ags.appendChild(choiceIcon(a)));
+      meta.appendChild(ags);
+      foot.append(meta, button('btn sm acc', f.stage === 'GATE1' ? '계획 보기' : '결과 보기', () => openFlow(f.id), 'arrow'));
+      card.append(h, why, foot);
+      return card;
     }
 
     // ================= 터미널 =================
@@ -2107,6 +3259,11 @@
       nb.append(icon('plus'), '새 세션', el('span', 'kbd', 'Ctrl N'));
       nb.onclick = openComposer;
       C.moreBtn.append(icon('sliders'), '세부 설정');
+      // 큰 일은 흐름으로: 쓰던 글을 목표로 들고 새 흐름 화면으로 간다 (흐름을 지원하는 서버에서만 보인다)
+      C.flowBtn = $('flowBtn');
+      C.flowBtn.append(icon('flow'), '흐름으로 나눠 맡기기');
+      C.flowBtn.title = '여러 에이전트가 계획 → 작업 → 검토로 나눠서 해요';
+      C.flowBtn.onclick = () => openNewFlow(C.prompt.value.trim());
       C.moreBtn.onclick = () => { C.more.hidden = !C.more.hidden; };
       C.start.onclick = startSession;
       C.adapter.onchange = renderModelOptions;
