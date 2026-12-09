@@ -346,6 +346,7 @@ fn hook을_따라_작업_중_확인_필요_안_읽음_완료가_차례로_바뀐
             prompt: Some("쇼핑몰 만들어 줘".into()),
             autonomy_level: None,
             notification_level: None,
+            workspace: None,
         })
         .unwrap()
         .id;

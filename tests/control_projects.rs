@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use fit::control::adapter::{AgentAdapter, TerminalAgentAdapter};
-use fit::control::model::SessionStatus;
+use fit::control::model::{SessionStatus, WorkspaceKind};
 use fit::control::projects::{ProjectError, ProjectRegistry};
 use fit::control::session_manager::{NewSession, SessionManager, noop_broadcaster};
 use fit::control::terminal::{TerminalRegistry, TerminalSpec};
@@ -211,6 +211,7 @@ fn start(manager: &SessionManager, project: Option<&str>) -> String {
             project_id: project.map(str::to_string),
             base_ref: None,
             prompt: Some("프로젝트 테스트".into()),
+            workspace: Some(WorkspaceKind::Worktree),
             ..Default::default()
         })
         .unwrap()

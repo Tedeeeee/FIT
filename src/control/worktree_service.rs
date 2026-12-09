@@ -135,20 +135,28 @@ impl WorktreeService {
             .into_iter()
             .map(|ChangedFile { status, path }| FileChange { status, path })
             .collect();
-        let mut diff = manager.diff(&worktree).map_err(WorktreeError::Failed)?;
-        let truncated = diff.len() > DIFF_LIMIT;
-        if truncated {
-            let mut cut = DIFF_LIMIT;
-            while !diff.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            diff.truncate(cut);
+        let diff = manager.diff(&worktree).map_err(WorktreeError::Failed)?;
+        Ok(limited(files, diff))
+    }
+
+    /// 원본 폴더 세션의 바뀐 것: 시작 커밋(`base_commit`) 이후 그 폴더의 변경 전부.
+    pub fn original_diff(
+        path: &std::path::Path,
+        base_commit: &str,
+    ) -> Result<WorktreeDiff, WorktreeError> {
+        if !path.is_dir() {
+            return Err(WorktreeError::NotFound(format!(
+                "원본 폴더를 찾을 수 없습니다: {}",
+                path.display()
+            )));
         }
-        Ok(WorktreeDiff {
-            files,
-            diff,
-            truncated,
-        })
+        let (files, diff) = crate::control::worktree::changes_since(path, base_commit)
+            .map_err(WorktreeError::Failed)?;
+        let files = files
+            .into_iter()
+            .map(|ChangedFile { status, path }| FileChange { status, path })
+            .collect();
+        Ok(limited(files, diff))
     }
 
     /// 커밋 안 한 변경을 브랜치에 커밋하고 폴더만 지운다.
@@ -257,5 +265,22 @@ impl WorktreeService {
         self.terminals
             .get(session_id)
             .is_some_and(|t| t.exit_code().is_none())
+    }
+}
+
+/// diff가 너무 길면 [`DIFF_LIMIT`]에서 자른다 (글자 경계에서).
+fn limited(files: Vec<FileChange>, mut diff: String) -> WorktreeDiff {
+    let truncated = diff.len() > DIFF_LIMIT;
+    if truncated {
+        let mut cut = DIFF_LIMIT;
+        while !diff.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        diff.truncate(cut);
+    }
+    WorktreeDiff {
+        files,
+        diff,
+        truncated,
     }
 }

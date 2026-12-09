@@ -14,9 +14,10 @@ use std::thread;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use super::adapter::{AdapterRun, AgentAdapter};
+use super::adapter::{AdapterRun, AgentAdapter, WorkspaceInfo};
 use super::model::{
     AutonomyLevel, NotificationLevel, SessionLogEntry, SessionSnapshot, SessionStatus,
+    WorkspaceKind,
 };
 use super::state_machine;
 use crate::harness::agent_loop::{AgentLoopResult, LoopStatus};
@@ -73,6 +74,9 @@ pub struct NewSession {
     pub prompt: Option<String>,
     pub autonomy_level: Option<AutonomyLevel>,
     pub notification_level: Option<NotificationLevel>,
+    /// 원본 폴더에서 바로(`ORIGINAL`) / 세션 전용 작업 폴더(`WORKTREE`).
+    /// 비우면 시작점(`baseRef`)을 준 요청(오케스트레이션)은 작업 폴더, 그 밖은 원본.
+    pub workspace: Option<WorkspaceKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -163,6 +167,32 @@ impl SessionManager {
             .base_ref
             .map(|r| r.trim().to_string())
             .filter(|r| !r.is_empty());
+        session.workspace = request.workspace.unwrap_or(if session.base_ref.is_some() {
+            WorkspaceKind::Worktree
+        } else {
+            WorkspaceKind::Original
+        });
+        if session.workspace == WorkspaceKind::Original && adapter.is_terminal() {
+            let busy: Vec<String> = self
+                .lock_sessions()
+                .values()
+                .filter(|other| {
+                    other.workspace == WorkspaceKind::Original
+                        && other.project_id == session.project_id
+                        && other.running.load(Ordering::SeqCst)
+                })
+                .map(|other| other.title.clone())
+                .collect();
+            if !busy.is_empty() {
+                session.note(
+                    "SharedOriginal",
+                    &format!(
+                        "같은 원본 폴더에서 이미 돌고 있는 세션이 있어요 ({}). 같은 파일을 고치면 서로 덮어쓸 수 있어요.",
+                        busy.join(", ")
+                    ),
+                );
+            }
+        }
         let managed = Arc::new(session);
         self.lock_sessions().insert(id, managed.clone());
         let initial = managed.snapshot();
@@ -217,7 +247,11 @@ impl SessionManager {
                 "터미널이 아직 돌고 있습니다. 끝난 뒤에 이어 갈 수 있습니다.".to_string(),
             ));
         }
-        if let Err(reason) = adapter.prepare_resume(&managed.id, managed.project_id.as_deref()) {
+        if let Err(reason) = adapter.prepare_resume(
+            &managed.id,
+            managed.project_id.as_deref(),
+            managed.workspace,
+        ) {
             managed.running.store(false, Ordering::SeqCst);
             return Err(SessionError::BadRequest(reason));
         }
@@ -225,6 +259,26 @@ impl SessionManager {
         safe_broadcast(&self.broadcaster, &resumed);
         self.spawn_run(managed, adapter, true);
         Ok(resumed)
+    }
+
+    /// hook으로 알게 된 CLI 대화 ID를 세션에 남긴다 (이어 가기가 같은 대화를 연다). 바뀌었을 때만 알린다.
+    pub fn link_conversation(&self, id: &str, conversation_id: &str) {
+        let conversation_id = conversation_id.trim();
+        if conversation_id.is_empty() {
+            return;
+        }
+        let Ok(managed) = self.require(id) else {
+            return;
+        };
+        let snapshot = {
+            let mut state = managed.lock();
+            if state.conversation_id.as_deref() == Some(conversation_id) {
+                return;
+            }
+            state.conversation_id = Some(conversation_id.to_string());
+            managed.snapshot_of(&state)
+        };
+        safe_broadcast(&self.broadcaster, &snapshot);
     }
 
     /// 끝난 세션을 목록에서 뺀다. 작업 폴더와 브랜치는 그대로 남는다 (작업 폴더 화면에서 정리).
@@ -363,6 +417,28 @@ fn run_adapter(
         let snapshot = listener_session.on_event(event);
         safe_broadcast(&listener_broadcaster, &snapshot);
     };
+    let workspace_session = managed.clone();
+    let workspace_broadcaster = broadcaster.clone();
+    let on_workspace = move |info: WorkspaceInfo| {
+        let snapshot = {
+            let mut state = workspace_session.lock();
+            state.workspace_path = Some(info.path.to_string_lossy().into_owned());
+            state.branch = info.branch;
+            // 이어 가기면 처음 시작할 때의 커밋을 그대로 둔다 (그 뒤 바뀐 것 전부가 이 세션의 변경).
+            if state.base_commit.is_none() {
+                state.base_commit = Some(info.base_commit);
+            }
+            workspace_session.snapshot_of(&state)
+        };
+        safe_broadcast(&workspace_broadcaster, &snapshot);
+    };
+    let (workspace_path, conversation_id) = {
+        let state = managed.lock();
+        (
+            state.workspace_path.as_ref().map(std::path::PathBuf::from),
+            state.conversation_id.clone(),
+        )
+    };
     let run = AdapterRun {
         session_id: managed.id.clone(),
         project_id: managed.project_id.clone(),
@@ -373,6 +449,10 @@ fn run_adapter(
         autonomy_level: managed.lock().autonomy_level,
         listener: Arc::new(listener),
         cancel: managed.cancel.clone(),
+        workspace: managed.workspace,
+        workspace_path,
+        conversation_id,
+        on_workspace: Arc::new(on_workspace),
     };
     let final_snapshot = match catch_panic(|| adapter.execute(run)) {
         Ok(Ok(result)) => managed.reconcile(&result),
@@ -421,6 +501,7 @@ struct ManagedSession {
     adapter_id: String,
     project_id: Option<String>,
     base_ref: Option<String>,
+    workspace: WorkspaceKind,
     model: Option<String>,
     prompt: String,
     created_at: Timestamp,
@@ -438,6 +519,10 @@ struct SessionState {
     final_message: Option<String>,
     updated_at: Timestamp,
     logs: Vec<SessionLogEntry>,
+    workspace_path: Option<String>,
+    branch: Option<String>,
+    base_commit: Option<String>,
+    conversation_id: Option<String>,
 }
 
 impl ManagedSession {
@@ -459,6 +544,7 @@ impl ManagedSession {
             adapter_id,
             project_id,
             base_ref: None,
+            workspace: WorkspaceKind::Worktree,
             model,
             prompt,
             created_at: now,
@@ -472,6 +558,10 @@ impl ManagedSession {
                 final_message: None,
                 updated_at: now,
                 logs: Vec::new(),
+                workspace_path: None,
+                branch: None,
+                base_commit: None,
+                conversation_id: None,
             }),
         }
     }
@@ -500,6 +590,7 @@ impl ManagedSession {
             adapter_id: saved.adapter_id,
             project_id: saved.project_id,
             base_ref: None,
+            workspace: saved.workspace,
             model: saved.model,
             prompt: saved.prompt,
             created_at: saved.created_at,
@@ -513,6 +604,10 @@ impl ManagedSession {
                 final_message: saved.final_message,
                 updated_at,
                 logs,
+                workspace_path: saved.workspace_path,
+                branch: saved.branch,
+                base_commit: saved.base_commit,
+                conversation_id: saved.conversation_id,
             }),
         }
     }
@@ -533,6 +628,17 @@ impl ManagedSession {
             timestamp: at,
         });
         self.snapshot_of(&state)
+    }
+
+    /// 시작 전 세션 기록에 알림 한 줄을 남긴다 (오류 아님).
+    fn note(&mut self, event_type: &str, summary: &str) {
+        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        state.logs.push(SessionLogEntry {
+            event_type: event_type.into(),
+            summary: summary.into(),
+            is_error: false,
+            timestamp: Utc::now(),
+        });
     }
 
     fn lock(&self) -> MutexGuard<'_, SessionState> {
@@ -563,6 +669,11 @@ impl ManagedSession {
             created_at: self.created_at,
             updated_at: state.updated_at,
             logs: state.logs.clone(),
+            workspace: self.workspace,
+            workspace_path: state.workspace_path.clone(),
+            branch: state.branch.clone(),
+            base_commit: state.base_commit.clone(),
+            conversation_id: state.conversation_id.clone(),
         }
     }
 

@@ -131,6 +131,7 @@ fn request(adapter_id: &str, model: Option<&str>, title: Option<&str>, prompt: &
         prompt: Some(prompt.to_string()),
         autonomy_level: None,
         notification_level: None,
+        workspace: None,
     }
 }
 

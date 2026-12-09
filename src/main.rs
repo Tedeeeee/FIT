@@ -140,9 +140,20 @@ fn run_hook(args: &[String]) {
 /// - 입력을 못 읽으면 `{}` (agy는 hook 오류면 그냥 진행한다).
 fn run_agy_hook(args: &[String]) {
     use fit::control::guard::GuardDecision;
-    use fit::control::hooks::{GUARD_BLOCKED_EVENT, agy_to_claude, forward_hook};
+    use fit::control::hooks::{
+        AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE, GUARD_BLOCKED_EVENT, agy_to_claude,
+        forward_hook,
+    };
     use std::io::Read;
-    let (Some(worktree), Some(url), Some(token)) = (args.first(), args.get(1), args.get(2)) else {
+    // 세션 정보는 인자 또는 FIT가 agy에 넣은 환경값. 둘 다 없으면 FIT가 띄운 agy가 아니다.
+    let from_env = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+    let (Some(worktree), Some(url), Some(token)) = (
+        args.first()
+            .cloned()
+            .or_else(|| from_env(AGY_ENV_WORKSPACE)),
+        args.get(1).cloned().or_else(|| from_env(AGY_ENV_URL)),
+        args.get(2).cloned().or_else(|| from_env(AGY_ENV_TOKEN)),
+    ) else {
         println!("{{}}");
         return;
     };
@@ -156,7 +167,7 @@ fn run_agy_hook(args: &[String]) {
         return;
     };
     let forward = |payload: &serde_json::Value| {
-        let _ = forward_hook(url, token, payload.to_string().as_bytes());
+        let _ = forward_hook(&url, &token, payload.to_string().as_bytes());
     };
     if claude["hook_event_name"] != "PreToolUse" {
         println!("{{}}");
@@ -169,7 +180,7 @@ fn run_agy_hook(args: &[String]) {
             serde_json::json!({ "decision": decision, "reason": reason })
         );
     };
-    match fit::control::guard::decide(&claude, std::path::Path::new(worktree)) {
+    match fit::control::guard::decide(&claude, std::path::Path::new(&worktree)) {
         GuardDecision::Pass => reply("allow", ""),
         GuardDecision::Block(reason) => {
             reply("deny", &reason);

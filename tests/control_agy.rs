@@ -36,8 +36,13 @@ fn agy는_모델과_첫_프롬프트를_대화형으로_넘기고_이어_가기�
     );
     assert_eq!(agy_args(None, "일"), vec!["-i", "일"]);
     assert_eq!(
-        agy_resume_args(Some("gemini-4-neon-low")),
+        agy_resume_args(Some("gemini-4-neon-low"), None),
         vec!["--continue", "--model", "gemini-4-neon-low"]
+    );
+    assert_eq!(
+        agy_resume_args(None, Some("conv-1")),
+        vec!["--conversation", "conv-1"],
+        "대화 ID를 알면 그 대화를 연다 (원본 폴더는 여러 세션이 같이 쓴다)"
     );
 }
 
@@ -48,12 +53,7 @@ fn hook_파일은_fit_묶음만_더하고_원래_있던_hook은_남긴다() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, r#"{"lint": {"Stop": [{"command": "lint.cmd"}]}}"#).unwrap();
 
-    let spec = agy_hook_spec(
-        Path::new(r"C:\Program Files\fit\fit.exe"),
-        "http://127.0.0.1:8080/api/hooks/sess-1",
-        "tok",
-        Path::new(r"C:\wt\sess-1"),
-    );
+    let spec = agy_hook_spec(Path::new(r"C:\Program Files\fit\fit.exe"));
     write_agy_hooks(dir.path(), spec).unwrap();
     let written: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert!(written["lint"].is_object(), "저장소의 hook은 그대로");
@@ -66,9 +66,8 @@ fn hook_파일은_fit_묶음만_더하고_원래_있던_hook은_남긴다() {
     }
     let command = fit["Stop"][0]["command"].as_str().unwrap();
     assert_eq!(
-        command,
-        r#""C:\Program Files\fit\fit.exe" agy-hook "C:\wt\sess-1" "http://127.0.0.1:8080/api/hooks/sess-1" "tok""#,
-        "바깥은 agy가 감싸므로 인자만 따옴표로"
+        command, r#""C:\Program Files\fit\fit.exe" agy-hook"#,
+        "세션 정보는 환경값으로 넘겨 파일 하나를 여러 세션이 같이 쓴다. 바깥은 agy가 감싸므로 경로만 따옴표로"
     );
 }
 
@@ -291,8 +290,8 @@ fn 작업_폴더를_agy_신뢰_목록에_넣고_지워진_fit_작업_폴더는_�
     )
     .unwrap();
 
-    trust_agy_workspace(&settings, &new).unwrap();
-    trust_agy_workspace(&settings, &new).unwrap();
+    trust_agy_workspace(&settings, &new, Some(&worktrees)).unwrap();
+    trust_agy_workspace(&settings, &new, Some(&worktrees)).unwrap();
     let text = fs::read_to_string(&settings).unwrap();
     let written: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
@@ -316,11 +315,11 @@ fn agy_설정_파일이_json이_아니면_건드리지_않는다() {
     let dir = TempDir::new().unwrap();
     let settings = dir.path().join("settings.json");
     fs::write(&settings, "// 주석 { 깨진").unwrap();
-    assert!(trust_agy_workspace(&settings, &dir.path().join("wt")).is_err());
+    assert!(trust_agy_workspace(&settings, &dir.path().join("wt"), None).is_err());
     assert_eq!(fs::read_to_string(&settings).unwrap(), "// 주석 { 깨진");
 
     let fresh = dir.path().join("new").join("settings.json");
-    trust_agy_workspace(&fresh, &dir.path().join("wt")).unwrap();
+    trust_agy_workspace(&fresh, &dir.path().join("wt"), None).unwrap();
     let written: Value = serde_json::from_str(&fs::read_to_string(&fresh).unwrap()).unwrap();
     assert_eq!(written["trustedWorkspaces"].as_array().unwrap().len(), 1);
 }

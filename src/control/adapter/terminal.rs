@@ -14,10 +14,12 @@ use std::sync::Arc;
 
 use chrono::Utc;
 
-use super::{AdapterRun, AgentAdapter};
+use super::{AdapterRun, AgentAdapter, WorkspaceInfo};
 use crate::control::hooks::{
-    AGY_HOOKS_FILE, AGY_HOOKS_NAME, HookRegistry, agy_hook_spec, codex_hook_args,
+    AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE, AGY_HOOKS_FILE, AGY_HOOKS_NAME, HookRegistry,
+    agy_hook_spec, codex_hook_args,
 };
+use crate::control::model::WorkspaceKind;
 use crate::control::projects::ProjectRegistry;
 use crate::control::terminal::{Terminal, TerminalOutcome, TerminalRegistry, TerminalSpec};
 use crate::control::worktree::{Worktree, WorktreeManager};
@@ -148,7 +150,7 @@ impl TerminalAgentAdapter {
         .with_resume(move |run, worktree| {
             TerminalSpec::new(
                 &resume_executable,
-                claude_resume_args(run.model.as_deref()),
+                claude_resume_args(run.model.as_deref(), run.conversation_id.as_deref()),
                 worktree.path.clone(),
             )
         })
@@ -182,7 +184,10 @@ impl TerminalAgentAdapter {
         .with_resume(move |run, worktree| {
             let (program, mut args) = npm_shim_target(&resume_executable, CODEX_NPM_SCRIPT)
                 .unwrap_or_else(|| (resume_executable.clone(), Vec::new()));
-            args.extend(codex_resume_args(run.model.as_deref()));
+            args.extend(codex_resume_args(
+                run.model.as_deref(),
+                run.conversation_id.as_deref(),
+            ));
             TerminalSpec::new(&program, args, worktree.path.clone())
         })
     }
@@ -217,7 +222,7 @@ impl TerminalAgentAdapter {
         .with_resume(move |run, worktree| {
             TerminalSpec::new(
                 &resume_executable,
-                agy_resume_args(run.model.as_deref()),
+                agy_resume_args(run.model.as_deref(), run.conversation_id.as_deref()),
                 worktree.path.clone(),
             )
         })
@@ -236,9 +241,12 @@ pub fn agy_args(model: Option<&str>, prompt: &str) -> Vec<String> {
     args
 }
 
-/// `agy --continue [--model <모델>]`: 지금 폴더의 가장 최근 대화를 이어 간다.
-pub fn agy_resume_args(model: Option<&str>) -> Vec<String> {
-    let mut args = vec!["--continue".to_string()];
+/// `agy --conversation <대화ID> [--model <모델>]`. 대화 ID를 모르면 `--continue`(지금 폴더의 가장 최근 대화).
+pub fn agy_resume_args(model: Option<&str>, conversation: Option<&str>) -> Vec<String> {
+    let mut args = match conversation.filter(|c| !c.trim().is_empty()) {
+        Some(id) => vec!["--conversation".to_string(), id.to_string()],
+        None => vec!["--continue".to_string()],
+    };
     if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
         args.push("--model".to_string());
         args.push(model.to_string());
@@ -262,9 +270,13 @@ static AGY_SETTINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 작업 폴더를 agy 신뢰 폴더(`trustedWorkspaces`)에 넣는다 — 사람이 신뢰 질문에 "Yes"를 누를 때 agy가 하는 일과 같다.
 /// - agy 신뢰는 하위 폴더에 이어지지 않아(홈을 신뢰해도 새 작업 폴더마다 묻는다) 세션마다 넣는다.
-/// - 같은 프로젝트의 FIT 작업 폴더(`<작업 폴더 상위>` 아래) 중 이미 지워진 것은 이때 목록에서 뺀다.
+/// - FIT 작업 폴더 보관 폴더(`managed`) 바로 아래 항목 중 이미 지워진 것은 이때 목록에서 뺀다 (다른 항목은 그대로).
 /// - 다른 설정은 순서까지 그대로 두고, 임시 파일에 쓴 뒤 바꿔 끼운다. 파일이 JSON이 아니면 건드리지 않는다.
-pub fn trust_agy_workspace(settings: &Path, worktree: &Path) -> Result<(), String> {
+pub fn trust_agy_workspace(
+    settings: &Path,
+    worktree: &Path,
+    managed: Option<&Path>,
+) -> Result<(), String> {
     let _guard = AGY_SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut root = match std::fs::read_to_string(settings) {
         Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
@@ -275,7 +287,6 @@ pub fn trust_agy_workspace(settings: &Path, worktree: &Path) -> Result<(), Strin
         Err(e) => return Err(format!("agy 설정 파일을 읽지 못했습니다: {e}")),
     };
     let target = worktree.to_string_lossy().into_owned();
-    let managed = worktree.parent().map(Path::to_path_buf);
     let list: Vec<serde_json::Value> = root["trustedWorkspaces"]
         .as_array()
         .cloned()
@@ -286,9 +297,7 @@ pub fn trust_agy_workspace(settings: &Path, worktree: &Path) -> Result<(), Strin
             let Some(path) = entry.as_str() else {
                 return true;
             };
-            let stale = managed
-                .as_deref()
-                .is_some_and(|dir| Path::new(path).parent() == Some(dir))
+            let stale = managed.is_some_and(|dir| Path::new(path).parent() == Some(dir))
                 && !Path::new(path).exists();
             !stale && !path.eq_ignore_ascii_case(&target)
         })
@@ -320,6 +329,9 @@ pub fn write_agy_hooks(worktree: &Path, spec: serde_json::Value) -> Result<(), S
     let text = serde_json::to_string_pretty(&hooks).map_err(|e| e.to_string())?;
     std::fs::write(&path, text).map_err(|e| format!("hook 파일을 쓰지 못했습니다: {e}"))
 }
+
+/// CLI에 붙일 hook 실행 옵션과 환경값.
+type HookLaunch = (Vec<String>, Vec<(String, String)>);
 
 /// 시작 질문을 지켜보는 시간.
 const STARTUP_WATCH: std::time::Duration = std::time::Duration::from_secs(120);
@@ -423,10 +435,16 @@ pub fn codex_args(model: Option<&str>, prompt: &str) -> Vec<String> {
     args
 }
 
-/// `codex resume --last [-m <모델>]`: 지금 폴더(세션 worktree)의 가장 최근 대화를 이어 간다.
+/// `codex resume <대화ID> [-m <모델>]`. 대화 ID를 모르면 `resume --last`(지금 폴더의 가장 최근 대화).
 /// 프롬프트 구분자(`--`)가 없어서 hook 옵션은 맨 뒤에 붙는다.
-pub fn codex_resume_args(model: Option<&str>) -> Vec<String> {
-    let mut args = vec!["resume".to_string(), "--last".to_string()];
+pub fn codex_resume_args(model: Option<&str>, conversation: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "resume".to_string(),
+        conversation
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or("--last")
+            .to_string(),
+    ];
     if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
         args.push("-m".to_string());
         args.push(model.to_string());
@@ -434,9 +452,13 @@ pub fn codex_resume_args(model: Option<&str>) -> Vec<String> {
     args
 }
 
-/// `claude --continue [--model <모델>]`: 지금 폴더(세션 worktree)의 가장 최근 대화를 이어 간다.
-pub fn claude_resume_args(model: Option<&str>) -> Vec<String> {
-    let mut args = vec!["--continue".to_string()];
+/// `claude --resume <대화ID> [--model <모델>]`. 대화 ID를 모르면 `--continue`(지금 폴더의 가장 최근 대화).
+/// 원본 폴더는 여러 세션이 같이 쓰므로 "가장 최근 대화"가 다른 세션 것일 수 있어 ID가 중요하다.
+pub fn claude_resume_args(model: Option<&str>, conversation: Option<&str>) -> Vec<String> {
+    let mut args = match conversation.filter(|c| !c.trim().is_empty()) {
+        Some(id) => vec!["--resume".to_string(), id.to_string()],
+        None => vec!["--continue".to_string()],
+    };
     if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
         args.push("--model".to_string());
         args.push(model.to_string());
@@ -483,26 +505,76 @@ impl AgentAdapter for TerminalAgentAdapter {
 
     /// 작업 폴더가 남아 있는지 확인하고, 끝난 옛 터미널을 보관소에서 내린다.
     /// 그래야 이어 가기를 누른 직후 화면이 옛 터미널(기록 + 종료)에 붙지 않고 새 터미널을 기다린다.
-    fn prepare_resume(&self, session_id: &str, project_id: Option<&str>) -> Result<(), String> {
-        self.resume_worktree(session_id, project_id)?;
+    fn prepare_resume(
+        &self,
+        session_id: &str,
+        project_id: Option<&str>,
+        workspace: WorkspaceKind,
+    ) -> Result<(), String> {
+        match workspace {
+            WorkspaceKind::Original => {
+                self.resume_command.as_deref().ok_or_else(|| {
+                    format!(
+                        "{}는 세션 이어 가기를 지원하지 않습니다.",
+                        self.display_name
+                    )
+                })?;
+                self.worktree_manager(project_id)?;
+            }
+            WorkspaceKind::Worktree => {
+                self.resume_worktree(session_id, project_id)?;
+            }
+        }
         self.terminals.remove_exited(session_id);
         Ok(())
     }
 
     fn execute(&self, run: AdapterRun) -> Result<AgentLoopResult, String> {
-        let (worktree, mut spec) = if run.resume {
-            let (worktree, resume_command) =
-                self.resume_worktree(&run.session_id, run.project_id.as_deref())?;
-            let spec = resume_command(&run, &worktree);
-            (worktree, spec)
-        } else {
-            let manager = self.worktree_manager(run.project_id.as_deref())?;
-            let worktree = manager.create_from(&run.session_id, run.base_ref.as_deref())?;
-            let spec = (self.build_command)(&run, &worktree);
-            (worktree, spec)
+        let manager = self.worktree_manager(run.project_id.as_deref())?;
+        let (worktree, mut spec) = match (run.workspace, run.resume) {
+            (WorkspaceKind::Original, resume) => {
+                // 원본 폴더에서 바로: 작업 폴더를 만들지 않고 저장소 폴더·지금 브랜치 그대로.
+                let (commit, branch) = manager.head()?;
+                let worktree = Worktree {
+                    session_id: run.session_id.clone(),
+                    path: manager.repo_root().to_path_buf(),
+                    branch: branch.clone().unwrap_or_else(|| "HEAD".to_string()),
+                    base_commit: commit,
+                    base_branch: branch,
+                };
+                let spec = if resume {
+                    let resume_command = self.resume_command.as_deref().ok_or_else(|| {
+                        format!(
+                            "{}는 세션 이어 가기를 지원하지 않습니다.",
+                            self.display_name
+                        )
+                    })?;
+                    resume_command(&run, &worktree)
+                } else {
+                    (self.build_command)(&run, &worktree)
+                };
+                (worktree, spec)
+            }
+            (WorkspaceKind::Worktree, true) => {
+                let (worktree, resume_command) =
+                    self.resume_worktree(&run.session_id, run.project_id.as_deref())?;
+                let spec = resume_command(&run, &worktree);
+                (worktree, spec)
+            }
+            (WorkspaceKind::Worktree, false) => {
+                let worktree = manager.create_from(&run.session_id, run.base_ref.as_deref())?;
+                let spec = (self.build_command)(&run, &worktree);
+                (worktree, spec)
+            }
         };
-        let hooked = self.prepare_hooks(&run, &worktree.path);
-        if let Some(hook_args) = &hooked {
+        (run.on_workspace)(WorkspaceInfo {
+            path: worktree.path.clone(),
+            branch: Some(worktree.branch.clone()),
+            base_commit: worktree.base_commit.clone(),
+        });
+        let hooked = self.prepare_hooks(&run, &worktree.path, manager.worktrees_dir());
+        if let Some((hook_args, hook_env)) = &hooked {
+            spec.env.extend(hook_env.iter().cloned());
             // 옵션은 프롬프트 구분자(`--`) 앞에 둔다. 구분자가 없으면 맨 뒤.
             let at = spec
                 .args
@@ -531,11 +603,18 @@ impl AgentAdapter for TerminalAgentAdapter {
 
         let outcome = terminal.wait(&run.cancel);
         self.release_hooks(&run.session_id);
-        let location = format!(
-            "작업 폴더: {} (브랜치 {})",
-            worktree.path.display(),
-            worktree.branch
-        );
+        let location = match run.workspace {
+            WorkspaceKind::Original => format!(
+                "원본 폴더: {} (브랜치 {})",
+                worktree.path.display(),
+                worktree.branch
+            ),
+            WorkspaceKind::Worktree => format!(
+                "작업 폴더: {} (브랜치 {})",
+                worktree.path.display(),
+                worktree.branch
+            ),
+        };
         Ok(match outcome {
             TerminalOutcome::Exited(Some(0)) => result(
                 LoopStatus::Completed,
@@ -591,7 +670,12 @@ impl TerminalAgentAdapter {
     }
 
     /// hook 수신처에 세션을 등록하고 CLI에 붙일 hook 옵션을 돌려준다. hook을 못 넣으면 경고만 남기고 None.
-    fn prepare_hooks(&self, run: &AdapterRun, worktree: &Path) -> Option<Vec<String>> {
+    fn prepare_hooks(
+        &self,
+        run: &AdapterRun,
+        worktree: &Path,
+        managed: &Path,
+    ) -> Option<HookLaunch> {
         let hooks = self.hooks.as_ref()?;
         let token = hooks
             .registry
@@ -601,31 +685,51 @@ impl TerminalAgentAdapter {
                 .registry
                 .write_claude_settings(&run.session_id, &token, &hooks.fit_exe, worktree)
                 .map(|path| {
-                    path.map(|p| vec!["--settings".to_string(), p.to_string_lossy().into_owned()])
+                    path.map(|p| {
+                        (
+                            vec!["--settings".to_string(), p.to_string_lossy().into_owned()],
+                            Vec::new(),
+                        )
+                    })
                 }),
             HookStyle::Codex => Ok(hooks.registry.base_url().map(|base| {
                 let url = format!("{base}/api/hooks/{}", run.session_id);
-                codex_hook_args(&hooks.fit_exe, &url, &token, worktree)
+                (
+                    codex_hook_args(&hooks.fit_exe, &url, &token, worktree),
+                    Vec::new(),
+                )
             })),
             HookStyle::Antigravity => match hooks.registry.base_url() {
                 None => Ok(None),
                 Some(base) => {
                     let url = format!("{base}/api/hooks/{}", run.session_id);
-                    write_agy_hooks(
-                        worktree,
-                        agy_hook_spec(&hooks.fit_exe, &url, &token, worktree),
-                    )
-                    .map(|()| {
+                    // hook 파일은 폴더마다 하나(원본 폴더는 여러 세션이 같이 쓴다)라 세션 정보는 환경값으로 넘긴다.
+                    write_agy_hooks(worktree, agy_hook_spec(&hooks.fit_exe)).map(|()| {
+                        if let Err(e) =
+                            crate::control::worktree::exclude_locally(worktree, AGY_HOOKS_FILE)
+                        {
+                            tracing::warn!("agy hook 파일을 git에서 숨기지 못했습니다: {e}");
+                        }
                         // agy는 신뢰 안 한 폴더에서는 시작 때 작업 폴더 hook을 읽지 않아 첫 턴이 안전장치 없이 돈다.
                         if let Some(settings) = agy_settings_path()
-                            && let Err(e) = trust_agy_workspace(&settings, worktree)
+                            && let Err(e) = trust_agy_workspace(&settings, worktree, Some(managed))
                         {
                             tracing::warn!(
                                 "agy 신뢰 폴더에 넣지 못했습니다 ({}): {e}",
                                 run.session_id
                             );
                         }
-                        Some(Vec::new())
+                        Some((
+                            Vec::new(),
+                            vec![
+                                (AGY_ENV_URL.to_string(), url),
+                                (AGY_ENV_TOKEN.to_string(), token.clone()),
+                                (
+                                    AGY_ENV_WORKSPACE.to_string(),
+                                    worktree.to_string_lossy().into_owned(),
+                                ),
+                            ],
+                        ))
                     })
                 }
             },

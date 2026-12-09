@@ -513,6 +513,34 @@ pub enum MergeOutcome {
 /// 저장소가 원래 이 파일을 갖고 있으면 에이전트가 고친 내용도 함께 빠진다 (드문 경우라 받아들임).
 pub const FIT_SESSION_FILES: &[&str] = &[crate::control::hooks::AGY_HOOKS_FILE];
 
+/// `pattern`을 이 저장소의 로컬 무시 목록(`.git/info/exclude`, 커밋되지 않음)에 더한다 (이미 있으면 그대로).
+/// worktree들은 이 파일을 원본 저장소와 같이 쓴다.
+pub fn exclude_locally(dir: &Path, pattern: &str) -> Result<(), String> {
+    let path = git(dir, &["rev-parse", "--git-path", "info/exclude"])
+        .map_err(|e| format!("git 폴더를 찾지 못했습니다: {e}"))?;
+    let path = PathBuf::from(path.trim());
+    let path = if path.is_absolute() {
+        path
+    } else {
+        dir.join(path)
+    };
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    if text.lines().any(|line| line.trim() == pattern) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("무시 목록 폴더를 만들지 못했습니다: {e}"))?;
+    }
+    let mut text = text;
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(pattern);
+    text.push('\n');
+    fs::write(&path, text).map_err(|e| format!("무시 목록을 쓰지 못했습니다: {e}"))
+}
+
 /// git 명령 뒤에 "FIT 파일 빼고 전부" 경로 조건을 붙인다.
 fn with_fit_files_hidden(args: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -532,10 +560,69 @@ fn mark_untracked(worktree: &Worktree) -> Result<(), String> {
 }
 
 /// `dir`에서 git을 실행해 표준 출력을 돌려준다. 실패하면 git의 오류 문구를 돌려준다.
+/// 원본 폴더 세션의 "시작 커밋 이후 바뀐 것" (바뀐 파일 목록, 전체 diff). 새 파일도 넣는다.
+/// - 사람이 쓰는 원본 저장소의 스테이징(index)을 건드리지 않도록 index를 임시로 복사해 그 위에서 새 파일을 표시한다.
+/// - 사람이 직접 고친 것도 섞여 보인다 (폴더를 같이 쓰므로 구분할 수 없다).
+pub fn changes_since(dir: &Path, base_commit: &str) -> Result<(Vec<ChangedFile>, String), String> {
+    let index = git(dir, &["rev-parse", "--git-path", "index"])
+        .map_err(|e| format!("git 폴더를 찾지 못했습니다: {e}"))?;
+    let index = PathBuf::from(index.trim());
+    let index = if index.is_absolute() {
+        index
+    } else {
+        dir.join(index)
+    };
+    let temp = std::env::temp_dir().join(format!(
+        "fit-index-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    if index.is_file() {
+        fs::copy(&index, &temp).map_err(|e| format!("임시 index를 만들지 못했습니다: {e}"))?;
+    }
+    let env = [("GIT_INDEX_FILE", temp.as_os_str())];
+    let result = (|| {
+        git_env(
+            dir,
+            &with_fit_files_hidden(&["add", "-A", "--intent-to-add"]),
+            &env,
+        )
+        .map_err(|e| format!("새 파일을 확인하지 못했습니다: {e}"))?;
+        let names = git_env(
+            dir,
+            &with_fit_files_hidden(&["diff", "--name-status", "--no-renames", base_commit]),
+            &env,
+        )
+        .map_err(|e| format!("변경 파일 목록을 읽지 못했습니다: {e}"))?;
+        let diff = git_env(dir, &with_fit_files_hidden(&["diff", base_commit]), &env)
+            .map_err(|e| format!("변경 내용을 읽지 못했습니다: {e}"))?;
+        let files = names
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(status, path)| ChangedFile {
+                status: status.trim().to_string(),
+                path: path.trim().to_string(),
+            })
+            .collect();
+        Ok((files, diff))
+    })();
+    let _ = fs::remove_file(&temp);
+    result
+}
+
 fn git<S: AsRef<std::ffi::OsStr>>(dir: &Path, args: &[S]) -> Result<String, String> {
+    git_env(dir, args, &[])
+}
+
+fn git_env<S: AsRef<std::ffi::OsStr>>(
+    dir: &Path,
+    args: &[S],
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Result<String, String> {
     let output = Command::new("git")
         .args(["-c", "core.quotepath=false"])
         .args(args)
+        .envs(env.iter().copied())
         .current_dir(dir)
         .output()
         .map_err(|e| format!("git을 실행하지 못했습니다: {e}"))?;

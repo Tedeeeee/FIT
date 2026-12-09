@@ -17,7 +17,7 @@ pub use terminal::{
     npm_shim_target, startup_question, trust_agy_workspace, write_agy_hooks,
 };
 
-use super::model::AutonomyLevel;
+use super::model::{AutonomyLevel, WorkspaceKind};
 use crate::harness::agent_loop::AgentLoopResult;
 use crate::harness::event::AgentEventListener;
 
@@ -36,6 +36,22 @@ pub struct AdapterRun {
     pub autonomy_level: AutonomyLevel,
     pub listener: Arc<dyn AgentEventListener>,
     pub cancel: Arc<AtomicBool>,
+    /// 원본 폴더에서 바로 / 세션 전용 작업 폴더
+    pub workspace: WorkspaceKind,
+    /// 이어 가기일 때 전에 일하던 폴더 (원본 세션)
+    pub workspace_path: Option<std::path::PathBuf>,
+    /// 이어 갈 CLI 대화 ID (모르면 None → 그 폴더의 가장 최근 대화)
+    pub conversation_id: Option<String>,
+    /// 어댑터가 실제로 일할 곳을 정하면 알린다 (세션 정보에 남긴다).
+    pub on_workspace: Arc<dyn Fn(WorkspaceInfo) + Send + Sync>,
+}
+
+/// 세션이 실제로 일하는 곳.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceInfo {
+    pub path: std::path::PathBuf,
+    pub branch: Option<String>,
+    pub base_commit: String,
 }
 
 /// - models()가 비어 있으면 모델 선택을 지원하지 않는 어댑터다.
@@ -61,7 +77,12 @@ pub trait AgentAdapter: Send + Sync {
 
     /// 끝난 세션을 이어 가기 전에 확인·준비한다 (`AdapterRun::resume`). 안 되면 `Err(사유)`. 기본은 지원하지 않음.
     /// 세션 관리자는 이게 성공해야 상태를 "일하는 중"으로 바꾸고 실행을 시작한다.
-    fn prepare_resume(&self, _session_id: &str, _project_id: Option<&str>) -> Result<(), String> {
+    fn prepare_resume(
+        &self,
+        _session_id: &str,
+        _project_id: Option<&str>,
+        _workspace: WorkspaceKind,
+    ) -> Result<(), String> {
         Err(format!(
             "{}는 세션 이어 가기를 지원하지 않습니다.",
             self.display_name()

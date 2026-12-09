@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use fit::control::adapter::{AgentAdapter, HookStyle, TerminalAgentAdapter, claude_args};
 use fit::control::config::FitConfig;
-use fit::control::model::{SessionSnapshot, SessionStatus};
+use fit::control::model::{SessionSnapshot, SessionStatus, WorkspaceKind};
 use fit::control::session_manager::{NewSession, SessionManager, noop_broadcaster};
 use fit::control::terminal::{Terminal, TerminalOutcome, TerminalRegistry, TerminalSpec};
 use fit::control::web::build_app_with_terminals;
@@ -250,6 +250,7 @@ fn start(manager: &SessionManager, adapter_id: &str) -> SessionSnapshot {
             prompt: Some("터미널 세션 테스트".to_string()),
             autonomy_level: None,
             notification_level: None,
+            workspace: Some(WorkspaceKind::Worktree),
         })
         .unwrap()
 }

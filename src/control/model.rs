@@ -48,6 +48,18 @@ pub enum AutonomyLevel {
     Auto,
 }
 
+/// 세션이 일하는 곳.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WorkspaceKind {
+    /// 프로젝트 원본 폴더에서 바로 (지금 체크아웃된 브랜치). 단일 세션 기본.
+    Original,
+    /// 세션 전용 작업 폴더 (git worktree, 브랜치 `fit/<세션ID>`). 오케스트레이션은 늘 이것.
+    /// 이 필드가 없던 옛 저장 기록은 모두 작업 폴더 세션이었다.
+    #[default]
+    Worktree,
+}
+
 /// 알림 피로를 줄이기 위한 세션별 알림 수준.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -91,4 +103,19 @@ pub struct SessionSnapshot {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub logs: Vec<SessionLogEntry>,
+    /// 원본 폴더에서 바로인지, 세션 전용 작업 폴더인지
+    #[serde(default)]
+    pub workspace: WorkspaceKind,
+    /// CLI가 일하는 폴더 (터미널 세션이 시작한 뒤 채워진다)
+    #[serde(default)]
+    pub workspace_path: Option<String>,
+    /// 일하는 브랜치 (원본이면 그때 체크아웃된 브랜치, 작업 폴더면 `fit/<세션ID>`)
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// 시작할 때의 커밋. 원본 세션의 "바뀐 것"은 이 커밋과 비교한다.
+    #[serde(default)]
+    pub base_commit: Option<String>,
+    /// CLI 쪽 대화 ID (hook으로 알게 된다). 이어 가기는 이 대화를 연다.
+    #[serde(default)]
+    pub conversation_id: Option<String>,
 }

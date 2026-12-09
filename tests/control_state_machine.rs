@@ -250,5 +250,10 @@ fn snapshot(id: &str, status: SessionStatus, updated_at: DateTime<Utc>) -> Sessi
         created_at: updated_at,
         updated_at,
         logs: Vec::new(),
+        workspace: Default::default(),
+        workspace_path: None,
+        branch: None,
+        base_commit: None,
+        conversation_id: None,
     }
 }

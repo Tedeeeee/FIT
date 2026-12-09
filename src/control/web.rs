@@ -25,7 +25,7 @@ use super::flow::{
     FlowError, FlowManager, FlowSnapshot, Gate1Decision, Gate2Decision, NewFlow, RoleDefaults,
 };
 use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
-use super::model::{AutonomyLevel, NotificationLevel, SessionSnapshot};
+use super::model::{AutonomyLevel, NotificationLevel, SessionSnapshot, WorkspaceKind};
 use super::projects::{FoundRepo, Project, ProjectError, ProjectRegistry};
 use super::session_manager::{NewSession, SessionBroadcaster, SessionError, SessionManager};
 use super::session_store::SessionStore;
@@ -777,7 +777,18 @@ async fn receive_hook(
         )
             .into_response();
     };
-    let delivered = tokio::task::spawn_blocking(move || hooks.deliver(&id, &token, &payload)).await;
+    let manager = state.manager.clone();
+    let delivered = tokio::task::spawn_blocking(move || {
+        let delivered = hooks.deliver(&id, &token, &payload);
+        // CLI 대화 ID(claude·codex `session_id`, agy는 FIT가 같은 이름으로 바꿔 보냄)를 세션에 남겨 이어 가기에 쓴다.
+        if delivered.is_ok()
+            && let Some(conversation) = payload["session_id"].as_str()
+        {
+            manager.link_conversation(&id, conversation);
+        }
+        delivered
+    })
+    .await;
     match delivered {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(HookError::NotFound)) => {
@@ -825,8 +836,31 @@ async fn get_worktree(State(state): State<AppState>, Path(id): Path<String>) -> 
     with_worktrees(&state, move |s| s.get(&id)).await
 }
 
-async fn worktree_diff(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
-    with_worktrees(&state, move |s| s.diff(&id)).await
+async fn worktree_diff(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    // 원본 폴더 세션은 작업 폴더가 없으니 그 폴더에서 시작 커밋 이후 바뀐 것을 보여 준다.
+    if let Ok(session) = state.manager.get_session(&id)
+        && session.workspace == WorkspaceKind::Original
+    {
+        let (Some(path), Some(base)) = (session.workspace_path, session.base_commit) else {
+            return ApiError(
+                StatusCode::NOT_FOUND,
+                "아직 시작하지 않은 세션이라 바뀐 것이 없습니다.".to_string(),
+            )
+            .into_response();
+        };
+        let diffed = tokio::task::spawn_blocking(move || {
+            WorktreeService::original_diff(std::path::Path::new(&path), &base)
+        })
+        .await;
+        return match diffed {
+            Ok(Ok(diff)) => Json(diff).into_response(),
+            Ok(Err(e)) => ApiError::from(e).into_response(),
+            Err(e) => ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        };
+    }
+    with_worktrees(&state, move |s| s.diff(&id))
+        .await
+        .into_response()
 }
 
 async fn keep_worktree(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {

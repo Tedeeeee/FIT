@@ -67,7 +67,12 @@ impl AgentAdapter for RecordingAdapter {
         "테스트용"
     }
 
-    fn prepare_resume(&self, _session_id: &str, _project_id: Option<&str>) -> Result<(), String> {
+    fn prepare_resume(
+        &self,
+        _session_id: &str,
+        _project_id: Option<&str>,
+        _workspace: fit::control::model::WorkspaceKind,
+    ) -> Result<(), String> {
         if self.resumable {
             Ok(())
         } else {
@@ -123,6 +128,7 @@ fn start(manager: &SessionManager, adapter_id: &str) -> SessionSnapshot {
         .start_session(NewSession {
             adapter_id: Some(adapter_id.to_string()),
             prompt: Some("세션 저장 테스트".to_string()),
+            workspace: Some(fit::control::model::WorkspaceKind::Worktree),
             ..NewSession::default()
         })
         .unwrap()
@@ -382,17 +388,22 @@ fn 저장_폴더의_깨진_파일과_이름이_다른_파일은_건너뛴다() {
 }
 
 #[test]
-fn 이어_가기_명령은_지금_폴더의_최근_대화를_고르고_모델을_넘긴다() {
-    assert_eq!(claude_resume_args(None), ["--continue"]);
+fn 이어_가기_명령은_대화_id가_있으면_그_대화를_없으면_지금_폴더의_최근_대화를_고른다() {
+    assert_eq!(claude_resume_args(None, None), ["--continue"]);
     assert_eq!(
-        claude_resume_args(Some("opus")),
+        claude_resume_args(Some("opus"), None),
         ["--continue", "--model", "opus"]
     );
-    assert_eq!(codex_resume_args(Some(" ")), ["resume", "--last"]);
     assert_eq!(
-        codex_resume_args(Some("gpt-5.5")),
+        claude_resume_args(Some("opus"), Some("c-1")),
+        ["--resume", "c-1", "--model", "opus"]
+    );
+    assert_eq!(codex_resume_args(Some(" "), None), ["resume", "--last"]);
+    assert_eq!(
+        codex_resume_args(Some("gpt-5.5"), None),
         ["resume", "--last", "-m", "gpt-5.5"]
     );
+    assert_eq!(codex_resume_args(None, Some("c-2")), ["resume", "c-2"]);
 }
 
 // ---- 터미널 어댑터: 같은 작업 폴더에서 이어 가기 ----
@@ -517,6 +528,11 @@ fn saved_snapshot(id: &str, status: SessionStatus) -> SessionSnapshot {
             is_error: false,
             timestamp: at,
         }],
+        workspace: Default::default(),
+        workspace_path: None,
+        branch: None,
+        base_commit: None,
+        conversation_id: None,
     }
 }
 

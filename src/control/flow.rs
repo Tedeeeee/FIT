@@ -18,7 +18,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::model::{SessionSnapshot, SessionStatus};
+use super::model::{SessionSnapshot, SessionStatus, WorkspaceKind};
 use super::projects::ProjectRegistry;
 use super::session_manager::{NewSession, SessionManager};
 use super::terminal::TerminalRegistry;
@@ -863,6 +863,8 @@ impl FlowManager {
                 model: agent.model.clone(),
                 title: Some(format!("[{role}] {}", one_line(&flow.goal, 40))),
                 prompt: Some(prompt),
+                // 작업자들이 동시에 일하므로 오케스트레이션은 늘 세션 전용 작업 폴더.
+                workspace: Some(WorkspaceKind::Worktree),
                 ..Default::default()
             })
             .map(|s| s.id)

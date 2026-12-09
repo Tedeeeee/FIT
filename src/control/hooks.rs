@@ -224,19 +224,19 @@ pub const AGY_HOOKS_FILE: &str = ".agents/hooks.json";
 /// `hooks.json` 안에서 FIT hook 묶음의 이름.
 pub const AGY_HOOKS_NAME: &str = "fit";
 
+/// agy hook이 받는 세션 정보 (FIT가 agy를 띄울 때 환경값으로 넣고, agy가 hook 명령에 그대로 물려준다).
+/// 환경값이 없으면(사람이 그 폴더에서 agy를 직접 띄움) hook은 아무것도 하지 않는다 — Orca의 `ORCA_PANE_KEY`와 같은 방식.
+pub const AGY_ENV_URL: &str = "FIT_HOOK_URL";
+pub const AGY_ENV_TOKEN: &str = "FIT_HOOK_TOKEN";
+pub const AGY_ENV_WORKSPACE: &str = "FIT_WORKSPACE";
+
 /// FIT가 agy 작업 폴더의 `.agents/hooks.json`에 넣는 hook 묶음 (사용자 전체 설정은 건드리지 않는다).
-/// - 모든 hook은 `fit.exe agy-hook <작업 폴더> <주소> <토큰>`을 실행한다: 안전장치 판단 + FIT에 상태 전달.
+/// - 모든 hook은 `fit.exe agy-hook`을 실행한다: 안전장치 판단 + FIT에 상태 전달. 세션 정보는 환경값([`AGY_ENV_URL`] 등).
+/// - 내용이 세션과 상관없어서, 원본 폴더를 여러 세션이 같이 써도 파일 하나로 된다.
 /// - agy는 hook 명령을 `cmd /c`에 넘길 때 스스로 한 번 감싼다. 바깥을 또 감싸면 경로가 깨져 hook이 실패하고,
 ///   agy는 hook이 실패하면 **도구를 그냥 실행한다**. 그래서 각 인자만 따옴표로 감싼다.
-pub fn agy_hook_spec(fit_exe: &Path, url: &str, token: &str, worktree: &Path) -> Value {
-    let quote = |s: &str| format!("\"{s}\"");
-    let command = format!(
-        "{} agy-hook {} {} {}",
-        quote(&fit_exe.to_string_lossy()),
-        quote(&worktree.to_string_lossy()),
-        quote(url),
-        quote(token)
-    );
+pub fn agy_hook_spec(fit_exe: &Path) -> Value {
+    let command = format!("\"{}\" agy-hook", fit_exe.to_string_lossy());
     let handler = json!({ "type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECS });
     json!({
         "PreInvocation": [handler],
@@ -306,6 +306,10 @@ pub fn agy_to_claude(payload: &Value) -> Option<Value> {
     };
     if let Some(cwd) = payload["cwd"].as_str() {
         out["cwd"] = json!(cwd);
+    }
+    // agy 대화 ID: FIT가 세션에 남겨 두었다가 이어 가기에서 이 대화를 연다 (`agy --conversation`).
+    if let Some(conversation) = payload["conversationId"].as_str() {
+        out["session_id"] = json!(conversation);
     }
     Some(out)
 }
