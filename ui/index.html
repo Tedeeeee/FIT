@@ -515,25 +515,12 @@
     .c-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px 12px 14px; flex-wrap: wrap; }
     .c-row .c-hint { margin-left: auto; display: flex; align-items: center; }
     /* 어느 프로젝트에서 시작하는지 (바꾸는 곳은 사이드바) */
-    .proj-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px 0 8px; border-radius: 7px; border: 1px solid var(--line); color: var(--t3); font-size: 12.5px; white-space: nowrap; cursor: default; }
-    .proj-chip .svg { width: 14px; height: 14px; color: var(--acc); }
-    .proj-chip b { color: var(--text); font-weight: 650; }
     .c-more { padding: 12px 18px 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
     .c-more[hidden] { display: none; }
     .c-more input { height: 32px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--panel); padding: 0 10px; outline: none; }
     .c-more .r { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--t3); font-size: 12px; }
     .c-err { color: var(--fail); font-size: 12.5px; }
     .c-row .c-err { margin-left: auto; } /* 시작 단추를 오른쪽 끝으로 */
-    /* 맡기기 카드 위: 탭(새 세션 · 오케스트레이션) + 오른쪽 위 프로젝트 이름 */
-    .c-top { display: flex; align-items: center; gap: 8px; padding: 10px 12px 0; }
-    .c-tabs { display: flex; gap: 4px; }
-    .ct { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 7px; color: var(--t3); font-weight: 600; font-size: 12.5px; }
-    .ct span { font-weight: 500; font-size: 11.5px; color: var(--t3); }
-    .ct:hover { color: var(--text); background: var(--hover); }
-    .ct.on { color: var(--text); background: var(--panel); box-shadow: inset 0 0 0 1px var(--line-2); }
-    .ct.on span { color: var(--t2); }
-    .c-top .proj-chip { margin-left: auto; height: 26px; border: none; padding: 0 6px; }
-    .composer .c-top + textarea { padding-top: 10px; }
     .c-opts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
     /* 오케스트레이션 역할 요약 줄 (누르면 역할 칸이 펼쳐진다) */
     .c-sum { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line-2); color: var(--t2); font-size: 12.5px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -774,15 +761,13 @@
        위 탭으로 새 세션(AI 하나)과 오케스트레이션(AI 여럿)을 고른다. Enter = 시작, Shift+Enter = 줄바꿈. -->
   <div hidden>
     <div id="composer" class="composer" aria-label="새 일 맡기기">
-      <div class="c-top">
-        <div class="c-tabs" id="composeTabs" role="tablist">
-          <button type="button" class="ct on" data-mode="session" role="tab" aria-selected="true">새 세션 <span>AI 하나</span></button>
-          <button type="button" class="ct" data-mode="flow" role="tab" aria-selected="false" hidden>오케스트레이션 <span>AI 여럿</span></button>
-        </div>
-        <span id="projectChip" class="proj-chip" title="어느 프로젝트(저장소)에서 할지. 바꾸려면 왼쪽 목록에서 프로젝트를 누르세요."></span>
-      </div>
       <textarea id="promptInput" rows="2" placeholder="에이전트에게 맡길 일을 적어 주세요"></textarea>
       <div class="c-row">
+        <!-- 맡기는 방식: AI 하나(단일 세션) / 여럿(오케스트레이션). 오케스트레이션은 흐름을 쓸 수 있는 서버에서만 -->
+        <select id="modeSelect" title="AI 하나에게 맡길지(단일 세션), 여럿에게 나눠 맡길지(오케스트레이션)">
+          <option value="session">단일 세션</option>
+          <option value="flow">오케스트레이션</option>
+        </select>
         <span id="sessionOpts" class="c-opts">
           <select id="adapterSelect" title="에이전트"></select>
           <select id="modelSelect" title="모델"></select>
@@ -1111,20 +1096,12 @@
       render();
     }
 
-    // 새 세션 입력칸의 "○○에서" 표시. 프로젝트는 사이드바에서 고른다.
-    // 터미널 세션이 아닌 에이전트(체험·headless)는 프로젝트를 쓰지 않아 숨긴다.
-    function projectChip(chip) {
-      const current = currentProject();
-      chip.replaceChildren();
-      if (current) chip.append(icon('folders'), el('b', null, current.name));
-      return current;
-    }
-    // 맡기기 카드 오른쪽 위 프로젝트 이름과 안내 문구. 프로젝트를 쓰지 않는 AI(체험 하네스)면 프로젝트 이름을 숨긴다.
+    // 맡기기 카드 안내 문구: 고른 프로젝트 이름을 넣는다 (프로젝트는 사이드바에서 고른다).
+    // 프로젝트를 쓰지 않는 AI(체험 하네스)면 이름 없이.
     function renderProjectChip() {
-      const current = projectChip(C.projectChip);
+      const current = currentProject();
       const flow = ui.composeMode === 'flow';
       const usesProject = current && (flow || adapterById.get(C.adapter.value)?.terminal);
-      C.projectChip.hidden = !usesProject;
       const name = usesProject ? current.name : null;
       C.prompt.placeholder = flow
         ? `${name ? `${name}에서 ` : ''}여러 AI에게 나눠 맡길 목표를 적어 주세요 (예: README에 설치 방법 정리하고, 빠진 테스트 추가하기)`
@@ -1428,7 +1405,7 @@
         p.id !== projects.defaultId && { label: '목록에서 빼기', icon: 'x', danger: true, run: () => removeProject(p) }
       ], `p:${p.id}`);
     }
-    window.addEventListener('resize', () => closePopover());
+    window.addEventListener('resize', () => { closePopover(); checkDiffStatsSoon(); });
 
     async function loadWorktrees() {
       try {
@@ -1976,6 +1953,7 @@
         let page = main.firstElementChild;
         if (!page || !page.classList.contains('home')) {
           page = el('div', 'page home');
+          page.addEventListener('scroll', checkDiffStatsSoon, { passive: true });
           page.append(el('div', 'hello'), C.root, el('div'));
           main.replaceChildren(page);
         }
@@ -2103,7 +2081,6 @@
         ['답 완료', rest.filter(x => x.status === 'UNREAD' || (x.status === 'DONE' && terminalAlive(x)))],
         ['꺼짐·지난 것', rest.filter(offOrPast)]
       ];
-      startDiffStatWatch();
       groupsDef.forEach(([title, list], i) => {
         if (!list.length) return;
         const last = i === groupsDef.length - 1;
@@ -2153,6 +2130,7 @@
       page.appendChild(grid);
       helloBox.replaceChildren(...hello.childNodes);
       restBox.replaceChildren(...page.childNodes);
+      setTimeout(checkDiffStats, 0);
     }
 
     // 세션이 하나도 없을 때 "결정할 것" 자리에 보여 주는 안내
@@ -2228,18 +2206,9 @@
     const diffStats = new Map();
     const diffStatQueue = [];
     let diffStatBusy = 0;
-    let diffStatObserver = null;
     function diffStatWanted(s, w) {
       if (!isTerminalSession(s) || (s.status !== 'UNREAD' && s.status !== 'DONE')) return false;
       return isOriginal(s) || Boolean(w?.exists);
-    }
-    function startDiffStatWatch() {
-      diffStatObserver?.disconnect();
-      diffStatObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => entries.forEach(en => {
-        if (!en.isIntersecting) return;
-        diffStatObserver.unobserve(en.target);
-        requestDiffStat(en.target.dataset.id, en.target.dataset.key);
-      })) : null;
     }
     function diffStatNode(s) {
       const node = el('div', 'dstat');
@@ -2247,9 +2216,22 @@
       node.dataset.key = `${s.id}:${s.updatedAt}`;
       const v = diffStats.get(node.dataset.key);
       if (v !== undefined) showDiffStat(node, v);
-      else if (diffStatObserver) diffStatObserver.observe(node);
-      else requestDiffStat(s.id, node.dataset.key);
       return node;
+    }
+    // 화면에 보이는(또는 곧 보일) 카드만 부른다. 홈을 다 그린 뒤·스크롤·창 크기가 바뀔 때 잰다.
+    // (홈은 자주 다시 그려져서 IntersectionObserver를 매번 새로 달면 알림이 오기 전에 끊겼다)
+    function checkDiffStats() {
+      const h = window.innerHeight;
+      document.querySelectorAll('.dstat').forEach(n => {
+        if (diffStats.has(n.dataset.key)) return;
+        const r = (n.closest('.scard') || n).getBoundingClientRect();
+        if (r.height && r.bottom >= -120 && r.top <= h + 120) requestDiffStat(n.dataset.id, n.dataset.key);
+      });
+    }
+    let diffStatTimer = 0;
+    function checkDiffStatsSoon() {
+      clearTimeout(diffStatTimer);
+      diffStatTimer = setTimeout(checkDiffStats, 120);
     }
     function showDiffStat(node, v) {
       node.replaceChildren();
@@ -3411,7 +3393,7 @@
       C.flowRoles.append(roles, note);
     }
 
-    // 맡기기 카드 탭: 새 세션(AI 하나) · 오케스트레이션(AI 여럿). 오케스트레이션은 흐름을 쓸 수 있는 서버에서만.
+    // 맡기는 방식: 단일 세션(AI 하나) · 오케스트레이션(AI 여럿). 오케스트레이션은 흐름을 쓸 수 있는 서버에서만.
     function setComposeMode(mode) {
       ui.composeMode = mode === 'flow' && flowsAvailable ? 'flow' : 'session';
       renderComposeMode();
@@ -3419,12 +3401,8 @@
     function renderComposeMode() {
       if (ui.composeMode === 'flow' && !flowsAvailable) ui.composeMode = 'session';
       const flow = ui.composeMode === 'flow';
-      C.tabs.querySelectorAll('.ct').forEach(b => {
-        const on = b.dataset.mode === ui.composeMode;
-        b.classList.toggle('on', on);
-        b.setAttribute('aria-selected', String(on));
-      });
-      C.tabs.querySelector('[data-mode="flow"]').hidden = !flowsAvailable;
+      setSelectValue(C.mode, ui.composeMode);
+      C.mode.closest('.dd').hidden = !flowsAvailable;
       C.sessionOpts.hidden = flow;
       C.flowOpts.hidden = !flow;
       if (flow) renderFlowOpts(); else C.flowRoles.hidden = true;
@@ -3632,12 +3610,12 @@
       Object.assign(C, {
         root: $('composer'), prompt: $('promptInput'), adapter: $('adapterSelect'), model: $('modelSelect'), workspace: $('workspaceSelect'),
         error: $('composerError'), start: $('startBtn'), presets: $('presetRow'), presetAutonomy: null,
-        tabs: $('composeTabs'), sessionOpts: $('sessionOpts'), flowOpts: $('flowOpts'), flowRoles: $('flowRoles')
+        mode: $('modeSelect'), sessionOpts: $('sessionOpts'), flowOpts: $('flowOpts'), flowRoles: $('flowRoles')
       });
-      C.projectChip = $('projectChip');
-      [C.adapter, C.model, C.workspace].forEach(enhanceSelect);
+      [C.mode, C.adapter, C.model, C.workspace].forEach(enhanceSelect);
       ui.composeMode = 'session';
-      C.tabs.querySelectorAll('.ct').forEach(b => { b.onclick = () => { setComposeMode(b.dataset.mode); C.prompt.focus(); }; });
+      C.mode.closest('.dd').hidden = true; // 흐름을 쓸 수 있는지 알면 보인다
+      C.mode.onchange = () => { setComposeMode(C.mode.value); C.prompt.focus(); };
       C.start.onclick = startCompose;
       C.adapter.onchange = renderModelOptions;
       C.model.onchange = () => rememberModel(C.adapter.value, C.model.value);
