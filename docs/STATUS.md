@@ -3,7 +3,7 @@
 > 새 PC나 새 세션에서 작업을 이어받을 때 가장 먼저 읽는 인수인계 파일입니다.
 
 ## 현재 위치
-- **현재 단계**: 초기 세팅 완료 → **마일스톤 1 (아래층 작은 하네스)** 설계(Gate 1) 진입 전
+- **현재 단계**: **마일스톤 1 (아래층 작은 하네스)** 1차 코어 구현 및 Mock 자동 테스트 완료 → 2차 단계(로컬 도구 + 전수 로깅 + 구독 CLI 연동) 준비
 - **최종 갱신**: 2026-12-09
 
 ## 완료된 항목
@@ -11,16 +11,20 @@
 - [x] Part 1 ~ 6 이론·아키텍처 교차 검증 완료 (학습 저장소 `temp/harness` 반영)
 - [x] 4단계 마일스톤 및 기술 스택 결정 ([ADR-0001](adr/0001-tech-stack.md))
 - [x] 프로젝트 공통 지침(`AGENTS.md`, `CLAUDE.md`) 및 인수인계 문서(`docs/STATUS.md`) 구성
+- [x] Spring Boot 4.2.0 + Java 25 LTS + Gradle 9.9.3 Wrapper 프로젝트 초기화 (`./gradlew test` 통과)
+- [x] 아래층 하네스 코어 구현 (`AgentEvent`, `LlmClient`/`StopReason`, `ToolRegistry`, 4개 `HookPoint`/`HookRunner`, `AgentLoop` 비동기·에스컬레이션) 및 Claude 교차 리뷰 반영 완료 (`SpringBootTest` 1건 + 하네스 단위/Mock 테스트 22건 = 총 23건 통과)
 
 ## 마일스톤 체크리스트
 
 ### 마일스톤 1: 아래층 작은 하네스 (코어 엔진)
-- [ ] Spring Boot 4.x + Gradle 9.x (Java 25 LTS) 프로젝트 초기화 및 실행 확인
-- [ ] 비동기 이벤트 모델(`TurnStarted`, `ToolRequested`, `ToolExecuted`, `NeedsUserInput`, `TurnCompleted`, `TurnFailed`) 정의
-- [ ] 모델/CLI 호출 추상화(`LlmClient` — `MockLlmClient` + 구독 CLI 어댑터)
-- [ ] 공통 `Tool` 인터페이스 및 기본 로컬 도구(`read`, `edit`, `grep`, `bash`) + 워크스페이스 경계 검증
-- [ ] 최소 4개 훅 엔진(`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) + 연속 N회 차단 시 `Needs You` 에스컬레이션
-- [ ] 전수 로깅(JSONL/SQLite) + FIT 자체 Mock 자동 테스트
+- [x] Spring Boot 4.2.0 + Gradle 9.9.3 (Java 25 LTS) 프로젝트 초기화 및 실행 확인
+- [x] 비동기 이벤트 모델(`TurnStarted`, `TurnRetried`, `ToolRequested`, `ToolBlocked`, `ToolExecuted`, `NeedsUserInput`, `TurnCompleted`, `TurnFailed`) 정의
+- [x] 모델/CLI 호출 추상화(`LlmClient` + `StopReason` 4분기 + `MockLlmClient` 테스트)
+- [x] 공통 `Tool` 인터페이스 및 복원력 파이프라인(`ToolRegistry`) 구현
+- [x] 최소 4개 훅 엔진(`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) + 연속 N회 차단 시 `Needs You` 에스컬레이션
+- [ ] 실제 로컬 도구(`read`, `edit`, `grep`, `bash`) + 워크스페이스 경계 검증
+- [ ] 구독 CLI 연동 어댑터(`claude -p` / `agy -p` stream-json)
+- [ ] 전수 로깅(JSONL/SQLite) + 통합 테스트
 
 ### 마일스톤 2: 위층 관제실 MVP (로컬 웹 UI + `Needs You`)
 - [ ] `AgentAdapter` 공통 인터페이스 및 벤더 어댑터(FIT 하네스 · `claude` · `agy` · `codex`)
@@ -39,7 +43,7 @@
 - [ ] `Gate 1` 계획 승인 · 실패 노드 단독 재실행 · `Gate 2` 최종 검수
 
 ## 다음 세션에서 바로 할 일
-1. **마일스톤 1 Gate 1 상세 설계 확정**:
-   - 구독 CLI 연동 범위 확인 (`claude -p --output-format stream-json` / `agy -p --output-format stream-json` 실제 출력 포맷 1회 테스트)
-   - 마일스톤 1의 패키지 구조와 핵심 인터페이스 초안 합의
-2. Spring Boot 4.x + Java 25 LTS + Gradle 9.x Wrapper 프로젝트 뼈대 생성 및 `./gradlew test` 통과 확인
+1. **마일스톤 1 — 2차 구현 (Gate 1 합의 후 진행)**:
+   - 실제 로컬 도구(`read_file`, `write_file`, `list_files`, `bash`) + 워크스페이스 경로 탈출 차단 훅
+   - 도구 호출·훅 차단 전수 로깅(JSONL)
+   - 구독 CLI 연동 프로토타입 (`claude -p --output-format stream-json` / `agy -p --output-format stream-json` 실제 출력 포맷 확인 및 어댑터 연결)
