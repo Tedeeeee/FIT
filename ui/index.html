@@ -193,14 +193,6 @@
     .hello h1 { margin-top: 8px; font-size: 26px; line-height: 1.38; font-weight: 700; letter-spacing: -0.02em; }
     .hello h1 em { font-style: normal; color: var(--acc); }
     .hello p { margin-top: 6px; color: var(--t2); font-size: 13.5px; }
-    .quick { display: block; width: 100%; text-align: left; margin-top: 20px; background: var(--raised); border: 1px solid var(--line-2); border-radius: 14px; padding: 16px 18px 12px; }
-    .quick:hover { border-color: #4a463f; }
-    .quick .q-in { color: var(--t3); font-size: 15px; min-height: 44px; }
-    .quick .q-f { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--t2); font-size: 12px; }
-    .quick .q-f .kbd { margin-left: auto; }
-    .quick .q-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--panel); }
-    .quick .q-chip .ag { width: 16px; height: 16px; border-radius: 4px; font-size: 9px; }
-    .quick .q-chip .svg { width: 13px; height: 13px; color: var(--t3); }
     .guide { padding: 6px 18px; }
     .step { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 12px; padding: 13px 0; border-top: 1px solid var(--line); }
     .step:first-child { border-top: none; }
@@ -335,19 +327,17 @@
     /* ---------- 새 세션 창 · 확인 창 · 알림 ---------- */
     .scrim { position: fixed; inset: 0; background: rgba(5, 5, 4, 0.62); display: grid; place-items: center; z-index: 40; padding: 24px; }
     .scrim[hidden] { display: none; }
-    .composer { width: min(640px, 100%); background: var(--raised); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); overflow: hidden; }
-    .c-top { padding: 18px 20px 4px; }
-    .c-l { font-size: 12px; color: var(--t3); font-weight: 600; margin-bottom: 8px; }
-    .c-top textarea { width: 100%; min-height: 120px; max-height: 320px; resize: vertical; background: transparent; border: none; outline: none; font-size: 15px; line-height: 1.6; }
-    .c-top textarea::placeholder, .c-more input::placeholder { color: var(--t3); }
-    .c-opts { display: flex; gap: 8px; padding: 10px 20px 4px; flex-wrap: wrap; align-items: center; }
-    .c-desc { padding: 4px 20px 12px; color: var(--t3); font-size: 12px; }
-    .c-more { padding: 12px 20px 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
+    /* 새 세션 입력칸 (홈 위쪽). 누르면 그 자리에서 바로 쓴다. */
+    .composer { margin-top: 20px; background: var(--raised); border: 1px solid var(--line-2); border-radius: 14px; transition: border-color 0.12s, box-shadow 0.12s; }
+    .composer:focus-within { border-color: var(--acc-line); box-shadow: 0 0 0 3px rgba(242, 140, 56, 0.08); }
+    .composer textarea { display: block; width: 100%; min-height: 54px; max-height: 260px; resize: none; background: transparent; border: none; outline: none; padding: 16px 18px 4px; font-size: 15px; line-height: 1.6; }
+    .composer textarea::placeholder, .c-more input::placeholder { color: var(--t3); }
+    .c-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px 12px 14px; flex-wrap: wrap; }
+    .c-row .c-hint { margin-left: auto; display: flex; align-items: center; }
+    .c-more { padding: 12px 18px 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
     .c-more[hidden] { display: none; }
     .c-more input { height: 32px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--panel); padding: 0 10px; outline: none; }
     .c-more .r { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--t3); font-size: 12px; }
-    .c-bottom { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--panel); }
-    .c-bottom .hint { color: var(--t3); font-size: 12px; display: flex; gap: 6px; align-items: center; margin-right: auto; }
     .c-err { color: var(--fail); font-size: 12.5px; }
     .dialog { width: min(440px, 100%); background: var(--raised); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); padding: 20px; display: flex; flex-direction: column; gap: 10px; }
     .dialog h2 { font-size: 15px; font-weight: 700; }
@@ -395,18 +385,18 @@
     <div id="main"></div>
   </div>
 
-  <div id="composer" class="scrim" hidden>
-    <div class="composer" role="dialog" aria-label="새 세션">
-      <div class="c-top">
-        <div class="c-l" id="composerLabel">새 세션</div>
-        <textarea id="promptInput" placeholder="에이전트에게 맡길 일을 적어 주세요. 예: 로그인 화면에서 에러 문구가 안 보이는 버그 고쳐 줘"></textarea>
-      </div>
-      <div class="c-opts">
-        <span class="field">에이전트 <select id="adapterSelect"></select></span>
-        <span class="field">모델 <select id="modelSelect"></select></span>
+  <!-- 새 세션 입력칸. 홈 화면 위쪽에 그대로 옮겨 붙여 쓴다 (따로 뜨는 창 없음). -->
+  <div hidden>
+    <div id="composer" class="composer" aria-label="새 세션">
+      <textarea id="promptInput" rows="2" placeholder="에이전트에게 맡길 일을 적어 주세요"></textarea>
+      <div class="c-row">
+        <select id="adapterSelect" title="에이전트"></select>
+        <select id="modelSelect" title="모델"></select>
         <button id="moreBtn" type="button" class="btn sm ghost"></button>
+        <span id="composerError" class="c-err"></span>
+        <span class="c-hint"><span class="kbd">Ctrl Enter</span></span>
+        <button id="startBtn" type="button" class="btn acc">시작</button>
       </div>
-      <div class="c-desc" id="adapterDesc"></div>
       <div class="c-more" id="composerMore" hidden>
         <input id="titleInput" type="text" placeholder="세션 이름 (비우면 맡긴 일로 정해요)">
         <div class="r">
@@ -427,11 +417,6 @@
           <button type="button" class="btn sm" data-preset=".env 파일 내용 확인해 줘|ASSISTED">보안 차단</button>
           <button type="button" class="btn sm" data-preset="배포 승인 검토가 필요해 (막힘 테스트)|MANUAL">확인 필요</button>
         </div>
-      </div>
-      <div class="c-bottom">
-        <span class="hint"><span class="kbd">Ctrl Enter</span> 시작 <span class="kbd" style="margin-left:8px">Esc</span> 닫기</span>
-        <span id="composerError" class="c-err"></span>
-        <button id="startBtn" type="button" class="btn acc">세션 시작</button>
       </div>
     </div>
   </div>
@@ -460,6 +445,8 @@
     let termView = null;
     // 세션 화면 아래쪽(탭 내용)을 마지막으로 그린 기준. 같으면 다시 그리지 않아 스크롤·선택이 유지된다.
     let bodyKey = null;
+    // 새 세션 입력칸의 요소들. 홈을 떠나면 화면에서 빠지므로(id로 못 찾음) 처음에 잡아 둔다.
+    const C = {};
 
     // ================= 작은 도구 =================
     const $ = (id) => document.getElementById(id);
@@ -595,7 +582,7 @@
 
     async function loadAdapters() {
       const adapters = await (await fetch('/api/adapters')).json();
-      const select = $('adapterSelect');
+      const select = C.adapter;
       select.replaceChildren();
       adapters.forEach(a => {
         adapterById.set(a.id, a);
@@ -669,28 +656,29 @@
     }
 
     async function startSession() {
-      const prompt = $('promptInput').value.trim();
+      const prompt = C.prompt.value.trim();
       if (!prompt) {
-        $('composerError').textContent = '맡길 일을 먼저 적어 주세요.';
-        $('promptInput').focus();
+        C.error.textContent = '맡길 일을 먼저 적어 주세요.';
+        C.prompt.focus();
         return;
       }
       try {
         const created = await postJson('/api/sessions', 'POST', {
-          adapterId: $('adapterSelect').value,
-          model: $('modelSelect').value,
-          title: $('titleInput').value.trim(),
+          adapterId: C.adapter.value,
+          model: C.model.value,
+          title: C.title.value.trim(),
           prompt,
-          autonomyLevel: $('autonomySelect').value,
-          notificationLevel: $('notifSelect').value
+          autonomyLevel: C.autonomy.value,
+          notificationLevel: C.notif.value
         });
         sessions.set(created.id, created);
-        $('promptInput').value = '';
-        $('titleInput').value = '';
-        closeComposer();
+        C.prompt.value = '';
+        C.title.value = '';
+        C.more.hidden = true;
+        growPrompt();
         openSession(created.id);
       } catch (e) {
-        $('composerError').textContent = e.message;
+        C.error.textContent = e.message;
       }
     }
 
@@ -878,10 +866,22 @@
       const main = $('main');
       const s = ui.view === 'session' ? sessions.get(ui.selectedId) : null;
       if (ui.view === 'session' && !s) ui.view = 'home';
-      if (ui.view !== 'session') {
-        closeTerminalView();
+      if (ui.view !== 'session') closeTerminalView();
+      if (ui.view === 'worktrees') {
         bodyKey = null;
-        main.replaceChildren(ui.view === 'worktrees' ? worktreesPage() : homePage());
+        main.replaceChildren(worktreesPage());
+        return;
+      }
+      if (ui.view === 'home') {
+        bodyKey = null;
+        // 입력칸은 옮기지 않고 위아래 내용만 다시 그린다. 그래야 쓰던 글과 커서가 그대로 남는다.
+        let page = main.firstElementChild;
+        if (!page || !page.classList.contains('home')) {
+          page = el('div', 'page home');
+          page.append(el('div', 'hello'), C.root, el('div'));
+          main.replaceChildren(page);
+        }
+        fillHome(page.children[0], page.children[2]);
         return;
       }
       let shell = main.firstElementChild;
@@ -908,8 +908,9 @@
     }
 
     // ---------- 홈 ----------
-    function homePage() {
-      const page = el('div', 'page');
+    // helloBox: 맨 위 인사말, restBox: 입력칸 아래 숫자 카드·목록
+    function fillHome(helloBox, restBox) {
+      const page = el('div');
       const all = [...sessions.values()];
       const needs = byStatus('NEEDS_REVIEW');
       const working = byStatus('WORKING');
@@ -937,7 +938,6 @@
         p.textContent = unread.length ? `안 읽은 결과가 ${unread.length}개 있어요.` : '새 세션을 시작하거나 끝난 작업 폴더를 정리해 보세요.';
       }
       hello.append(h1, p);
-      page.append(hello, quickStart());
 
       // 숫자 카드
       const oldest = working.reduce((o, s) => (!o || new Date(s.createdAt) < new Date(o.createdAt) ? s : o), null);
@@ -1018,28 +1018,8 @@
 
       grid.append(left, right);
       page.appendChild(grid);
-      return page;
-    }
-
-    // 홈 위쪽의 "맡길 일" 칸. 누르면 새 세션 창이 열린다.
-    function quickStart() {
-      const adapter = adapterById.get($('adapterSelect').value);
-      const box = button('quick', null, openComposer);
-      box.appendChild(el('div', 'q-in', '에이전트에게 맡길 일을 적어 주세요…'));
-      const f = el('div', 'q-f');
-      if (adapter) {
-        const chip = el('span', 'q-chip');
-        chip.append(agentBadge({ adapterId: adapter.id, status: '' }), adapter.displayName);
-        f.appendChild(chip);
-        if (adapter.terminal) {
-          const wt = el('span', 'q-chip');
-          wt.append(icon('branch'), '새 작업 폴더');
-          f.appendChild(wt);
-        }
-      }
-      f.appendChild(el('span', 'kbd', 'Ctrl N'));
-      box.appendChild(f);
-      return box;
+      helloBox.replaceChildren(...hello.childNodes);
+      restBox.replaceChildren(...page.childNodes);
     }
 
     // 세션이 하나도 없을 때 "결정할 것" 자리에 보여 주는 안내
@@ -1449,42 +1429,54 @@
 
     // ================= 새 세션 창 · 확인 창 · 알림 =================
     function setupStatic() {
-      ['adapterSelect', 'modelSelect', 'autonomySelect', 'notifSelect'].forEach(id => enhanceSelect($(id)));
+      Object.assign(C, {
+        root: $('composer'), prompt: $('promptInput'), adapter: $('adapterSelect'), model: $('modelSelect'),
+        autonomy: $('autonomySelect'), notif: $('notifSelect'), title: $('titleInput'), more: $('composerMore'),
+        moreBtn: $('moreBtn'), error: $('composerError'), start: $('startBtn'), presets: $('presetRow')
+      });
+      [C.adapter, C.model, C.autonomy, C.notif].forEach(enhanceSelect);
       const nb = $('newBtn');
       nb.append(icon('plus'), '새 세션', el('span', 'kbd', 'Ctrl N'));
       nb.onclick = openComposer;
-      const more = $('moreBtn');
-      more.append(icon('sliders'), '세부 설정');
-      more.onclick = () => { $('composerMore').hidden = !$('composerMore').hidden; };
-      $('startBtn').onclick = startSession;
-      $('adapterSelect').onchange = renderModelOptions;
-      $('promptInput').oninput = () => { $('composerError').textContent = ''; };
-      $('composer').onclick = (e) => { if (e.target === $('composer')) closeComposer(); };
-      document.querySelectorAll('[data-preset]').forEach(b => {
+      C.moreBtn.append(icon('sliders'), '세부 설정');
+      C.moreBtn.onclick = () => { C.more.hidden = !C.more.hidden; };
+      C.start.onclick = startSession;
+      C.adapter.onchange = renderModelOptions;
+      C.prompt.oninput = () => { C.error.textContent = ''; growPrompt(); };
+      C.prompt.onkeydown = (e) => {
+        if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); startSession(); }
+      };
+      C.presets.querySelectorAll('[data-preset]').forEach(b => {
         b.onclick = () => {
           const [prompt, autonomy] = b.dataset.preset.split('|');
-          if (adapterById.has('fit-demo')) setSelectValue($('adapterSelect'), 'fit-demo');
+          if (adapterById.has('fit-demo')) setSelectValue(C.adapter, 'fit-demo');
           renderModelOptions();
-          setSelectValue($('autonomySelect'), autonomy);
-          $('promptInput').value = prompt;
-          $('titleInput').value = '';
-          $('composerError').textContent = '';
+          setSelectValue(C.autonomy, autonomy);
+          C.prompt.value = prompt;
+          C.title.value = '';
+          C.error.textContent = '';
+          growPrompt();
+          C.prompt.focus();
         };
       });
       document.addEventListener('keydown', (e) => {
-        // 드롭다운 목록이 열려 있으면 화살표·Enter·Esc는 목록이 먼저 쓴다 (Esc가 새 세션 창까지 닫지 않게).
+        // 드롭다운 목록이 열려 있으면 화살표·Enter·Esc는 목록이 먼저 쓴다.
         if (menuKey(e)) { e.preventDefault(); e.stopPropagation(); return; }
         const inTerminal = document.activeElement?.closest?.('.xterm');
         if (e.key === 'Escape') {
-          if (!$('composer').hidden) { closeComposer(); e.preventDefault(); return; }
-          const scrims = document.querySelectorAll('.scrim:not(#composer)');
+          const scrims = document.querySelectorAll('.scrim');
           const top = scrims[scrims.length - 1];
           if (top?.closeScrim) { top.closeScrim(); e.preventDefault(); }
           return;
         }
-        if (e.ctrlKey && e.key === 'Enter' && !$('composer').hidden) { e.preventDefault(); startSession(); return; }
         if (e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === 'n' || e.key === 'N') && !inTerminal) { e.preventDefault(); openComposer(); }
       });
+    }
+
+    // 맡길 일 칸은 쓴 만큼 늘어난다 (최대 높이는 CSS).
+    function growPrompt() {
+      C.prompt.style.height = 'auto';
+      C.prompt.style.height = `${C.prompt.scrollHeight}px`;
     }
 
     // ================= 드롭다운 (브라우저 기본 select 대신) =================
@@ -1618,34 +1610,27 @@
     window.addEventListener('resize', closeMenu);
 
     function renderModelOptions() {
-      const adapter = adapterById.get($('adapterSelect').value);
+      const adapter = adapterById.get(C.adapter.value);
       const models = adapter?.models || [];
-      const select = $('modelSelect');
+      const select = C.model;
       select.replaceChildren();
       select.disabled = models.length === 0;
-      const def = el('option', null, models.length === 0 ? '선택 없음' : `기본값 (${adapter.defaultModel || 'CLI 설정'})`);
+      const def = el('option', null, models.length === 0 || !adapter.defaultModel ? '기본 모델' : `기본 모델 (${adapter.defaultModel})`);
       def.value = '';
       select.appendChild(def);
       models.forEach(m => { const o = el('option', null, m); o.value = m; select.appendChild(o); });
-      $('adapterDesc').textContent = adapter?.description || '';
-      $('presetRow').hidden = !adapterById.has('fit-demo');
-      updateComposerLabel();
+      // 모델을 고를 수 없는 에이전트(체험 하네스)는 모델 칸을 숨긴다.
+      select.closest('.dd').hidden = models.length === 0;
+      C.presets.hidden = !adapterById.has('fit-demo');
     }
 
-    function updateComposerLabel() {
-      const repo = repoName();
-      $('composerLabel').textContent = adapterById.get($('adapterSelect').value)?.terminal
-        ? `새 세션 · ${repo ? repo + ' 저장소에서 ' : ''}새 작업 폴더를 만들어 시작해요`
-        : '새 세션';
-    }
-
+    // "새 세션"·Ctrl N: 홈으로 가서 맡길 일 칸에 바로 커서를 둔다.
     function openComposer() {
-      updateComposerLabel();
-      $('composerError').textContent = '';
-      $('composer').hidden = false;
-      setTimeout(() => $('promptInput').focus(), 0);
+      if (ui.view !== 'home') go('home');
+      C.error.textContent = '';
+      // go()가 홈을 바로 그리므로 입력칸은 이미 화면에 있다.
+      C.prompt.focus();
     }
-    function closeComposer() { $('composer').hidden = true; }
 
     function confirmDialog({ title, body, okLabel, danger }) {
       return new Promise(resolve => {

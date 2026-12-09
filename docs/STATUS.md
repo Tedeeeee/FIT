@@ -79,6 +79,7 @@
   - 이어서 고친 점: 세션이 없을 때도 홈을 시안 구조(맡길 일 칸·숫자 카드·"FIT는 이렇게 일해요" 안내·오른쪽 목록)로 채움, 창 제목줄을 다크 테마로, 화면 글꼴 Pretendard 가변 글꼴(2.0MB, SIL OFL 1.1, `ui/vendor/LICENSE-pretendard.txt`)을 바이너리에 내장해 `/vendor/pretendard-variable.woff2`로 제공 — 테스트 1건 추가 (**전체 126건 통과**), release `fit.exe` 약 8.0MB
   - 자체 드롭다운: 브라우저·OS 기본 select 목록(파란 강조) 대신 화면 색에 맞춘 목록. 숨긴 `<select>`가 값·`change`를 그대로 가져 기존 코드는 그대로, 키보드(↑↓·Home·End·Enter·Esc) 지원, Esc는 목록만 닫음
   - **FIT 마크**: 주황 동그라미 가운데에 검정 ƒ (`ui/brand/fit-mark.svg`). 사이드바 로고·브라우저 탭 아이콘은 같은 SVG, 창 제목줄(32px)·작업 표시줄(128px) 아이콘은 `fit::brand::mark_rgba`가 같은 좌표로 직접 그림(이미지 파일·라이브러리 없음) — 테스트 3건 추가 (**전체 129건 통과**)
+  - 새 세션은 따로 뜨는 창 없이 **홈 위쪽 입력칸에서 바로** 쓰고 `Ctrl Enter`로 시작 (`새 세션`·`Ctrl N`은 홈으로 와서 커서를 둠). 긴 안내 문구는 빼고, 모델을 고를 수 없는 에이전트는 모델 칸을 숨김. 홈을 다시 그려도 입력칸은 옮기지 않아 쓰던 글·커서가 남음
   - `fit.exe` 파일 아이콘(탐색기·바로가기·고정한 작업 표시줄)도 마크로: `build.rs`가 `src/brand.rs`로 16~256px 7가지 크기 .ico를 그려 `winresource`(Windows 빌드 전용 build-dependency)로 실행 파일 리소스에 넣음. 리소스 컴파일러(rc.exe, Windows SDK)를 못 찾으면 경고만 남기고 기본 아이콘으로 빌드. 실제 확인: release `fit.exe`에서 꺼낸 아이콘이 마크, 파일 정보 `ProductName: FIT`. 탐색기가 예전 아이콘을 보여 주면 아이콘 캐시 때문이다
 - [ ] CLI hook으로 상태 판정(멈춤·질문 → 확인 필요, 완료 → 안 읽음)을 기존 상태 머신에 연결 (`claude` 먼저)
 - [ ] 가드레일 hook(PreToolUse): worktree 밖 경로·`.env`·위험 git 명령 차단
