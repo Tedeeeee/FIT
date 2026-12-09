@@ -10,14 +10,18 @@ import com.fit.harness.llm.StopReason;
 import com.fit.harness.llm.ToolCall;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * 실제 캡처한 Claude Code / Antigravity(agy)의 --output-format stream-json NDJSON 출력 파싱,
- * stdin 전용 명령 구성(argv 인젝션 차단 및 내장 도구 비활성화), CliLlmClient의 도구 이력 직렬화를 검증한다.
+ * stdin 전용 명령 구성(argv 인젝션 차단 및 내장 도구 비활성화), agy 잠금 설정과 내장 도구 실행 감지,
+ * CliLlmClient의 도구 이력 직렬화를 검증한다.
  */
 @DisplayName("구독 CLI(claude · agy) stream-json 파서 및 어댑터 테스트")
 class CliStreamParserTest {
@@ -87,7 +91,7 @@ class CliStreamParserTest {
         CliProcessRunner claudeRunner = new CliProcessRunner(
                 CliVendor.CLAUDE, "claude", "claude-sonnet", Path.of("."), Duration.ofSeconds(30), () -> false, parser
         );
-        List<String> claudeCmd = claudeRunner.buildCommand();
+        List<String> claudeCmd = claudeRunner.buildCommand(null);
         assertThat(claudeCmd).containsExactly(
                 "claude", "-p", "--output-format", "stream-json", "--verbose",
                 "--no-session-persistence", "--tools", "", "--model", "claude-sonnet"
@@ -96,12 +100,50 @@ class CliStreamParserTest {
         CliProcessRunner agyRunner = new CliProcessRunner(
                 CliVendor.AGY, "agy", "Gemini 4 Hydrogen (Low)", Path.of("."), Duration.ofSeconds(30), () -> false, parser
         );
-        List<String> agyCmd = agyRunner.buildCommand();
+        Path lockdown = Path.of("fit-agy-lockdown.json");
+        List<String> agyCmd = agyRunner.buildCommand(lockdown);
         assertThat(agyCmd).containsExactly(
                 "agy", "--input-format", "text", "--output-format", "stream-json",
+                "--settings", lockdown.toString(),
                 "--model", "Gemini 4 Hydrogen (Low)", "--print-timeout", "30s"
         );
         assertThat(agyCmd).doesNotContain("-p");
+        assertThatThrownBy(() -> agyRunner.buildCommand(null)).isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    @DisplayName("agy 잠금 설정은 strict 모드와 셸·파일 읽기/쓰기·MCP·URL 읽기 deny 규칙을 담은 유효한 JSON이다")
+    void agyLockdownSettingsDenyAllNativeToolCategories() {
+        JsonNode settings = new ObjectMapper().readTree(CliProcessRunner.AGY_LOCKDOWN_SETTINGS);
+
+        assertThat(settings.path("toolPermission").asString()).isEqualTo("strict");
+        List<String> deny = new ArrayList<>();
+        settings.path("permissions").path("deny").forEach(rule -> deny.add(rule.asString()));
+        assertThat(deny).containsExactlyInAnyOrder(
+                "command(*)", "read_file(*)", "write_file(*)", "mcp(*)", "read_url(*)"
+        );
+    }
+
+    @Test
+    @DisplayName("agy가 내장 도구를 실제로 실행(DONE)하면 응답이 성공이어도 실패로 바꾸고, 거부(ERROR)된 도구는 문제 삼지 않는다")
+    void rejectsAgyResultWhenNativeToolActuallyRan() {
+        String result = "{\"event\":\"result\",\"result\":{\"conversation_id\":\"c1\",\"status\":\"SUCCESS\",\"response\":\"완료\"}}";
+
+        CliExecutionResult ran = parser.parse(CliVendor.AGY, List.of(
+                "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"write_file\"}}",
+                "{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\"}}",
+                result
+        ), 0);
+        assertThat(ran.success()).isFalse();
+        assertThat(ran.errorMessage()).contains("FIT 보안 훅").contains("write_file, run_command");
+
+        CliExecutionResult denied = parser.parse(CliVendor.AGY, List.of(
+                "{\"event\":\"step_update\",\"step_update\":{\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"read_file\"}}",
+                "{\"event\":\"step_update\",\"step_update\":{\"state\":\"ERROR\",\"step_type\":\"tool\",\"tool_name\":\"read_file\"}}",
+                result
+        ), 0);
+        assertThat(denied.success()).isTrue();
+        assertThat(denied.responseText()).isEqualTo("완료");
     }
 
     @Test

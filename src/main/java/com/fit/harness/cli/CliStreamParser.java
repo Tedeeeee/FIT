@@ -1,7 +1,9 @@
 package com.fit.harness.cli;
 
 import com.fit.harness.llm.StopReason;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -73,6 +75,7 @@ public class CliStreamParser {
     private CliExecutionResult parseAgy(List<String> lines, int exitCode) {
         String conversationId = null;
         StringBuilder deltaFallback = new StringBuilder();
+        Set<String> executedTools = new LinkedHashSet<>();
         JsonNode resultNode = null;
 
         for (String line : lines) {
@@ -84,10 +87,7 @@ public class CliStreamParser {
             if ("init".equals(event)) {
                 conversationId = firstNonNull(textOrNull(node.get("conversation_id")), conversationId);
             } else if ("step_update".equals(event)) {
-                JsonNode step = node.path("step_update");
-                if ("agent_response".equals(step.path("step_type").asString(""))) {
-                    deltaFallback.append(step.path("text_delta").asString(""));
-                }
+                collectAgyStep(node.path("step_update"), deltaFallback, executedTools);
             } else if ("result".equals(event)) {
                 resultNode = node.path("result");
             }
@@ -96,7 +96,29 @@ public class CliStreamParser {
         if (resultNode == null) {
             return missingResult(CliVendor.AGY, conversationId, deltaFallback.toString(), exitCode);
         }
-        return toAgyResult(resultNode, conversationId, deltaFallback.toString(), exitCode);
+        CliExecutionResult result = toAgyResult(resultNode, conversationId, deltaFallback.toString(), exitCode);
+        return executedTools.isEmpty() ? result : rejectNativeToolUse(result, executedTools);
+    }
+
+    private void collectAgyStep(JsonNode step, StringBuilder deltaFallback, Set<String> executedTools) {
+        String stepType = step.path("step_type").asString("");
+        if ("agent_response".equals(stepType)) {
+            deltaFallback.append(step.path("text_delta").asString(""));
+        } else if ("tool".equals(stepType) && "DONE".equals(step.path("state").asString(""))) {
+            executedTools.add(step.path("tool_name").asString("unknown"));
+        }
+    }
+
+    /**
+     * 잠금 설정(--settings)이 우회되거나 agy 업데이트로 무시돼 내장 도구가 실제로 실행된 경우,
+     * 응답을 그대로 신뢰하지 않고 실패로 바꿔 FIT 보안 훅 우회를 드러낸다 (fail-closed).
+     */
+    private CliExecutionResult rejectNativeToolUse(CliExecutionResult result, Set<String> executedTools) {
+        String message = "agy 내장 도구가 FIT 보안 훅을 거치지 않고 실행되었습니다: " + String.join(", ", executedTools);
+        return new CliExecutionResult(
+                result.vendor(), result.remoteSessionId(), false, result.responseText(), result.stopReason(),
+                result.inputTokens(), result.outputTokens(), result.costUsd(), result.exitCode(), message
+        );
     }
 
     private CliExecutionResult toAgyResult(

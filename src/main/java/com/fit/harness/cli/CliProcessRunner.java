@@ -4,10 +4,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
@@ -21,6 +23,7 @@ import lombok.RequiredArgsConstructor;
  * - Claude와 Agy 모두 프롬프트를 argv가 아닌 UTF-8 stdin으로 전달해 Windows argv 인젝션과 32KB 명령줄 한도를 원천 차단한다.
  * - 별도 Virtual Thread에서 stdout을 동시에 읽어 파이프 버퍼 데드락을 방지하고, 타임아웃 시 손자 프로세스까지 정리한다.
  * - Claude CLI의 내장 도구는 항상 꺼서(--tools "") FIT 보안 훅 우회를 막는다.
+ *   agy는 끄기 옵션이 없어 --settings 잠금 파일(strict + deny 규칙)로 막는다.
  *   Worktree 격리(마일스톤 3)가 생기기 전까지는 켜는 경로 자체를 두지 않는다.
  * - 취소 신호(cancelRequested)를 짧은 간격으로 확인해 제한 시간을 기다리지 않고 프로세스 트리를 즉시 정리한다.
  */
@@ -29,6 +32,15 @@ public class CliProcessRunner {
 
     private static final Executor DRAIN_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
     private static final long CANCEL_POLL_MILLIS = 200L;
+
+    /**
+     * agy 내장 도구 잠금 설정. agy에는 Claude의 --tools "" 같은 끄기 옵션이 없어서
+     * 승인 불가 도구를 자동 거부하는 strict 모드 + 셸·파일 읽기/쓰기·MCP·URL 읽기 deny 규칙으로 막는다.
+     * Windows ProcessBuilder가 인자 속 큰따옴표를 보존하지 못하므로 JSON은 임시 파일 경로로 넘긴다.
+     */
+    static final String AGY_LOCKDOWN_SETTINGS = """
+            {"toolPermission":"strict","permissions":{"deny":["command(*)","read_file(*)","write_file(*)","mcp(*)","read_url(*)"]}}
+            """;
 
     private final CliVendor vendor;
     private final String executable;
@@ -39,7 +51,18 @@ public class CliProcessRunner {
     private final CliStreamParser parser;
 
     public CliExecutionResult executePrompt(String prompt) {
-        List<String> command = buildCommand();
+        Path agySettingsFile = null;
+        try {
+            agySettingsFile = vendor == CliVendor.AGY ? writeAgyLockdownSettings() : null;
+            return runProcess(buildCommand(agySettingsFile), prompt);
+        } catch (IOException e) {
+            throw new IllegalStateException(vendor + " CLI 실행 준비 실패: " + e.getMessage(), e);
+        } finally {
+            deleteQuietly(agySettingsFile);
+        }
+    }
+
+    private CliExecutionResult runProcess(List<String> command, String prompt) {
         ProcessBuilder builder = new ProcessBuilder(command);
         if (workingDirectory != null) {
             builder.directory(workingDirectory.toFile());
@@ -64,7 +87,7 @@ public class CliProcessRunner {
         }
     }
 
-    List<String> buildCommand() {
+    List<String> buildCommand(Path agySettingsFile) {
         List<String> cmd = new ArrayList<>();
         cmd.add(executable);
         switch (vendor) {
@@ -86,6 +109,8 @@ public class CliProcessRunner {
                 cmd.add("text");
                 cmd.add("--output-format");
                 cmd.add("stream-json");
+                cmd.add("--settings");
+                cmd.add(Objects.requireNonNull(agySettingsFile, "agy 잠금 설정 파일이 필요합니다.").toString());
                 if (model != null && !model.isBlank()) {
                     cmd.add("--model");
                     cmd.add(model);
@@ -95,6 +120,23 @@ public class CliProcessRunner {
             }
         }
         return cmd;
+    }
+
+    private Path writeAgyLockdownSettings() throws IOException {
+        Path file = Files.createTempFile("fit-agy-lockdown-", ".json");
+        Files.writeString(file, AGY_LOCKDOWN_SETTINGS, StandardCharsets.UTF_8);
+        return file;
+    }
+
+    private void deleteQuietly(Path file) {
+        if (file == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) {
+            file.toFile().deleteOnExit();
+        }
     }
 
     private void awaitExitOrDestroy(Process process) throws InterruptedException {
