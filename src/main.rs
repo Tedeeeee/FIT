@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use fit::control::config::FitConfig;
+use fit::control::terminal::TerminalRegistry;
 use fit::control::web;
 use fit::harness::log::JsonlEventLogger;
 use tracing_subscriber::EnvFilter;
@@ -78,7 +79,13 @@ async fn run() -> Result<(), String> {
         })?;
 
     let logger = Arc::new(JsonlEventLogger::new(&config.log_dir()));
-    let app = web::build_app(config.build_adapters(), logger);
+    let terminals = TerminalRegistry::new();
+    let mut adapters = config.build_adapters();
+    match config.build_terminal_adapters(terminals.clone()) {
+        Ok(extra) => adapters.extend(extra),
+        Err(e) => tracing::warn!("터미널 세션을 끄고 시작합니다: {e}"),
+    }
+    let app = web::build_app_with_terminals(adapters, logger, terminals);
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|e| format!("{address}에서 서버를 열지 못했습니다: {e}"))?;

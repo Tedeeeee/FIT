@@ -1,0 +1,438 @@
+//! 터미널 세션(M3) 테스트: 진짜 PTY로 프로그램을 띄워 출력·입력·종료 코드·취소를 확인하고,
+//! 터미널 어댑터가 세션마다 worktree를 만들어 그 안에서 실행하는지, 세션 상태가 맞게 바뀌는지, 웹소켓 접근 제어를 확인한다.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use fit::control::adapter::{AgentAdapter, TerminalAgentAdapter, claude_args};
+use fit::control::config::FitConfig;
+use fit::control::model::{SessionSnapshot, SessionStatus};
+use fit::control::session_manager::{NewSession, SessionManager, noop_broadcaster};
+use fit::control::terminal::{Terminal, TerminalOutcome, TerminalRegistry, TerminalSpec};
+use fit::control::web::build_app_with_terminals;
+use fit::control::worktree::WorktreeManager;
+use fit::harness::event::noop_listener;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// 운영체제별 셸 명령 (Windows는 cmd, 그 밖에는 sh).
+fn shell(command: &str) -> (String, Vec<String>) {
+    if cfg!(windows) {
+        ("cmd".into(), vec!["/c".into(), command.into()])
+    } else {
+        ("sh".into(), vec!["-c".into(), command.into()])
+    }
+}
+
+fn spec(command: &str, cwd: &Path) -> TerminalSpec {
+    let (program, args) = shell(command);
+    TerminalSpec::new(&program, args, cwd.to_path_buf())
+}
+
+/// 다른 스레드에서 끝날 때까지 기다린다. 제한 시간을 넘기면 테스트 실패.
+fn wait_with_timeout(terminal: &Arc<Terminal>, cancel: Arc<AtomicBool>) -> TerminalOutcome {
+    let (tx, rx) = mpsc::channel();
+    let terminal = terminal.clone();
+    thread::spawn(move || {
+        let _ = tx.send(terminal.wait(&cancel));
+    });
+    rx.recv_timeout(WAIT)
+        .expect("터미널이 제한 시간 안에 끝나지 않았다")
+}
+
+fn wait_for_text(terminal: &Terminal, needle: &str) {
+    let deadline = Instant::now() + WAIT;
+    while !terminal.history_text().contains(needle) {
+        assert!(
+            Instant::now() < deadline,
+            "터미널 출력에 {needle:?}가 나오지 않았다: {:?}",
+            terminal.history_text()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn 터미널은_프로그램_출력을_기록하고_정상_종료_코드를_알린다() {
+    let dir = TempDir::new().unwrap();
+    let terminal = Terminal::spawn(&spec("echo hello-fit", dir.path())).unwrap();
+    let subscription = terminal.subscribe();
+
+    let outcome = wait_with_timeout(&terminal, Arc::new(AtomicBool::new(false)));
+
+    assert_eq!(outcome, TerminalOutcome::Exited(Some(0)));
+    assert!(terminal.history_text().contains("hello-fit"));
+    assert_eq!(terminal.exit_code(), Some(Some(0)));
+    assert!(
+        !terminal.history_text().contains("\x1b[6n"),
+        "ConPTY의 첫 커서 위치 질문은 FIT가 답하고 기록에서 뺀다"
+    );
+    assert_eq!(subscription.exited, None);
+}
+
+#[test]
+fn 종료_코드가_0이_아니면_그_코드를_알린다() {
+    let dir = TempDir::new().unwrap();
+    let terminal = Terminal::spawn(&spec("exit 3", dir.path())).unwrap();
+
+    let outcome = wait_with_timeout(&terminal, Arc::new(AtomicBool::new(false)));
+
+    assert_eq!(outcome, TerminalOutcome::Exited(Some(3)));
+}
+
+#[test]
+fn 키_입력을_보내면_프로그램이_받아서_처리한다() {
+    let dir = TempDir::new().unwrap();
+    let spec = if cfg!(windows) {
+        TerminalSpec::new(
+            "powershell",
+            vec![
+                "-NoProfile".into(),
+                "-Command".into(),
+                "$line = Read-Host 'ready'; Write-Output ('got:' + $line)".into(),
+            ],
+            dir.path().to_path_buf(),
+        )
+    } else {
+        spec("printf ready; read line; echo got:$line", dir.path())
+    };
+    let terminal = Terminal::spawn(&spec).unwrap();
+    wait_for_text(&terminal, "ready");
+
+    terminal.write_input(b"abc123\r").unwrap();
+    let outcome = wait_with_timeout(&terminal, Arc::new(AtomicBool::new(false)));
+
+    assert_eq!(outcome, TerminalOutcome::Exited(Some(0)));
+    assert!(
+        terminal.history_text().contains("got:abc123"),
+        "{:?}",
+        terminal.history_text()
+    );
+}
+
+#[test]
+fn 취소하면_오래_도는_프로그램을_끝내고_cancelled를_돌려준다() {
+    let dir = TempDir::new().unwrap();
+    let long = if cfg!(windows) {
+        "ping -n 60 127.0.0.1"
+    } else {
+        "sleep 60"
+    };
+    let terminal = Terminal::spawn(&spec(long, dir.path())).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let trigger = cancel.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        trigger.store(true, Ordering::SeqCst);
+    });
+    let started = Instant::now();
+
+    let outcome = wait_with_timeout(&terminal, cancel);
+
+    assert_eq!(outcome, TerminalOutcome::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(terminal.exit_code(), Some(None));
+    assert!(terminal.write_input(b"x").is_err());
+}
+
+#[test]
+fn 나중에_구독해도_지금까지의_출력과_종료_소식을_받는다() {
+    let dir = TempDir::new().unwrap();
+    let terminal = Terminal::spawn(&spec("echo late-viewer", dir.path())).unwrap();
+    wait_with_timeout(&terminal, Arc::new(AtomicBool::new(false)));
+
+    let subscription = terminal.subscribe();
+
+    assert!(String::from_utf8_lossy(&subscription.history).contains("late-viewer"));
+    assert_eq!(subscription.exited, Some(Some(0)));
+}
+
+#[test]
+fn 터미널_크기는_허용_범위_안만_받는다() {
+    let dir = TempDir::new().unwrap();
+    let terminal = Terminal::spawn(&spec("echo size", dir.path())).unwrap();
+
+    assert!(terminal.resize(100, 30).is_ok());
+    assert!(terminal.resize(0, 30).is_err());
+    assert!(terminal.resize(100, 0).is_err());
+    assert!(terminal.resize(501, 30).is_err());
+    wait_with_timeout(&terminal, Arc::new(AtomicBool::new(false)));
+}
+
+#[test]
+fn 없는_프로그램이면_실행_오류를_돌려준다() {
+    let dir = TempDir::new().unwrap();
+    let spec = TerminalSpec::new("fit-no-such-program-xyz", vec![], dir.path().to_path_buf());
+
+    assert!(Terminal::spawn(&spec).is_err());
+}
+
+#[test]
+fn claude_명령은_모델을_넘기고_프롬프트를_옵션_뒤에_둔다() {
+    assert_eq!(
+        claude_args(Some("haiku"), "--help 말고 일해줘"),
+        vec!["--model", "haiku", "--", "--help 말고 일해줘"]
+    );
+    assert_eq!(claude_args(None, "안녕"), vec!["--", "안녕"]);
+    assert_eq!(claude_args(Some("  "), "안녕"), vec!["--", "안녕"]);
+}
+
+// ---- 세션 연결 ----
+
+struct Repo {
+    _repo_dir: TempDir,
+    _worktrees_dir: TempDir,
+    repo: PathBuf,
+    worktrees: PathBuf,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?} 실패");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn repo() -> Repo {
+    let repo_dir = TempDir::new().unwrap();
+    let worktrees_dir = TempDir::new().unwrap();
+    let repo = dunce::canonicalize(repo_dir.path()).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "FIT 테스트"]);
+    git(&repo, &["config", "user.email", "fit-test@localhost"]);
+    fs::write(repo.join("README.md"), "원본\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "초기 커밋"]);
+    Repo {
+        worktrees: worktrees_dir.path().join("sessions"),
+        repo,
+        _repo_dir: repo_dir,
+        _worktrees_dir: worktrees_dir,
+    }
+}
+
+fn terminal_adapter(
+    repo: &Repo,
+    terminals: Arc<TerminalRegistry>,
+    command: &'static str,
+) -> Arc<dyn AgentAdapter> {
+    let worktrees = Arc::new(WorktreeManager::new(&repo.repo, &repo.worktrees).unwrap());
+    Arc::new(TerminalAgentAdapter::new(
+        "test-terminal",
+        "테스트 터미널",
+        "테스트용",
+        worktrees,
+        terminals,
+        move |_run, worktree| spec(command, &worktree.path),
+    ))
+}
+
+fn start(manager: &SessionManager, adapter_id: &str) -> SessionSnapshot {
+    manager
+        .start_session(NewSession {
+            adapter_id: Some(adapter_id.to_string()),
+            model: None,
+            title: None,
+            prompt: Some("터미널 세션 테스트".to_string()),
+            autonomy_level: None,
+            notification_level: None,
+        })
+        .unwrap()
+}
+
+fn wait_status(manager: &SessionManager, id: &str, wanted: SessionStatus) -> SessionSnapshot {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let snapshot = manager.get_session(id).unwrap();
+        if snapshot.status == wanted {
+            return snapshot;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{wanted:?}가 되지 않았다: {snapshot:?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn 터미널_세션은_자기_worktree_안에서_실행되고_정상_종료되면_안_읽음이_된다() {
+    let repo = repo();
+    let terminals = TerminalRegistry::new();
+    let command = if cfg!(windows) { "cd" } else { "pwd" };
+    let adapter = terminal_adapter(&repo, terminals.clone(), command);
+    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
+
+    let started = start(&manager, "test-terminal");
+    let done = wait_status(&manager, &started.id, SessionStatus::Unread);
+
+    let terminal = terminals.get(&started.id).expect("터미널이 등록돼야 한다");
+    let worktree_path = repo.worktrees.join(&started.id);
+    assert!(worktree_path.is_dir());
+    assert!(
+        terminal.history_text().contains(&started.id),
+        "터미널이 worktree 폴더에서 실행돼야 한다: {:?}",
+        terminal.history_text()
+    );
+    let branch = format!("fit/{}", started.id);
+    assert!(
+        !git(&repo.repo, &["branch", "--list", &branch])
+            .trim()
+            .is_empty()
+    );
+    assert_eq!(
+        git(&repo.repo, &["branch", "--show-current"]).trim(),
+        "main"
+    );
+    let message = done.final_message.unwrap();
+    assert!(message.contains("정상 종료"), "{message}");
+    assert!(message.contains(&branch), "{message}");
+    assert!(done.logs.iter().any(|l| l.event_type == "TurnStarted"));
+}
+
+#[test]
+fn 터미널이_0이_아닌_코드로_끝나면_세션이_실패한다() {
+    let repo = repo();
+    let adapter = terminal_adapter(&repo, TerminalRegistry::new(), "exit 7");
+    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
+
+    let started = start(&manager, "test-terminal");
+    let failed = wait_status(&manager, &started.id, SessionStatus::Failed);
+
+    assert!(failed.attention_reason.unwrap().contains("종료 코드 7"));
+}
+
+#[test]
+fn 터미널_세션을_취소하면_프로그램이_끝나고_취소_상태가_유지된다() {
+    let repo = repo();
+    let terminals = TerminalRegistry::new();
+    let long = if cfg!(windows) {
+        "ping -n 60 127.0.0.1"
+    } else {
+        "sleep 60"
+    };
+    let adapter = terminal_adapter(&repo, terminals.clone(), long);
+    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
+    let started = start(&manager, "test-terminal");
+    let deadline = Instant::now() + WAIT;
+    while terminals.get(&started.id).is_none() {
+        assert!(Instant::now() < deadline, "터미널이 등록되지 않았다");
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    manager.cancel_session(&started.id).unwrap();
+
+    let terminal = terminals.get(&started.id).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while terminal.exit_code().is_none() {
+        assert!(Instant::now() < deadline, "취소 후 터미널이 끝나지 않았다");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        manager.get_session(&started.id).unwrap().status,
+        SessionStatus::Cancelled
+    );
+}
+
+#[test]
+fn worktree를_만들_수_없으면_세션이_실패하고_터미널을_띄우지_않는다() {
+    let repo = repo();
+    let terminals = TerminalRegistry::new();
+    let adapter = terminal_adapter(&repo, terminals.clone(), "echo never");
+    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
+    // 다음 세션 ID를 알 수 없으므로, worktree 폴더 자리를 파일로 막아 생성 자체를 실패시킨다.
+    fs::create_dir_all(repo.worktrees.parent().unwrap()).unwrap();
+    fs::write(&repo.worktrees, "폴더 자리를 막는 파일").unwrap();
+
+    let started = start(&manager, "test-terminal");
+    let failed = wait_status(&manager, &started.id, SessionStatus::Failed);
+
+    assert!(failed.attention_reason.is_some());
+    assert!(terminals.get(&started.id).is_none());
+}
+
+#[test]
+fn 터미널_어댑터는_목록에서_터미널로_표시된다() {
+    let repo = repo();
+    let adapter = terminal_adapter(&repo, TerminalRegistry::new(), "echo x");
+    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
+
+    let summary = manager.list_adapters();
+
+    assert!(summary[0].terminal);
+}
+
+#[test]
+fn 설정에_terminal_절이_없으면_터미널_어댑터를_만들지_않는다() {
+    let mut config = FitConfig::embedded();
+    config.terminal = None;
+
+    assert!(
+        config
+            .build_terminal_adapters(TerminalRegistry::new())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(FitConfig::embedded().terminal.is_some());
+}
+
+// ---- 웹소켓 접근 제어 ----
+
+async fn ws_status(uri: &str, origin: Option<&str>) -> StatusCode {
+    let app = build_app_with_terminals(Vec::new(), noop_listener(), TerminalRegistry::new());
+    let mut request = Request::builder().uri(uri);
+    if let Some(origin) = origin {
+        request = request.header(header::ORIGIN, origin);
+    }
+    app.oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn 외부_출처의_터미널_웹소켓은_403으로_막는다() {
+    assert_eq!(
+        ws_status("/ws/terminals/sess-1234", Some("http://evil.example")).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn 없는_세션의_터미널_웹소켓은_404를_돌려준다() {
+    assert_eq!(
+        ws_status("/ws/terminals/sess-none", Some("http://localhost:8080")).await,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn 웹_터미널_화면_파일을_내장해_제공한다() {
+    for (uri, kind) in [
+        ("/vendor/xterm.js", "javascript"),
+        ("/vendor/xterm.css", "css"),
+        ("/vendor/addon-fit.js", "javascript"),
+    ] {
+        let app = build_app_with_terminals(Vec::new(), noop_listener(), TerminalRegistry::new());
+        let response = app
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        let content_type = response.headers()[header::CONTENT_TYPE].to_str().unwrap();
+        assert!(content_type.contains(kind), "{uri}: {content_type}");
+    }
+}

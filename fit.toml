@@ -10,6 +10,12 @@ port = 8080
 root = "."
 log_dir = "logs"
 
+# 터미널 세션 (M3): 세션마다 git worktree를 만들고 CLI를 진짜 터미널로 띄운다.
+# 워크스페이스(root)가 git 저장소여야 하며, worktree_dir은 그 저장소 밖이어야 한다.
+# 이 절을 지우면 터미널 세션 어댑터를 만들지 않는다.
+[terminal]
+worktree_dir = "../fit-worktrees"
+
 # 구독 로그인된 CLI 어댑터.
 # models: 관제실에서 고를 수 있는 모델 목록 (비우면 모델 선택 끔)
 # default_model: 모델을 안 골랐을 때 쓸 값 (비우면 CLI 자체 기본 모델)

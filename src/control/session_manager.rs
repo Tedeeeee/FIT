@@ -77,6 +77,8 @@ pub struct AdapterSummary {
     pub description: String,
     pub models: Vec<String>,
     pub default_model: Option<String>,
+    /// 진짜 터미널 세션 어댑터면 true
+    pub terminal: bool,
 }
 
 pub struct SessionManager {
@@ -110,6 +112,7 @@ impl SessionManager {
                 description: a.description().to_string(),
                 models: a.models().to_vec(),
                 default_model: a.default_model().map(str::to_string),
+                terminal: a.is_terminal(),
             })
             .collect()
     }

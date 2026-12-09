@@ -2,12 +2,14 @@
 
 mod cli;
 mod demo;
+mod terminal;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub use cli::CliAgentAdapter;
 pub use demo::DemoHarnessAdapter;
+pub use terminal::{TerminalAgentAdapter, claude_args};
 
 use super::model::AutonomyLevel;
 use crate::harness::agent_loop::AgentLoopResult;
@@ -38,6 +40,11 @@ pub trait AgentAdapter: Send + Sync {
 
     fn default_model(&self) -> Option<&str> {
         None
+    }
+
+    /// 진짜 터미널로 실행하는 어댑터인지 (UI가 터미널 화면을 띄울지 정한다).
+    fn is_terminal(&self) -> bool {
+        false
     }
 
     fn execute(&self, run: AdapterRun) -> Result<AgentLoopResult, String>;

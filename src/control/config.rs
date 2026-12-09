@@ -1,6 +1,7 @@
 //! `fit.toml` 설정을 읽어 관제실 어댑터 목록을 조립한다.
 //! - 설정 파일이 없으면 바이너리에 내장된 기본 `fit.toml`을 쓴다.
 //! - 모델 목록은 앞뒤 공백·빈 값·중복을 정리하고 원래 순서를 지킨다.
+//! - `[terminal]` 절이 있으면 터미널 세션 어댑터(M3)를 함께 만든다. 없으면 기존 어댑터만 쓴다.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,9 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::adapter::{AgentAdapter, CliAgentAdapter, DemoHarnessAdapter};
+use super::adapter::{AgentAdapter, CliAgentAdapter, DemoHarnessAdapter, TerminalAgentAdapter};
+use super::terminal::TerminalRegistry;
+use super::worktree::WorktreeManager;
 use crate::harness::cli::CliVendor;
 
 /// 저장소 루트의 `fit.toml`을 그대로 내장한 기본 설정.
@@ -21,6 +24,16 @@ pub struct FitConfig {
     pub server: ServerConfig,
     pub workspace: WorkspaceConfig,
     pub cli: CliConfigs,
+    #[serde(default)]
+    pub terminal: Option<TerminalConfig>,
+}
+
+/// 터미널 세션 설정 (M3).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalConfig {
+    /// 세션별 worktree를 만들 폴더. 워크스페이스 저장소 밖이어야 한다 (상대 경로는 실행 위치 기준).
+    pub worktree_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -128,6 +141,31 @@ impl FitConfig {
                 &self.cli.codex,
             ),
         ]
+    }
+}
+
+impl FitConfig {
+    /// 터미널 세션 어댑터 목록. `[terminal]`이 없으면 빈 목록, 워크스페이스가 git 저장소가 아니면 오류.
+    pub fn build_terminal_adapters(
+        &self,
+        terminals: Arc<TerminalRegistry>,
+    ) -> Result<Vec<Arc<dyn AgentAdapter>>, String> {
+        let Some(terminal) = &self.terminal else {
+            return Ok(Vec::new());
+        };
+        let worktrees = Arc::new(WorktreeManager::new(
+            &self.workspace_root(),
+            &absolute(&terminal.worktree_dir),
+        )?);
+        worktrees.prune()?;
+        let claude = &self.cli.claude;
+        Ok(vec![Arc::new(TerminalAgentAdapter::claude(
+            &claude.executable,
+            normalize_models(&claude.models),
+            blank_to_none(&claude.default_model),
+            worktrees,
+            terminals,
+        ))])
     }
 }
 

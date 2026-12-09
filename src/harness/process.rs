@@ -81,6 +81,40 @@ impl KillableChild {
     }
 }
 
+/// 다른 방식(PTY 등)으로 이미 띄운 프로세스를 PID로 묶어, 손자 프로세스까지 한 번에 끝낼 수 있게 한다.
+/// Windows는 PID를 새 Job Object에 넣고(실패하면 taskkill로 대신), 그 밖의 OS는 프로세스 그룹 전체에 SIGKILL을 보낸다.
+pub struct ProcessTree {
+    pid: u32,
+    #[cfg(windows)]
+    job: Option<windows_job::Job>,
+}
+
+impl ProcessTree {
+    pub fn attach(pid: u32) -> Self {
+        Self {
+            pid,
+            #[cfg(windows)]
+            job: windows_job::Job::assign_pid(pid),
+        }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn kill(&self) {
+        #[cfg(windows)]
+        match &self.job {
+            Some(job) => job.terminate(),
+            None => taskkill_tree(self.pid),
+        }
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(self.pid as i32), libc::SIGKILL);
+        }
+    }
+}
+
 #[cfg(windows)]
 fn taskkill_tree(pid: u32) {
     let _ = Command::new("taskkill")
@@ -126,6 +160,9 @@ mod windows_job {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
         SetInformationJobObject, TerminateJobObject,
     };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
 
     pub struct Job(HANDLE);
 
@@ -136,6 +173,23 @@ mod windows_job {
     impl Job {
         /// 자식 프로세스를 새 Job에 넣는다. 실패하면 None (호출자가 taskkill로 대신 정리).
         pub fn assign(child: &Child) -> Option<Self> {
+            Self::assign_handle(child.as_raw_handle() as HANDLE)
+        }
+
+        /// PID로 프로세스를 열어 새 Job에 넣는다. 열지 못하면 None.
+        pub fn assign_pid(pid: u32) -> Option<Self> {
+            unsafe {
+                let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+                if process.is_null() {
+                    return None;
+                }
+                let job = Self::assign_handle(process);
+                CloseHandle(process);
+                job
+            }
+        }
+
+        fn assign_handle(process: HANDLE) -> Option<Self> {
             unsafe {
                 let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
                 if handle.is_null() {
@@ -150,7 +204,7 @@ mod windows_job {
                     &info as *const _ as *const core::ffi::c_void,
                     std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
                 );
-                let assigned = AssignProcessToJobObject(handle, child.as_raw_handle() as HANDLE);
+                let assigned = AssignProcessToJobObject(handle, process);
                 (configured != 0 && assigned != 0).then_some(job)
             }
         }

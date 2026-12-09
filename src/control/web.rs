@@ -2,6 +2,7 @@
 //! - UI는 이 API와 WebSocket만 통해 SessionManager와 통신한다.
 //! - 잘못된 요청은 400, 없는 세션은 404로 `{"error": "..."}` 본문을 돌려준다.
 //! - WebSocket은 localhost·127.0.0.1 출처(또는 Origin 없는 로컬 도구)만 받는다.
+//! - `/ws/terminals/{id}`: 터미널 세션의 화면 출력(바이너리 프레임)과 키 입력·크기 변경(JSON 텍스트 프레임)을 주고받는다.
 
 use std::sync::Arc;
 
@@ -20,21 +21,35 @@ use tokio::sync::broadcast;
 use super::adapter::AgentAdapter;
 use super::model::{AutonomyLevel, NotificationLevel, SessionSnapshot};
 use super::session_manager::{NewSession, SessionBroadcaster, SessionError, SessionManager};
+use super::terminal::{Terminal, TerminalEvent, TerminalRegistry};
 use crate::harness::event::AgentEventListener;
 
 const INDEX_HTML: &str = include_str!("../../ui/index.html");
+const XTERM_JS: &str = include_str!("../../ui/vendor/xterm.js");
+const XTERM_CSS: &str = include_str!("../../ui/vendor/xterm.css");
+const XTERM_FIT_JS: &str = include_str!("../../ui/vendor/addon-fit.js");
 const BROADCAST_BUFFER: usize = 256;
 
 #[derive(Clone)]
 pub struct AppState {
     pub manager: Arc<SessionManager>,
     events: broadcast::Sender<String>,
+    terminals: Arc<TerminalRegistry>,
 }
 
 /// 어댑터와 이벤트 영구 기록기로 SessionManager와 WebSocket 브로드캐스트를 묶어 라우터를 만든다.
 pub fn build_app(
     adapters: Vec<Arc<dyn AgentAdapter>>,
     persistence: Arc<dyn AgentEventListener>,
+) -> Router {
+    build_app_with_terminals(adapters, persistence, TerminalRegistry::new())
+}
+
+/// 터미널 세션 어댑터와 같은 터미널 보관소를 써서 `/ws/terminals/{id}`가 그 터미널을 찾게 한다.
+pub fn build_app_with_terminals(
+    adapters: Vec<Arc<dyn AgentAdapter>>,
+    persistence: Arc<dyn AgentEventListener>,
+    terminals: Arc<TerminalRegistry>,
 ) -> Router {
     let (events, _) = broadcast::channel::<String>(BROADCAST_BUFFER);
     let sender = events.clone();
@@ -50,7 +65,11 @@ pub fn build_app(
         }
     });
     let manager = Arc::new(SessionManager::new(adapters, persistence, broadcaster));
-    router(AppState { manager, events })
+    router(AppState {
+        manager,
+        events,
+        terminals,
+    })
 }
 
 pub fn router(state: AppState) -> Router {
@@ -64,6 +83,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sessions/{id}/cancel", post(cancel_session))
         .route("/api/sessions/{id}/preferences", patch(update_preferences))
         .route("/ws/sessions", get(session_socket))
+        .route("/ws/terminals/{id}", get(terminal_socket))
+        .route("/vendor/xterm.js", get(xterm_js))
+        .route("/vendor/xterm.css", get(xterm_css))
+        .route("/vendor/addon-fit.js", get(xterm_fit_js))
         .with_state(state)
 }
 
@@ -109,6 +132,27 @@ type ApiResult<T> = Result<Json<T>, ApiError>;
 
 async fn index() -> Html<&'static str> {
     Html(INDEX_HTML)
+}
+
+async fn xterm_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        XTERM_JS,
+    )
+}
+
+async fn xterm_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        XTERM_CSS,
+    )
+}
+
+async fn xterm_fit_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        XTERM_FIT_JS,
+    )
 }
 
 async fn list_adapters(State(state): State<AppState>) -> impl IntoResponse {
@@ -191,15 +235,8 @@ async fn session_socket(
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    let origin = headers
-        .get(header::ORIGIN)
-        .map(|v| v.to_str().unwrap_or("(읽을 수 없는 Origin)"));
-    if !is_allowed_origin(origin) {
-        return ApiError(
-            StatusCode::FORBIDDEN,
-            "허용되지 않은 출처의 WebSocket 연결입니다.".to_string(),
-        )
-        .into_response();
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
     }
     let upgrade = match upgrade {
         Ok(upgrade) => upgrade,
@@ -231,6 +268,105 @@ async fn relay_snapshots(mut socket: WebSocket, mut receiver: broadcast::Receive
             },
         }
     }
+}
+
+fn reject_origin(headers: &HeaderMap) -> Option<Response> {
+    let origin = headers
+        .get(header::ORIGIN)
+        .map(|v| v.to_str().unwrap_or("(읽을 수 없는 Origin)"));
+    (!is_allowed_origin(origin)).then(|| {
+        ApiError(
+            StatusCode::FORBIDDEN,
+            "허용되지 않은 출처의 WebSocket 연결입니다.".to_string(),
+        )
+        .into_response()
+    })
+}
+
+/// 출처 검사 → 터미널 찾기(없으면 404) → 업그레이드 순서로 처리한다.
+async fn terminal_socket(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Response {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
+    }
+    let Some(terminal) = state.terminals.get(&id) else {
+        return ApiError(
+            StatusCode::NOT_FOUND,
+            format!("터미널을 찾을 수 없습니다: {id}"),
+        )
+        .into_response();
+    };
+    match upgrade {
+        Ok(upgrade) => upgrade.on_upgrade(move |socket| relay_terminal(socket, terminal)),
+        Err(rejection) => rejection.into_response(),
+    }
+}
+
+/// 브라우저에서 오는 터미널 메시지.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum TerminalInput {
+    Input { data: String },
+    Resize { cols: u16, rows: u16 },
+}
+
+/// 지금까지의 화면을 먼저 보내고, 이후 출력과 종료 소식을 흘려보내며, 키 입력·크기 변경을 터미널에 전달한다.
+async fn relay_terminal(mut socket: WebSocket, terminal: Arc<Terminal>) {
+    let subscription = terminal.subscribe();
+    let mut events = subscription.events;
+    if !subscription.history.is_empty()
+        && socket
+            .send(Message::Binary(subscription.history.into()))
+            .await
+            .is_err()
+    {
+        return;
+    }
+    if let Some(code) = subscription.exited {
+        let _ = socket.send(exit_message(code)).await;
+    }
+    loop {
+        tokio::select! {
+            event = events.recv() => {
+                let message = match event {
+                    Ok(TerminalEvent::Output(bytes)) => Message::Binary(bytes.into()),
+                    Ok(TerminalEvent::Exited(code)) => exit_message(code),
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::debug!("느린 터미널 화면이 출력 {skipped}개를 건너뛰었습니다");
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                if socket.send(message).await.is_err() {
+                    break;
+                }
+            }
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Text(text))) => apply_terminal_input(&terminal, text.as_str()),
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => break,
+            },
+        }
+    }
+}
+
+fn apply_terminal_input(terminal: &Terminal, text: &str) {
+    let result = match serde_json::from_str::<TerminalInput>(text) {
+        Ok(TerminalInput::Input { data }) => terminal.write_input(data.as_bytes()),
+        Ok(TerminalInput::Resize { cols, rows }) => terminal.resize(cols, rows),
+        Err(e) => Err(format!("터미널 메시지를 읽지 못했습니다: {e}")),
+    };
+    if let Err(message) = result {
+        tracing::debug!("터미널 입력을 처리하지 못했습니다: {message}");
+    }
+}
+
+fn exit_message(code: Option<u32>) -> Message {
+    Message::Text(json!({ "type": "exit", "code": code }).to_string().into())
 }
 
 /// Origin 헤더가 없거나(로컬 도구) `http://localhost[:port]`·`http://127.0.0.1[:port]`일 때만 허용한다.

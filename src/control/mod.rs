@@ -5,5 +5,6 @@ pub mod config;
 pub mod model;
 pub mod session_manager;
 pub mod state_machine;
+pub mod terminal;
 pub mod web;
 pub mod worktree;

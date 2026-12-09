@@ -1,0 +1,165 @@
+//! 터미널 세션 어댑터 (M3): 세션마다 Git Worktree를 만들고, 그 안에서 CLI를 진짜 터미널로 띄운다.
+//! - CLI는 자기 내장 도구로 일한다. 위험한 작업의 승인은 CLI가 터미널에서 직접 묻고, 사람이 웹 터미널에서 답한다.
+//! - 세션은 터미널이 끝날 때 끝난다: 종료 코드 0이면 안 읽음, 0이 아니면 실패, 취소면 취소.
+//! - worktree는 세션이 끝나도 남겨 둔다. 변경 보기·남기기·버리기는 사람이 고른다.
+
+use std::sync::Arc;
+
+use chrono::Utc;
+
+use super::{AdapterRun, AgentAdapter};
+use crate::control::terminal::{Terminal, TerminalOutcome, TerminalRegistry, TerminalSpec};
+use crate::control::worktree::{Worktree, WorktreeManager};
+use crate::harness::agent_loop::{AgentLoopResult, LoopStatus};
+use crate::harness::event::AgentEvent;
+
+/// 세션 실행 정보와 worktree로 터미널에 띄울 명령을 만든다.
+pub type CommandBuilderFn = dyn Fn(&AdapterRun, &Worktree) -> TerminalSpec + Send + Sync;
+
+pub struct TerminalAgentAdapter {
+    id: String,
+    display_name: String,
+    description: String,
+    models: Vec<String>,
+    default_model: Option<String>,
+    worktrees: Arc<WorktreeManager>,
+    terminals: Arc<TerminalRegistry>,
+    build_command: Box<CommandBuilderFn>,
+}
+
+impl TerminalAgentAdapter {
+    pub fn new(
+        id: &str,
+        display_name: &str,
+        description: &str,
+        worktrees: Arc<WorktreeManager>,
+        terminals: Arc<TerminalRegistry>,
+        build_command: impl Fn(&AdapterRun, &Worktree) -> TerminalSpec + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            id: id.to_string(),
+            display_name: display_name.to_string(),
+            description: description.to_string(),
+            models: Vec::new(),
+            default_model: None,
+            worktrees,
+            terminals,
+            build_command: Box::new(build_command),
+        }
+    }
+
+    pub fn with_models(mut self, models: Vec<String>, default_model: Option<String>) -> Self {
+        self.models = models;
+        self.default_model = default_model;
+        self
+    }
+
+    /// Claude Code를 대화형으로 띄우는 터미널 어댑터. 프롬프트는 첫 요청으로 바로 들어간다.
+    pub fn claude(
+        executable: &str,
+        models: Vec<String>,
+        default_model: Option<String>,
+        worktrees: Arc<WorktreeManager>,
+        terminals: Arc<TerminalRegistry>,
+    ) -> Self {
+        let executable = executable.to_string();
+        Self::new(
+            "claude-terminal",
+            "Claude Code (터미널)",
+            "세션마다 worktree를 만들고 claude를 진짜 터미널로 실행 (CLI가 자기 도구로 작업, 추가 API 과금 없음)",
+            worktrees,
+            terminals,
+            move |run, worktree| {
+                TerminalSpec::new(
+                    &executable,
+                    claude_args(run.model.as_deref(), &run.prompt),
+                    worktree.path.clone(),
+                )
+            },
+        )
+        .with_models(models, default_model)
+    }
+}
+
+/// `claude [--model <모델>] -- <프롬프트>`. `--` 뒤에 두어 `-`로 시작하는 프롬프트가 옵션으로 읽히지 않게 한다.
+pub fn claude_args(model: Option<&str>, prompt: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+        args.push("--model".to_string());
+        args.push(model.to_string());
+    }
+    args.push("--".to_string());
+    args.push(prompt.to_string());
+    args
+}
+
+impl AgentAdapter for TerminalAgentAdapter {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    fn description(&self) -> &str {
+        &self.description
+    }
+
+    fn models(&self) -> &[String] {
+        &self.models
+    }
+
+    fn default_model(&self) -> Option<&str> {
+        self.default_model.as_deref()
+    }
+
+    fn is_terminal(&self) -> bool {
+        true
+    }
+
+    fn execute(&self, run: AdapterRun) -> Result<AgentLoopResult, String> {
+        let worktree = self.worktrees.create(&run.session_id)?;
+        let spec = (self.build_command)(&run, &worktree);
+        let terminal = Terminal::spawn(&spec)?;
+        self.terminals.insert(&run.session_id, terminal.clone());
+        run.listener.on_event(&AgentEvent::TurnStarted {
+            session_id: run.session_id.clone(),
+            turn_index: 1,
+            timestamp: Utc::now(),
+        });
+
+        let outcome = terminal.wait(&run.cancel);
+        let location = format!(
+            "작업 폴더: {} (브랜치 {})",
+            worktree.path.display(),
+            worktree.branch
+        );
+        Ok(match outcome {
+            TerminalOutcome::Exited(Some(0)) => result(
+                LoopStatus::Completed,
+                format!("터미널이 정상 종료되었습니다. {location}"),
+            ),
+            TerminalOutcome::Exited(code) => result(
+                LoopStatus::Failed,
+                format!(
+                    "터미널이 종료 코드 {}로 끝났습니다. {location}",
+                    code.map_or("알 수 없음".to_string(), |c| c.to_string())
+                ),
+            ),
+            TerminalOutcome::Cancelled => result(
+                LoopStatus::Cancelled,
+                format!("사용자가 세션을 취소해 터미널을 종료했습니다. {location}"),
+            ),
+        })
+    }
+}
+
+fn result(status: LoopStatus, message: String) -> AgentLoopResult {
+    AgentLoopResult {
+        status,
+        message,
+        transcript: Vec::new(),
+        turns_used: 1,
+    }
+}

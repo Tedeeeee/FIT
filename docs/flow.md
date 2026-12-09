@@ -116,11 +116,41 @@ CLI 내장 도구는 FIT 보안 훅을 거치지 않으므로 **겹겹이 막는
 - **버리기**: 폴더와 브랜치를 모두 지운다 (즉시 롤백).
 - 세션 ID는 영문·숫자·`-`·`_`만 허용해 경로·브랜치 탈출을 막는다.
 
+## 6-2. 터미널 세션 (M3, `claude-terminal`)
+
+```mermaid
+sequenceDiagram
+    participant UI as 웹 UI (xterm.js)
+    participant SM as SessionManager
+    participant AD as TerminalAgentAdapter
+    participant WT as WorktreeManager
+    participant T as Terminal (PTY)
+    UI->>SM: POST /api/sessions (claude-terminal, 모델, 프롬프트)
+    SM->>AD: 세션 스레드에서 실행
+    AD->>WT: worktree 만들기 (fit/<세션ID>)
+    AD->>T: worktree 안에서 claude --model <모델> -- <프롬프트>
+    AD-->>SM: TurnStarted → 작업 중
+    UI->>T: /ws/terminals/<세션ID> 연결
+    T-->>UI: 지금까지의 화면 + 이후 출력 (바이너리)
+    UI->>T: 키 입력 · 크기 변경 (JSON)
+    T-->>AD: 프로세스 종료 (코드)
+    AD-->>SM: 0이면 안 읽음, 아니면 실패, 취소면 취소
+```
+
+- CLI가 **자기 내장 도구로** 일한다. FIT 보안 훅은 거치지 않는다 (방어선은 worktree 격리 + CLI 자체 권한 설정, 4단계에서 가드레일 hook 추가).
+- 터미널 `claude`는 개인 `~/.claude` 설정을 그대로 쓴다.
+- 화면은 최근 1MB까지 보관해, 나중에 열거나 새로고침해도 이어서 보인다.
+- Windows ConPTY의 시작 커서 위치 질문(`ESC[6n`)은 FIT가 대신 답한다. 화면을 안 열어도 CLI가 멈추지 않는다.
+- 취소하면 PID를 묶은 Job Object로 손자 프로세스까지 끝낸다.
+- worktree는 세션이 끝나도 남긴다 (변경 보기·남기기·버리기는 5단계).
+- 상태는 아직 "작업 중 → 끝"뿐이다. 승인 대기·질문을 `확인 필요`로 올리는 건 3단계(CLI hook).
+
 ## 7. 설정 (`fit.toml`)
 
 - `[server]` 주소·포트 (기본 `127.0.0.1:8080`, 외부 노출 없음)
 - `[workspace]` 작업 폴더, 로그 폴더
 - `[cli.claude|agy|codex]` 실행 파일, 모델 목록, 기본 모델, 타임아웃(초)
+- `[terminal]` `worktree_dir`: 세션별 worktree를 만들 폴더 (저장소 밖). 이 절을 지우면 터미널 세션 어댑터를 만들지 않는다. 워크스페이스가 git 저장소가 아니면 경고만 남기고 터미널 세션 없이 시작한다.
 - 파일이 없으면 바이너리에 내장된 기본값으로 실행. `fit --config <경로> --port <포트>`로 바꿀 수 있다.
 
 ## 8. 하네스 구성을 바꾸고 싶을 때 손대는 곳
@@ -153,6 +183,9 @@ src/
     config.rs             fit.toml → 어댑터 목록
     web.rs                REST + WebSocket + 내장 UI
     worktree.rs           세션별 Git Worktree (6-1절)
+    terminal.rs           PTY 터미널 · 터미널 보관소 (6-2절)
+    adapter/terminal.rs   터미널 세션 어댑터 (claude-terminal)
 ui/index.html             웹 관제실 화면 (바이너리에 내장)
+ui/vendor/                xterm.js 6.0.0 · addon-fit (MIT, 바이너리에 내장)
 tests/                    동작 명세 테스트 (한글 이름)
 ```
