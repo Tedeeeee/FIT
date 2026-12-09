@@ -467,3 +467,198 @@ fn worktree_폴더를_적으면_그_경로를_쓴다() {
 
     assert_eq!(dir, PathBuf::from("D:/agent-worktrees"));
 }
+
+// ---- 작업 폴더 정리 서비스 ----
+
+mod worktree_service {
+    use super::*;
+    use fit::control::worktree_service::{WorktreeError, WorktreeService};
+
+    struct Setup {
+        _repo: Repo,
+        repo_path: PathBuf,
+        manager: Arc<WorktreeManager>,
+        terminals: Arc<TerminalRegistry>,
+        service: Arc<WorktreeService>,
+    }
+
+    fn setup() -> Setup {
+        let repo = super::repo();
+        let manager = Arc::new(WorktreeManager::new(&repo.repo, &repo.worktrees).unwrap());
+        let terminals = TerminalRegistry::new();
+        let service = WorktreeService::new(manager.clone(), terminals.clone());
+        Setup {
+            repo_path: repo.repo.clone(),
+            _repo: repo,
+            manager,
+            terminals,
+            service,
+        }
+    }
+
+    fn commit_in(dir: &Path, file: &str) {
+        fs::write(dir.join(file), "작업 결과\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "작업"]);
+    }
+
+    #[test]
+    fn 터미널이_돌고_있으면_남기기와_버리기를_거절한다() {
+        let s = setup();
+        let wt = s.manager.create("busy1").unwrap();
+        let command = if cfg!(windows) {
+            "ping -n 30 127.0.0.1"
+        } else {
+            "sleep 30"
+        };
+        let terminal = Terminal::spawn(&spec(command, &wt.path)).unwrap();
+        s.terminals.insert("busy1", terminal.clone());
+
+        assert!(s.service.get("busy1").unwrap().running);
+        assert!(matches!(
+            s.service.discard("busy1"),
+            Err(WorktreeError::Busy(_))
+        ));
+        assert!(matches!(
+            s.service.keep("busy1"),
+            Err(WorktreeError::Busy(_))
+        ));
+        assert!(wt.path.exists());
+
+        terminal.kill();
+        terminal.wait(&AtomicBool::new(false));
+        s.service.discard("busy1").unwrap();
+        assert!(!wt.path.exists());
+    }
+
+    #[test]
+    fn 변경_보기는_바뀐_파일과_diff를_돌려준다() {
+        let s = setup();
+        let wt = s.manager.create("diff1").unwrap();
+        fs::write(wt.path.join("hello.txt"), "안녕\n").unwrap();
+
+        let diff = s.service.diff("diff1").unwrap();
+
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].path, "hello.txt");
+        assert!(diff.diff.contains("+안녕"));
+        assert!(!diff.truncated);
+    }
+
+    #[test]
+    fn 없는_작업_폴더는_찾을_수_없다고_알린다() {
+        let s = setup();
+        assert!(matches!(
+            s.service.get("ghost"),
+            Err(WorktreeError::NotFound(_))
+        ));
+        assert!(matches!(
+            s.service.discard("ghost"),
+            Err(WorktreeError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn 자동_정리는_합쳐지고_깨끗하고_꺼진_작업_폴더만_정리한다() {
+        let s = setup();
+        // 합쳐짐 + 깨끗함 → 정리 대상
+        let merged = s.manager.create("merged1").unwrap();
+        commit_in(&merged.path, "a.txt");
+        git(&s.repo_path, &["merge", "-q", "--no-edit", &merged.branch]);
+        // 합쳐졌지만 커밋 안 한 변경이 남음 → 그대로
+        let dirty = s.manager.create("dirty1").unwrap();
+        commit_in(&dirty.path, "b.txt");
+        git(&s.repo_path, &["merge", "-q", "--no-edit", &dirty.branch]);
+        fs::write(dirty.path.join("c.txt"), "남은 변경\n").unwrap();
+        // 아직 안 합쳐짐 → 그대로
+        let open = s.manager.create("open1").unwrap();
+        commit_in(&open.path, "d.txt");
+        // 아무 커밋도 없음 → 그대로
+        let empty = s.manager.create("empty1").unwrap();
+
+        let retired = s.service.auto_cleanup();
+
+        assert_eq!(retired, vec!["merged1".to_string()]);
+        assert!(!merged.path.exists());
+        assert!(
+            !git(&s.repo_path, &["branch", "--list", &merged.branch])
+                .trim()
+                .is_empty()
+        );
+        assert!(dirty.path.exists() && open.path.exists() && empty.path.exists());
+        let list = s.service.list().unwrap();
+        assert!(list.iter().any(|w| w.session_id == "merged1" && !w.exists));
+    }
+
+    async fn call(app: axum::Router, method: &str, uri: &str) -> (StatusCode, String) {
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn 작업_폴더_api는_목록과_변경과_버리기를_제공한다() {
+        let s = setup();
+        let wt = s.manager.create("api1").unwrap();
+        fs::write(wt.path.join("hello.txt"), "안녕\n").unwrap();
+        let app = || {
+            fit::control::web::build_app_with_worktrees(
+                Vec::new(),
+                noop_listener(),
+                s.terminals.clone(),
+                Some(s.service.clone()),
+            )
+        };
+
+        let (status, body) = call(app(), "GET", "/api/worktrees").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.contains("\"sessionId\":\"api1\"") && body.contains("\"dirty\":true"),
+            "{body}"
+        );
+
+        let (status, body) = call(app(), "GET", "/api/worktrees/api1/diff").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("hello.txt"), "{body}");
+
+        let (status, _) = call(app(), "POST", "/api/worktrees/ghost/discard").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _) = call(app(), "POST", "/api/worktrees/api1/discard").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!wt.path.exists());
+    }
+
+    #[tokio::test]
+    async fn 터미널_설정이_꺼져_있으면_작업_폴더_api는_404다() {
+        let app = build_app_with_terminals(Vec::new(), noop_listener(), TerminalRegistry::new());
+        let (status, body) = call(app, "GET", "/api/worktrees").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains("[terminal]"), "{body}");
+    }
+
+    #[test]
+    fn 남기기는_변경을_커밋하고_폴더를_정리한다() {
+        let s = setup();
+        let wt = s.manager.create("keep1").unwrap();
+        fs::write(wt.path.join("hello.txt"), "안녕\n").unwrap();
+
+        let kept = s.service.keep("keep1").unwrap();
+
+        assert!(kept.committed);
+        assert_eq!(kept.branch, "fit/keep1");
+        assert!(!wt.path.exists());
+    }
+}

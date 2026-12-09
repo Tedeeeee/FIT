@@ -298,3 +298,100 @@ fn 하위_폴더를_주어도_저장소_최상위를_찾는다() {
 
     assert_eq!(manager.repo_root(), fx.repo);
 }
+
+// ---- 다시 열기 · 목록 · 상태 · 자동 정리(은퇴) ----
+
+fn commit_in(dir: &Path, file: &str, text: &str) {
+    fs::write(dir.join(file), text).unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "작업"]);
+}
+
+#[test]
+fn 만든_worktree는_기준_커밋과_기준_브랜치를_기억해_다시_열_수_있다() {
+    let fx = Fixture::new();
+    let manager = fx.manager();
+    let created = manager.create("s1").unwrap();
+    assert_eq!(created.base_branch.as_deref(), Some("main"));
+
+    let reopened = fx.manager().open("s1").unwrap();
+
+    assert_eq!(reopened, created);
+}
+
+#[test]
+fn 없는_세션은_다시_열_수_없다() {
+    let fx = Fixture::new();
+    assert!(fx.manager().open("nope").is_err());
+}
+
+#[test]
+fn 목록은_fit_세션만_보여_주고_폴더를_정리해_브랜치만_남은_세션도_포함한다() {
+    let fx = Fixture::new();
+    let manager = fx.manager();
+    manager.create("a1").unwrap();
+    manager.create("b2").unwrap();
+    git(&fx.repo, &["branch", "other"]);
+
+    let mut ids: Vec<_> = manager
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|w| w.session_id)
+        .collect();
+    ids.sort();
+
+    assert_eq!(ids, vec!["a1", "b2"]);
+
+    let a1 = manager.open("a1").unwrap();
+    manager.keep(&a1).unwrap();
+    assert_eq!(manager.list().unwrap().len(), 2);
+    assert!(!manager.status(&a1).unwrap().exists);
+}
+
+#[test]
+fn 상태는_변경_여부와_커밋_수와_합쳐짐을_알려_준다() {
+    let fx = Fixture::new();
+    let manager = fx.manager();
+    let wt = manager.create("s1").unwrap();
+
+    let fresh = manager.status(&wt).unwrap();
+    assert!(fresh.exists && !fresh.dirty && fresh.commits_ahead == 0 && !fresh.merged);
+
+    fs::write(wt.path.join("new.txt"), "새 파일\n").unwrap();
+    assert!(manager.status(&wt).unwrap().dirty);
+
+    commit_in(&wt.path, "new.txt", "새 파일\n");
+    let committed = manager.status(&wt).unwrap();
+    assert_eq!(
+        (committed.dirty, committed.commits_ahead, committed.merged),
+        (false, 1, false)
+    );
+
+    git(&fx.repo, &["merge", "-q", "--no-edit", &wt.branch]);
+    assert!(manager.status(&wt).unwrap().merged);
+}
+
+#[test]
+fn 은퇴는_폴더만_지우고_브랜치는_남긴다() {
+    let fx = Fixture::new();
+    let manager = fx.manager();
+    let wt = manager.create("s1").unwrap();
+    commit_in(&wt.path, "new.txt", "새 파일\n");
+
+    manager.retire(&wt).unwrap();
+
+    assert!(!wt.path.exists());
+    assert!(fx.branch_exists(&wt.branch));
+}
+
+#[test]
+fn 커밋_안_한_변경이_있으면_은퇴를_거절한다() {
+    let fx = Fixture::new();
+    let manager = fx.manager();
+    let wt = manager.create("s1").unwrap();
+    fs::write(wt.path.join("new.txt"), "아직 커밋 안 함\n").unwrap();
+
+    assert!(manager.retire(&wt).is_err());
+    assert!(wt.path.join("new.txt").exists());
+}

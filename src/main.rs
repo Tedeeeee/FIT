@@ -14,9 +14,13 @@ use axum::Router;
 use fit::control::config::FitConfig;
 use fit::control::terminal::TerminalRegistry;
 use fit::control::web;
+use fit::control::worktree_service::WorktreeService;
 use fit::harness::log::JsonlEventLogger;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
+
+/// 합쳐진 작업 폴더를 자동 정리하는 간격.
+const CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 const USAGE: &str = "사용법: fit [--config <fit.toml 경로>] [--port <포트>] [--server]";
 
@@ -117,11 +121,19 @@ async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
     let logger = Arc::new(JsonlEventLogger::new(&config.log_dir()));
     let terminals = TerminalRegistry::new();
     let mut adapters = config.build_adapters();
-    match config.build_terminal_adapters(terminals.clone()) {
-        Ok(extra) => adapters.extend(extra),
-        Err(e) => tracing::warn!("터미널 세션을 끄고 시작합니다: {e}"),
-    }
-    let app = web::build_app_with_terminals(adapters, logger, terminals);
+    let worktrees = match config.build_terminal_setup(terminals.clone()) {
+        Ok(Some(setup)) => {
+            adapters.extend(setup.adapters);
+            spawn_auto_cleanup(setup.worktrees.clone());
+            Some(setup.worktrees)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!("터미널 세션을 끄고 시작합니다: {e}");
+            None
+        }
+    };
+    let app = web::build_app_with_worktrees(adapters, logger, terminals, worktrees);
     let listener = match TcpListener::bind(address).await {
         Ok(listener) => listener,
         Err(e) if !args.server_only => {
@@ -136,6 +148,18 @@ async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
     tracing::info!("설정: {source}");
     tracing::info!("워크스페이스: {}", config.workspace_root().display());
     Ok((app, listener))
+}
+
+/// 시작할 때 한 번, 그 뒤 1분마다 합쳐진 작업 폴더를 정리한다.
+fn spawn_auto_cleanup(service: Arc<WorktreeService>) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(CLEANUP_INTERVAL);
+        loop {
+            ticker.tick().await;
+            let service = service.clone();
+            let _ = tokio::task::spawn_blocking(move || service.auto_cleanup()).await;
+        }
+    });
 }
 
 async fn serve(

@@ -22,6 +22,7 @@ use super::adapter::AgentAdapter;
 use super::model::{AutonomyLevel, NotificationLevel, SessionSnapshot};
 use super::session_manager::{NewSession, SessionBroadcaster, SessionError, SessionManager};
 use super::terminal::{Terminal, TerminalEvent, TerminalRegistry};
+use super::worktree_service::{WorktreeError, WorktreeService};
 use crate::harness::event::AgentEventListener;
 
 const INDEX_HTML: &str = include_str!("../../ui/index.html");
@@ -35,6 +36,7 @@ pub struct AppState {
     pub manager: Arc<SessionManager>,
     events: broadcast::Sender<String>,
     terminals: Arc<TerminalRegistry>,
+    worktrees: Option<Arc<WorktreeService>>,
 }
 
 /// 어댑터와 이벤트 영구 기록기로 SessionManager와 WebSocket 브로드캐스트를 묶어 라우터를 만든다.
@@ -50,6 +52,16 @@ pub fn build_app_with_terminals(
     adapters: Vec<Arc<dyn AgentAdapter>>,
     persistence: Arc<dyn AgentEventListener>,
     terminals: Arc<TerminalRegistry>,
+) -> Router {
+    build_app_with_worktrees(adapters, persistence, terminals, None)
+}
+
+/// 작업 폴더 정리 서비스까지 연결한다 (`/api/worktrees`). None이면 그 API는 404를 돌려준다.
+pub fn build_app_with_worktrees(
+    adapters: Vec<Arc<dyn AgentAdapter>>,
+    persistence: Arc<dyn AgentEventListener>,
+    terminals: Arc<TerminalRegistry>,
+    worktrees: Option<Arc<WorktreeService>>,
 ) -> Router {
     let (events, _) = broadcast::channel::<String>(BROADCAST_BUFFER);
     let sender = events.clone();
@@ -69,6 +81,7 @@ pub fn build_app_with_terminals(
         manager,
         events,
         terminals,
+        worktrees,
     })
 }
 
@@ -84,6 +97,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sessions/{id}/preferences", patch(update_preferences))
         .route("/ws/sessions", get(session_socket))
         .route("/ws/terminals/{id}", get(terminal_socket))
+        .route("/api/worktrees", get(list_worktrees))
+        .route("/api/worktrees/{id}", get(get_worktree))
+        .route("/api/worktrees/{id}/diff", get(worktree_diff))
+        .route("/api/worktrees/{id}/keep", post(keep_worktree))
+        .route("/api/worktrees/{id}/discard", post(discard_worktree))
         .route("/vendor/xterm.js", get(xterm_js))
         .route("/vendor/xterm.css", get(xterm_css))
         .route("/vendor/addon-fit.js", get(xterm_fit_js))
@@ -125,6 +143,16 @@ impl From<QueryRejection> for ApiError {
                 rejection.body_text()
             ),
         )
+    }
+}
+
+impl From<WorktreeError> for ApiError {
+    fn from(error: WorktreeError) -> Self {
+        match error {
+            WorktreeError::NotFound(message) => Self(StatusCode::NOT_FOUND, message),
+            WorktreeError::Busy(message) => Self(StatusCode::CONFLICT, message),
+            WorktreeError::Failed(message) => Self(StatusCode::INTERNAL_SERVER_ERROR, message),
+        }
     }
 }
 
@@ -268,6 +296,55 @@ async fn relay_snapshots(mut socket: WebSocket, mut receiver: broadcast::Receive
             },
         }
     }
+}
+
+/// git을 부르는 작업 폴더 일을 블로킹 스레드에서 돌린다. 정리 서비스가 꺼져 있으면 404.
+async fn with_worktrees<T: Send + 'static>(
+    state: &AppState,
+    work: impl FnOnce(&WorktreeService) -> Result<T, WorktreeError> + Send + 'static,
+) -> ApiResult<T> {
+    let service = state.worktrees.clone().ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "터미널 세션(작업 폴더)이 꺼져 있습니다. fit.toml의 [terminal]을 확인하세요."
+                .to_string(),
+        )
+    })?;
+    let result = tokio::task::spawn_blocking(move || work(&service))
+        .await
+        .map_err(|e| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("작업 폴더 처리 중 오류: {e}"),
+            )
+        })?;
+    Ok(Json(result?))
+}
+
+async fn list_worktrees(State(state): State<AppState>) -> impl IntoResponse {
+    with_worktrees(&state, |s| s.list()).await
+}
+
+async fn get_worktree(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
+    with_worktrees(&state, move |s| s.get(&id)).await
+}
+
+async fn worktree_diff(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
+    with_worktrees(&state, move |s| s.diff(&id)).await
+}
+
+async fn keep_worktree(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
+    with_worktrees(&state, move |s| s.keep(&id)).await
+}
+
+async fn discard_worktree(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    with_worktrees(&state, move |s| {
+        s.discard(&id).map(|()| json!({ "discarded": id }))
+    })
+    .await
 }
 
 fn reject_origin(headers: &HeaderMap) -> Option<Response> {

@@ -4,6 +4,9 @@
 //! - 끝난 뒤에는 둘 중 하나를 고른다.
 //!   - 남기기: 커밋 안 된 변경을 커밋해 브랜치에 남기고 폴더만 정리한다 (병합은 사람이 직접).
 //!   - 버리기: 폴더와 브랜치를 모두 지운다 (즉시 롤백).
+//!   - 은퇴(자동 정리): 브랜치가 기준 브랜치에 합쳐졌고 폴더가 깨끗하면 폴더만 지우고 브랜치는 남긴다.
+//! - 기준 커밋과 기준 브랜치는 브랜치 설정(`branch.fit/<ID>.fitbase`, `.fitbasebranch`)에 적어 두어,
+//!   FIT를 다시 켜도 worktree를 다시 열 수 있다 (브랜치를 지우면 설정도 함께 지워진다).
 //! - git은 실행 파일(`git`)을 직접 불러 쓴다. 실패하면 git의 오류 문구를 붙인 한국어 메시지를 돌려준다.
 
 use std::fs;
@@ -23,6 +26,21 @@ pub struct Worktree {
     pub branch: String,
     /// 만들 때의 HEAD 커밋. 변경 내용은 이 커밋과 비교한다.
     pub base_commit: String,
+    /// 만들 때 HEAD가 가리키던 브랜치 (보통 main). 합쳐졌는지 볼 때 쓴다. HEAD가 브랜치가 아니었으면 None.
+    pub base_branch: Option<String>,
+}
+
+/// worktree 한 개의 지금 상태.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeStatus {
+    /// 폴더가 아직 있다
+    pub exists: bool,
+    /// 커밋 안 한 변경(새 파일 포함)이 있다
+    pub dirty: bool,
+    /// 기준 커밋 이후 이 브랜치에 쌓인 커밋 수
+    pub commits_ahead: u32,
+    /// 이 브랜치의 커밋이 모두 기준 브랜치에 합쳐졌다 (커밋이 하나 이상일 때만 true)
+    pub merged: bool,
 }
 
 /// worktree에서 바뀐 파일 하나. status는 git의 한 글자 표시(`A` 추가, `M` 수정, `D` 삭제, `R` 이름 변경 등).
@@ -88,6 +106,10 @@ impl WorktreeManager {
             .map_err(|e| format!("기준 커밋(HEAD)을 찾지 못했습니다: {e}"))?
             .trim()
             .to_string();
+        let base_branch = git(&self.repo_root, &["symbolic-ref", "--short", "-q", "HEAD"])
+            .ok()
+            .map(|b| b.trim().to_string())
+            .filter(|b| !b.is_empty());
         fs::create_dir_all(&self.worktrees_dir)
             .map_err(|e| format!("worktree 폴더를 만들지 못했습니다: {e}"))?;
         let path_text = path.to_string_lossy().into_owned();
@@ -96,14 +118,95 @@ impl WorktreeManager {
             &["worktree", "add", "-b", &branch, &path_text, &base_commit],
         )
         .map_err(|e| format!("worktree를 만들지 못했습니다: {e}"))?;
+        self.set_branch_config(&branch, "fitbase", &base_commit)?;
+        if let Some(base_branch) = &base_branch {
+            self.set_branch_config(&branch, "fitbasebranch", base_branch)?;
+        }
         Ok(Worktree {
             session_id: session_id.to_string(),
             path,
             branch,
             base_commit,
+            base_branch,
         })
     }
 
+    /// 이미 만든 세션 worktree를 다시 연다 (FIT를 다시 켰을 때 등). 브랜치가 없으면 오류.
+    pub fn open(&self, session_id: &str) -> Result<Worktree, String> {
+        validate_session_id(session_id)?;
+        let branch = format!("{BRANCH_PREFIX}{session_id}");
+        if !self.branch_exists(&branch)? {
+            return Err(format!("FIT 작업 폴더를 찾을 수 없습니다: {session_id}"));
+        }
+        let base_commit = match self.branch_config(&branch, "fitbase") {
+            Some(commit) => commit,
+            None => git(&self.repo_root, &["merge-base", &branch, "HEAD"])
+                .map_err(|e| format!("기준 커밋을 찾지 못했습니다: {e}"))?
+                .trim()
+                .to_string(),
+        };
+        Ok(Worktree {
+            session_id: session_id.to_string(),
+            path: self.worktrees_dir.join(session_id),
+            base_branch: self.branch_config(&branch, "fitbasebranch"),
+            branch,
+            base_commit,
+        })
+    }
+
+    /// FIT 세션 전부: `fit/*` 브랜치 기준이라 폴더를 정리하고 브랜치만 남은 세션도 들어 있다.
+    pub fn list(&self) -> Result<Vec<Worktree>, String> {
+        let pattern = format!("refs/heads/{BRANCH_PREFIX}");
+        let output = git(
+            &self.repo_root,
+            &["for-each-ref", "--format=%(refname:short)", &pattern],
+        )
+        .map_err(|e| format!("FIT 브랜치 목록을 읽지 못했습니다: {e}"))?;
+        Ok(output
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix(BRANCH_PREFIX))
+            .filter(|id| validate_session_id(id).is_ok())
+            .filter_map(|id| self.open(id).ok())
+            .collect())
+    }
+
+    /// 폴더가 있는지, 커밋 안 한 변경이 있는지, 커밋이 몇 개인지, 기준 브랜치에 합쳐졌는지.
+    pub fn status(&self, worktree: &Worktree) -> Result<WorktreeStatus, String> {
+        let exists = worktree.path.is_dir();
+        let dirty = exists
+            && !git(&worktree.path, &["status", "--porcelain"])
+                .map_err(|e| format!("작업 상태를 읽지 못했습니다: {e}"))?
+                .trim()
+                .is_empty();
+        let range = format!("{}..{}", worktree.base_commit, worktree.branch);
+        let commits_ahead = git(&self.repo_root, &["rev-list", "--count", &range])
+            .map_err(|e| format!("커밋 수를 세지 못했습니다: {e}"))?
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        let merged = commits_ahead > 0
+            && worktree
+                .base_branch
+                .as_deref()
+                .is_some_and(|base| self.is_ancestor(&worktree.branch, base));
+        Ok(WorktreeStatus {
+            exists,
+            dirty,
+            commits_ahead,
+            merged,
+        })
+    }
+
+    /// 폴더만 지우고 브랜치는 남긴다. 커밋 안 한 변경이 있으면 지우지 않고 거절한다 (자동 정리용).
+    pub fn retire(&self, worktree: &Worktree) -> Result<(), String> {
+        if self.status(worktree)?.dirty {
+            return Err(format!(
+                "커밋 안 한 변경이 있어 작업 폴더를 정리하지 않았습니다: {}",
+                worktree.session_id
+            ));
+        }
+        self.remove_folder(worktree)
+    }
     /// 기준 커밋 이후 바뀐 파일 (커밋한 것 + 커밋 안 한 것 + 새 파일).
     pub fn changed_files(&self, worktree: &Worktree) -> Result<Vec<ChangedFile>, String> {
         mark_untracked(worktree)?;
@@ -181,6 +284,29 @@ impl WorktreeManager {
             .map_err(|e| format!("worktree 폴더를 지우지 못했습니다: {e}"))?;
         }
         self.prune()
+    }
+
+    fn is_ancestor(&self, commit: &str, of: &str) -> bool {
+        Command::new("git")
+            .args(["merge-base", "--is-ancestor", commit, of])
+            .current_dir(&self.repo_root)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    fn set_branch_config(&self, branch: &str, key: &str, value: &str) -> Result<(), String> {
+        let name = format!("branch.{branch}.{key}");
+        git(&self.repo_root, &["config", &name, value])
+            .map(|_| ())
+            .map_err(|e| format!("브랜치 설정을 저장하지 못했습니다 ({name}): {e}"))
+    }
+
+    fn branch_config(&self, branch: &str, key: &str) -> Option<String> {
+        let name = format!("branch.{branch}.{key}");
+        git(&self.repo_root, &["config", "--get", &name])
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
     }
 
     fn branch_exists(&self, branch: &str) -> Result<bool, String> {

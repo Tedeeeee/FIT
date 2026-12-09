@@ -8,3 +8,4 @@ pub mod state_machine;
 pub mod terminal;
 pub mod web;
 pub mod worktree;
+pub mod worktree_service;

@@ -107,7 +107,7 @@ CLI 내장 도구는 FIT 보안 훅을 거치지 않으므로 **겹겹이 막는
 2. **2차 방어**: 출력에서 내장 도구가 실제로 실행된 흔적이 보이면 세션을 `FAILED`로 처리한다.
 3. **취소**: Windows Job Object(실패 시 `taskkill /T /F`)로 CLI와 그 자식·손자 프로세스까지 한 번에 종료한다.
 
-## 6-1. 세션별 Worktree (M3, 세션 연결 전)
+## 6-1. 세션별 Worktree와 정리 (M3)
 
 에이전트가 실제로 파일을 고치게 되면서, 세션마다 격리된 작업 폴더를 쓴다 ([ADR-0003](adr/0003-terminal-sessions.md)).
 
@@ -116,6 +116,14 @@ CLI 내장 도구는 FIT 보안 훅을 거치지 않으므로 **겹겹이 막는
 - **남기기**: 커밋 안 된 변경을 커밋해 브랜치에 남기고 폴더만 지운다. 병합은 사람이 한다.
 - **버리기**: 폴더와 브랜치를 모두 지운다 (즉시 롤백).
 - 세션 ID는 영문·숫자·`-`·`_`만 허용해 경로·브랜치 탈출을 막는다.
+- 기준 커밋·기준 브랜치(보통 `main`)는 브랜치 설정(`branch.fit/<ID>.fitbase`, `.fitbasebranch`)에 적어 둬서 FIT를 다시 켜도 다시 연다.
+
+**정리** (`control::worktree_service`, Hide·Orca와 같은 방식: 세션이 끝나도 바로 지우지 않는다)
+- 목록은 `fit/*` **브랜치** 기준이다. 세션 기록이 없는 것(FIT를 다시 켠 경우)과, 폴더는 정리되고 브랜치만 남은 것도 보인다.
+- 사람이 정리: 화면의 `작업 폴더` 탭이나 터미널 세션 상단 줄에서 `변경 보기` · `남기기` · `버리기`(확인 창).
+- **터미널이 아직 돌고 있으면 남기기·버리기를 거절한다** (409). 세션을 취소하거나 CLI를 끝낸 뒤 한다.
+- 자동 정리(은퇴): FIT 시작 시와 1분마다, **터미널이 꺼져 있고 + 브랜치 커밋이 기준 브랜치에 모두 합쳐졌고 + 커밋 안 한 변경이 없으면** 폴더만 지우고 브랜치는 남긴다. 하나라도 아니면 손대지 않는다.
+- API: `GET /api/worktrees`, `GET /api/worktrees/{id}`, `GET /api/worktrees/{id}/diff`(200KB까지), `POST /api/worktrees/{id}/keep`, `POST /api/worktrees/{id}/discard`.
 
 ## 6-2. 터미널 세션 (M3, `claude-terminal`)
 
@@ -185,6 +193,7 @@ src/
     config.rs             fit.toml → 어댑터 목록
     web.rs                REST + WebSocket + 내장 UI
     worktree.rs           세션별 Git Worktree (6-1절)
+    worktree_service.rs   작업 폴더 목록·남기기·버리기·자동 정리 (6-1절)
     terminal.rs           PTY 터미널 · 터미널 보관소 (6-2절)
     adapter/terminal.rs   터미널 세션 어댑터 (claude-terminal)
 ui/index.html             웹 관제실 화면 (바이너리에 내장)

@@ -13,6 +13,7 @@ use serde::Deserialize;
 use super::adapter::{AgentAdapter, CliAgentAdapter, DemoHarnessAdapter, TerminalAgentAdapter};
 use super::terminal::TerminalRegistry;
 use super::worktree::WorktreeManager;
+use super::worktree_service::WorktreeService;
 use crate::harness::cli::CliVendor;
 
 /// 저장소 루트의 `fit.toml`을 그대로 내장한 기본 설정.
@@ -171,14 +172,31 @@ impl FitConfig {
     }
 }
 
+/// 터미널 세션에 필요한 것: 어댑터와 작업 폴더 정리 서비스 (같은 worktree 관리자를 쓴다).
+pub struct TerminalSetup {
+    pub adapters: Vec<Arc<dyn AgentAdapter>>,
+    pub worktrees: Arc<WorktreeService>,
+}
+
 impl FitConfig {
     /// 터미널 세션 어댑터 목록. `[terminal]`이 없으면 빈 목록, 워크스페이스가 git 저장소가 아니면 오류.
     pub fn build_terminal_adapters(
         &self,
         terminals: Arc<TerminalRegistry>,
     ) -> Result<Vec<Arc<dyn AgentAdapter>>, String> {
+        Ok(self
+            .build_terminal_setup(terminals)?
+            .map(|setup| setup.adapters)
+            .unwrap_or_default())
+    }
+
+    /// 터미널 세션 어댑터와 작업 폴더 정리 서비스. `[terminal]`이 없으면 None.
+    pub fn build_terminal_setup(
+        &self,
+        terminals: Arc<TerminalRegistry>,
+    ) -> Result<Option<TerminalSetup>, String> {
         let Some(terminal) = &self.terminal else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         let workspace = self.workspace_root();
         let worktrees = Arc::new(WorktreeManager::new(
@@ -191,13 +209,17 @@ impl FitConfig {
         );
         worktrees.prune()?;
         let claude = &self.cli.claude;
-        Ok(vec![Arc::new(TerminalAgentAdapter::claude(
+        let adapters: Vec<Arc<dyn AgentAdapter>> = vec![Arc::new(TerminalAgentAdapter::claude(
             &claude.executable,
             normalize_models(&claude.models),
             blank_to_none(&claude.default_model),
-            worktrees,
-            terminals,
-        ))])
+            worktrees.clone(),
+            terminals.clone(),
+        ))];
+        Ok(Some(TerminalSetup {
+            adapters,
+            worktrees: WorktreeService::new(worktrees, terminals),
+        }))
     }
 }
 
