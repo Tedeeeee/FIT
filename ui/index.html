@@ -255,6 +255,13 @@
     .row .ai.fl .svg { width: 13px; height: 13px; color: var(--t2); }
     .row.unread .t { font-weight: 700; color: var(--text); }
     .row.acc .t { color: var(--acc); font-weight: 600; }
+    .row.fail .t { color: var(--fail); font-weight: 600; }
+    /* 오케스트레이션 줄: 브랜치 줄 자리에 두 줄(목표 / fit/flow-… · 오케스트레이션). 아래 역할 줄은 br-body로 들여 쓴다 */
+    .row.flow { height: auto; min-height: 34px; padding: 3px 6px; margin-top: 2px; }
+    .row.flow .ai.fl { width: 18px; height: 18px; border-radius: 5px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-2); }
+    .row.flow .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+    .row.flow .tx .t { font-weight: 650; }
+    .row.flow .sb { font-family: var(--mono); font-size: 10.5px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     /* 상태 아이콘: 작업 중(돌아감) · 내 차례(주황) · 실패(빨강) · 안 본 답(흰 점) · 답 완료(빈 동그라미)
        오케스트레이션 줄은 완료(체크) · 종료(네모)도 쓴다 */
     .sti { width: 12px; height: 12px; flex-shrink: 0; display: grid; place-items: center; }
@@ -647,6 +654,8 @@
     .tk.warn { border-color: var(--acc-line); }
     .tk-h { display: flex; align-items: center; gap: 8px; }
     .tk-no { width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0; display: grid; place-items: center; background: var(--raised); border: 1px solid var(--line-2); font-size: 11.5px; font-weight: 700; color: var(--t2); }
+    /* 리더가 붙인 담당 이름 (승인하면 사이드바·작업 카드에 이 이름으로 나온다) */
+    .tk-role { flex-shrink: 0; max-width: 140px; font-size: 12px; font-weight: 650; color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .tk .ti { flex: 1; min-width: 0; height: 30px; padding: 0 8px; border-radius: 7px; border: 1px solid transparent; background: transparent; outline: none; font-size: 14px; font-weight: 650; }
     .tk .ti:hover { border-color: var(--line-2); }
     .tk .ti:focus { border-color: var(--acc-line); background: var(--bg); }
@@ -697,7 +706,7 @@
     .wk-head .t { color: var(--t2); }
     .wk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
     .wk .no { color: var(--t3); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
-    .wk .ttl { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .wk .ttl { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 0; max-width: 55%; }
     .wk .say { font-size: 12.5px; }
     .wk .say.acc { color: var(--acc); }
     .wk .say.fail { color: var(--fail); }
@@ -2003,8 +2012,8 @@
     }
 
     // 세션 줄들: 지금 돌고 있는 것만 (isRunning). 끝난 세션·오케스트레이션은 홈의 "지난 세션"에서 본다.
-    // 프로젝트 안: 브랜치마다 묶고 그 아래에 세션 — 원본 브랜치(main 등) · 워크트리(fit/<세션ID>) · 오케스트레이션(fit/flow-…) 순.
-    // 흐름이 띄운 세션은 오케스트레이션 한 줄로 묶는다.
+    // 프로젝트 안: 브랜치마다 묶고 그 아래에 세션 — 원본 브랜치(main 등) · 워크트리(fit/<세션ID>) 순, 맨 아래 오케스트레이션.
+    // 오케스트레이션은 워크트리(fit/flow-…) 하나 = 흐름 줄 하나, 그 아래에 흐름이 띄운 세션을 역할별로 단다.
     function appendSessions(box, items, key) {
       const owned = flowSessionIds();
       const active = items.filter(s => !owned.has(s.id) && isRunning(s));
@@ -2022,19 +2031,37 @@
         // 이름 붙인 워크트리는 세션이 없어도 묶음을 보여 준다 (그 안의 세션은 같은 브랜치 묶음으로 모인다)
         (project?.worktrees || []).forEach(w => groups.set(`o:${w.branch}`, { key: `o:${w.branch}`, name: w.branch, kind: 'named', at: 0, rows: [], wt: w }));
         active.forEach(s => put(sessionBranch(s), s.updatedAt, () => sideRow(s)));
-        [...flows.values()].filter(f => f.projectId === key && !isFinished(f))
-          .sort((a, b) => Number(isGate(b)) - Number(isGate(a)) || new Date(b.updatedAt) - new Date(a.updatedAt))
-          .forEach(f => put(flowBranch(f), f.updatedAt, () => flowRow(f)));
-        // 지금 브랜치(main) → 다른 원본 브랜치 → 이름 붙인 워크트리(이름 순) → fit/… 세션 워크트리 → 오케스트레이션
-        const rank = (g) => (g.kind === 'original' ? (g.name === project?.branch ? 0 : 1) : { named: 2, worktree: 3, flow: 4 }[g.kind]);
+        // 지금 브랜치(main) → 다른 원본 브랜치 → 이름 붙인 워크트리(이름 순) → fit/… 세션 워크트리
+        const rank = (g) => (g.kind === 'original' ? (g.name === project?.branch ? 0 : 1) : { named: 2, worktree: 3 }[g.kind]);
         [...groups.values()].sort((a, b) => rank(a) - rank(b)
           || (a.kind === 'named' ? a.name.localeCompare(b.name) : new Date(b.at) - new Date(a.at))).forEach(g => {
           const body = el('div', 'br-body');
           g.rows.forEach(r => body.appendChild(r()));
           box.append(branchHead(g, project), body);
         });
+        // 오케스트레이션: 내 차례(계획 승인·합칠지 결정)를 먼저, 그다음 최근 것
+        [...flows.values()].filter(f => f.projectId === key && !isFinished(f))
+          .sort((a, b) => Number(isGate(b)) - Number(isGate(a)) || new Date(b.updatedAt) - new Date(a.updatedAt))
+          .forEach(f => {
+            box.appendChild(flowRow(f));
+            const roles = el('div', 'br-body');
+            flowRoles(f).forEach(r => roles.appendChild(sideRow(r.s, r.name)));
+            if (roles.childNodes.length) box.appendChild(roles);
+          });
       }
     }
+
+    // 흐름이 띄운 세션을 역할별로: 리더 · 계획 검토 · 담당(작업마다, 이름은 리더가 붙인 것) · 결과 검토.
+    // 아직 띄우지 않은 역할은 없다 (Gate 1 전에는 리더·계획 검토만).
+    function flowRoles(f) {
+      return [
+        { name: '리더', id: f.plannerSession },
+        { name: '계획 검토', id: f.planReviewSession },
+        ...(f.tasks || []).map((t, i) => ({ name: taskRole(t, i), id: t.sessionId })),
+        { name: '결과 검토', id: f.resultReviewSession }
+      ].map(r => ({ ...r, s: r.id && sessions.get(r.id) })).filter(r => r.s);
+    }
+    function taskRole(t, i) { return t.task?.role || `작업 ${i + 1}`; }
 
     // 세션이 일하는 브랜치: 원본이면 그때 체크아웃된 브랜치, 워크트리면 fit/<세션ID> (옛 기록은 branch가 비어 있다)
     function sessionBranch(s) {
@@ -2042,18 +2069,12 @@
       const name = s.branch || worktreeOf(s)?.branch || `fit/${s.id}`;
       return { key: `w:${name}`, name, kind: 'worktree' };
     }
-    function flowBranch(f) {
-      const name = f.integrationBranch || `fit/${f.id}`;
-      return { key: `f:${name}`, name, kind: 'flow' };
-    }
-    const BRANCH_KIND = { original: '원본', worktree: '워크트리', flow: '오케스트레이션' };
+    const BRANCH_KIND = { original: '원본', worktree: '워크트리', named: '워크트리' };
     // 브랜치 묶음 줄. 지금 브랜치·이름 붙인 워크트리 줄을 누르면 그 프로젝트를 고르고 맡기기 카드 위치를 그 브랜치로 바꾼다.
     // 오른쪽 클릭: 여기서 새 세션 · 경로 복사 · (FIT가 만든 워크트리면) 정리하기 / 정리하고 브랜치도 지우기
     function branchHead(g, project) {
       const h = el('div', `bh ${g.kind}`);
       h.append(icon(g.name === '이 폴더' ? 'folders' : 'branch'), el('span', 'bn', g.name));
-      // 옆 글자는 오케스트레이션만 (원본 브랜치·워크트리는 이름으로 구분된다)
-      if (g.kind === 'flow') h.appendChild(el('span', 'bk', BRANCH_KIND[g.kind]));
       const loc = g.kind === 'named' ? `wt:${g.name}` : g.kind === 'original' && project && g.name === (project.branch || '지금 커밋') ? 'ORIGINAL' : null;
       h.title = loc ? `${g.name} · 누르면 여기서 새 일을 맡겨요` : `${g.name} · ${BRANCH_KIND[g.kind]}`;
       if (loc) {
@@ -2178,9 +2199,10 @@
       if (cls === 'done') d.appendChild(icon('check'));
       return d;
     }
-    function sideRow(s) {
+    // role: 오케스트레이션 아래 역할 줄이면 제목 대신 역할 이름(리더·○○ 담당…)과 오른쪽에 상태. 누르면 그 세션(터미널)으로 바로 간다.
+    function sideRow(s, role) {
       const cls = `row${s.id === ui.selectedId && ui.view === 'session' ? ' sel' : ''}`
-        + `${s.status === 'UNREAD' ? ' unread' : ''}${s.status === 'NEEDS_REVIEW' ? ' acc' : ''}`;
+        + `${s.status === 'UNREAD' ? ' unread' : ''}${s.status === 'NEEDS_REVIEW' ? ' acc' : ''}${s.status === 'FAILED' ? ' fail' : ''}`;
       const row = button(cls, null, () => openSession(s.id));
       row.oncontextmenu = (e) => sessionMenu(e, row, s);
       if (popOpen?.key === `s:${s.id}`) { row.classList.add('ctx-on'); popOpen.anchor = row; }
@@ -2189,8 +2211,8 @@
       ai.appendChild(agentSvg(a.cls, 13));
       const state = sessionState(s);
       const unseen = s.status === 'UNREAD';
-      row.append(statusDot(unseen ? 'unread' : state.cls), ai, el('span', 't', s.title), el('span', 'tm', ago(s.updatedAt)));
-      row.title = `${s.title}\n${[a.name, state.label, unseen && '안 본 답', sessionLine(s).text].filter(Boolean).join(' · ')}`;
+      row.append(statusDot(unseen ? 'unread' : state.cls), ai, el('span', 't', role || s.title), el('span', 'tm', role ? state.label : ago(s.updatedAt)));
+      row.title = `${role ? `${role} · ` : ''}${s.title}\n${[a.name, state.label, unseen && '안 본 답', sessionLine(s).text].filter(Boolean).join(' · ')}`;
       return row;
     }
 
@@ -2357,8 +2379,10 @@
           right.appendChild(box);
         }
       }
-      // 정리할 워크트리: 세션 기록 없이 워크트리만 남은 것 (목록에서 뺀 세션, 기록을 저장하기 전 세션)
-      const orphans = scopedWorktrees.filter(w => !sessions.has(w.sessionId)).sort((a, b) => b.sessionId.localeCompare(a.sessionId));
+      // 정리할 워크트리: 세션 기록 없이 워크트리만 남은 것 (목록에서 뺀 세션, 기록을 저장하기 전 세션, 끝난 오케스트레이션).
+      // 오케스트레이션 워크트리(sessionId = 흐름 ID)는 흐름이 끝날 때까지 쓰는 중이라 빼 둔다 (서버도 정리를 거절한다).
+      const flowBusy = (w) => { const f = flows.get(w.sessionId); return f && !isFinished(f); };
+      const orphans = scopedWorktrees.filter(w => !sessions.has(w.sessionId) && !flowBusy(w)).sort((a, b) => b.sessionId.localeCompare(a.sessionId));
       if (orphans.length) {
         const wh = el('div', 'sec-h', '정리할 워크트리 ');
         wh.appendChild(el('span', 'n', String(orphans.length)));
@@ -2446,11 +2470,14 @@
       ], `t:${w.sessionId}`);
     }
     // 정리할 워크트리 한 줄: 세션 기록 없이 남은 워크트리. 폴더가 있으면 줄을 눌러 변경을 본다.
+    // 끝난 오케스트레이션의 워크트리면 브랜치 이름 대신 그 흐름의 목표를 보여 준다.
     function orphanRow(w) {
       const row = w.exists ? clickRow('hrow dim', () => openDiffModal(w.sessionId)) : el('div', 'hrow dim');
+      const f = flows.get(w.sessionId);
       const ic = el('span', 'ag demo');
-      ic.appendChild(icon('branch'));
-      row.append(ic, el('span', 't mono', w.branch), el('span', 'r', ''), el('span', 'sb', worktreeText(w)));
+      ic.appendChild(icon(f ? 'flow' : 'branch'));
+      row.append(ic, f ? el('span', 't', f.goal) : el('span', 't mono', w.branch), el('span', 'r', ''),
+        el('span', 'sb', f ? `${w.branch} · 오케스트레이션 · ${worktreeText(w)}` : worktreeText(w)));
       const acts = el('span', 'ha');
       if (w.exists && (w.dirty || w.commitsAhead > 0)) acts.appendChild(button('hb', '변경 보기', () => openDiffModal(w.sessionId)));
       if (!w.running) acts.appendChild(button('hb', '정리하기', (e) => tidyMenu(e, w)));
@@ -2920,7 +2947,7 @@
         const st = f.tasks.map(liveStatus);
         const done = st.filter(x => x === 'UNREAD' || x === 'DONE').length;
         const needs = st.indexOf('NEEDS_REVIEW');
-        if (needs >= 0) return { text: `작업 ${needs + 1} 확인 필요 · ${done}/${st.length} 끝남`, cls: 'acc' };
+        if (needs >= 0) return { text: `${taskRole(f.tasks[needs], needs)} 확인 필요 · ${done}/${st.length} 끝남`, cls: 'acc' };
         return { text: `작업 중 · ${done}/${st.length} 끝남`, cls: '' };
       }
       return { text: FLOW_STAGE[f.stage]?.[0] || f.stage, cls: '' };
@@ -3118,7 +3145,7 @@
       return null;
     }
 
-    // 역할 세션 카드 (계획 담당·검토 담당): 아이콘 + 이름 + 상태 + 마지막 말
+    // 역할 세션 카드 (리더·계획 검토): 아이콘 + 이름 + 상태 + 마지막 말
     function roleCard(label, choice, sessionId, text, opts = {}) {
       const card = el('div', `fcard${opts.cls ? ` ${opts.cls}` : ''}`);
       const h = el('div', 'fcard-h');
@@ -3140,8 +3167,9 @@
       if (!d || (d.planSig !== planSig && !d.touched)) {
         d = {
           ver: (d?.ver || 0) + 1, planSig, touched: false,
+          // role: 리더가 붙인 담당 이름. 승인 때 같이 보낸다 (비면 서버가 같은 제목의 계획 작업에서 찾거나 "작업 N")
           tasks: (f.plan?.tasks || []).map((t) => ({
-            title: t.title || '', detail: t.detail || '', files: (t.files || []).join(', '), doneWhen: t.doneWhen || '',
+            title: t.title || '', role: t.role || '', detail: t.detail || '', files: (t.files || []).join(', '), doneWhen: t.doneWhen || '',
             agent: { ...workerDefault() }
           }))
         };
@@ -3178,7 +3206,7 @@
         ? roleCard('계획 검토 의견', f.planReviewer, f.planReviewSession, reviewText, { cls: flagged ? 'acc' : '', strong: true })
         : roleCard('계획 검토 없음', null, null, '시작할 때 계획 검토를 건너뛰기로 했어요.'));
       const planner = sessions.get(f.plannerSession);
-      side.appendChild(roleCard('계획 담당', f.planner, f.plannerSession, planner?.finalMessage || f.plan?.summary || null));
+      side.appendChild(roleCard('리더', f.planner, f.plannerSession, planner?.finalMessage || f.plan?.summary || null));
       // 의견 보내 다시 짜기
       const rv = el('div', 'fcard revise');
       const rh = el('div', 'fcard-h');
@@ -3206,7 +3234,9 @@
       const x = button('tk-x', null, () => { d.tasks.splice(i, 1); touch(); bumpFlow(f); }, 'x');
       x.title = '이 작업 빼기';
       x.setAttribute('aria-label', `${i + 1}번 작업 빼기`);
-      h.append(el('span', 'tk-no', String(i + 1)), title, x);
+      h.append(el('span', 'tk-no', String(i + 1)));
+      if (t.role) h.appendChild(el('span', 'tk-role', t.role));
+      h.append(title, x);
       const g = el('div', 'tk-g');
       const detail = el('textarea');
       detail.rows = 2;
@@ -3260,7 +3290,7 @@
 
     async function approveGate1(f) {
       const d = g1Draft(f);
-      const tasks = d.tasks.map(t => ({ title: t.title.trim(), detail: t.detail.trim(), files: splitFiles(t.files), doneWhen: t.doneWhen.trim(), agent: resolveChoice(t.agent) }));
+      const tasks = d.tasks.map(t => ({ title: t.title.trim(), role: (t.role || '').trim(), detail: t.detail.trim(), files: splitFiles(t.files), doneWhen: t.doneWhen.trim(), agent: resolveChoice(t.agent) }));
       if (!tasks.length) { toast('작업이 하나도 없어요.', true); return; }
       const empty = tasks.findIndex(t => !t.title);
       if (empty >= 0) { toast(`${empty + 1}번 작업에 제목을 적어 주세요.`, true); return; }
@@ -3285,12 +3315,12 @@
     async function reviseGate1(f) {
       const d = g1Draft(f);
       const feedback = (d.feedback || '').trim();
-      if (!feedback) { toast('계획 담당에게 보낼 의견을 적어 주세요.', true); return; }
+      if (!feedback) { toast('리더에게 보낼 의견을 적어 주세요.', true); return; }
       try {
         const updated = await postJson(`/api/flows/${encodeURIComponent(f.id)}/gate1`, 'POST', { decision: 'revise', feedback });
         flows.set(updated.id, updated);
         flowDrafts.delete(f.id);
-        toast('의견을 계획 담당에게 보냈어요. 계획을 고치면 다시 알려 드릴게요.');
+        toast('의견을 리더에게 보냈어요. 계획을 고치면 다시 알려 드릴게요.');
         render();
       } catch (e) { toast(e.message, true); }
     }
@@ -3302,7 +3332,7 @@
       left.appendChild(el('div', 'sec-h', '지금 하는 일'));
       const planner = sessions.get(f.plannerSession);
       const q = el('div', 'tks');
-      q.appendChild(roleCard('계획 담당', f.planner, f.plannerSession,
+      q.appendChild(roleCard('리더', f.planner, f.plannerSession,
         f.stage === 'PLANNING' ? (planner && lastLog(planner)) || '저장소를 살펴보고 목표를 작업으로 나누는 중이에요.' : planner?.finalMessage || '계획을 세웠어요.',
         { tab: 'terminal' }));
       if (f.stage === 'PLAN_REVIEW' && f.planReviewer) {
@@ -3342,7 +3372,8 @@
       const h = el('div', 'fcard-h');
       const chip = { NEEDS_REVIEW: 'acc', FAILED: 'fail', WORKING: 'work', UNREAD: 'ok', DONE: 'ok' }[st] || '';
       const label = st === 'UNREAD' || st === 'DONE' ? '끝남' : STATUS_LABEL[st] || st;
-      h.append(s ? agentBadge(s) : choiceIcon(t.agent), el('span', 'no', `작업 ${i + 1}`), el('span', 'ttl', t.task.title));
+      // 카드 제목은 담당 이름(리더가 붙임), 옆에 작업 제목
+      h.append(s ? agentBadge(s) : choiceIcon(t.agent), el('span', 'ttl', taskRole(t, i)), el('span', 'sub', t.task.title));
       const r = el('span', 'r');
       r.appendChild(el('span', `chip ${chip}`, label));
       h.appendChild(r);
@@ -3384,11 +3415,11 @@
       if (f.plan?.summary) card.appendChild(el('div', 'say text', f.plan.summary));
       f.tasks.forEach((t, i) => {
         const row = el('div', 'say');
-        row.append(`${i + 1}. ${t.task.title}`, t.task.doneWhen ? ` — 기준: ${t.task.doneWhen}` : '');
+        row.append(`${taskRole(t, i)}: ${t.task.title}`, t.task.doneWhen ? ` — 기준: ${t.task.doneWhen}` : '');
         card.appendChild(row);
       });
       const side = el('div', 'g-side');
-      side.appendChild(roleCard('계획 담당', f.planner, f.plannerSession, null));
+      side.appendChild(roleCard('리더', f.planner, f.plannerSession, null));
       if (f.planReviewer) side.appendChild(roleCard('계획 검토', f.planReviewer, f.planReviewSession, f.planReview));
       grid.append(card, side);
       box.appendChild(grid);
@@ -3403,7 +3434,7 @@
         const s = sessions.get(t.sessionId);
         const diffBtn = button('btn sm ghost', '변경 보기', () => openDiffModal(t.sessionId), 'diff');
         diffBtn.disabled = !t.sessionId;
-        row.append(s ? agentBadge(s) : choiceIcon(t.agent), el('span', 't', `${i + 1}. ${t.task.title}`), diffBtn);
+        row.append(s ? agentBadge(s) : choiceIcon(t.agent), el('span', 't', `${taskRole(t, i)}: ${t.task.title}`), diffBtn);
         if (t.summary) row.appendChild(el('div', 'say', t.summary));
         if (t.changedFiles?.length) {
           const chips = el('div', 'fchips');
@@ -3545,7 +3576,7 @@
         card.append(h, el('p', null, desc), agentPicker(value, allowNone, (v) => { set(v); renderFlowOpts(); }));
         roles.appendChild(card);
       };
-      role(1, '계획 담당', '저장소를 읽고 목표를 작업 1~4개로 나눠요. 코드는 고치지 않아요.', nf.planner, false, v => { nf.planner = v; });
+      role(1, '리더', '저장소를 읽고 목표를 작업 1~4개로 나눠 작업마다 담당 이름을 붙여요. 코드는 고치지 않아요.', nf.planner, false, v => { nf.planner = v; });
       role(2, '계획 검토', '나눈 계획에서 빠진 점, 같은 파일을 고쳐 부딪힐 곳을 짚어요.', nf.planReviewer, true, v => { nf.planReviewer = v; }, '건너뛸 수 있어요');
       role(3, '작업자', '계획 승인 때 작업마다 따로 골라요. 여기서 고른 AI로 미리 채워 둬요.', nf.worker, false, v => { nf.worker = v; }, '작업마다');
       role(4, '결과 검토', '작업자들의 결과를 합친 뒤 버그·빠진 점을 봐요.', nf.resultReviewer, true, v => { nf.resultReviewer = v; }, '건너뛸 수 있어요');
@@ -3596,14 +3627,16 @@
     }
 
 
-    // 오케스트레이션 한 줄: [상태] [흐름 아이콘] 목표 … [시간]
+    // 사이드바 오케스트레이션 줄 (브랜치 줄과 같은 높이): [흐름 아이콘] 목표 / fit/flow-… · 오케스트레이션 … [시간]. 누르면 흐름 화면.
+    // 내 차례(계획 승인·합칠지 결정)면 주황, 멈췄으면(attention) 빨강. 진행은 아래 역할 줄의 상태로 본다.
     function flowRow(f) {
       const gate = isGate(f);
-      const st = gate ? 'acc' : !isFinished(f) ? (f.attention ? 'fail' : 'work') : f.stage === 'MERGED' ? 'done' : 'stop';
-      const row = button(`row flow${ui.view === 'flow' && ui.flowId === f.id ? ' sel' : ''}${gate ? ' acc' : ''}`, null, () => openFlow(f.id));
+      const row = button(`row flow${ui.view === 'flow' && ui.flowId === f.id ? ' sel' : ''}${gate ? ' acc' : f.attention ? ' fail' : ''}`, null, () => openFlow(f.id));
       const fi = el('span', 'ai fl');
       fi.appendChild(icon('flow'));
-      row.append(statusDot(st), fi, el('span', 't', f.goal), el('span', 'tm', ago(f.updatedAt)));
+      const tx = el('span', 'tx');
+      tx.append(el('span', 't', f.goal), el('span', 'sb', `${f.integrationBranch || `fit/${f.id}`} · 오케스트레이션`));
+      row.append(fi, tx, el('span', 'tm', ago(f.updatedAt)));
       row.title = `오케스트레이션 · ${f.goal}\n${flowLine(f).text}`;
       return row;
     }
@@ -3617,7 +3650,7 @@
         const n = f.plan?.tasks?.length || 0;
         const review = (f.planReview || '').trim();
         const flagged = review && !/^문제 없음/.test(review);
-        why.append(`계획 담당이 작업 ${n}개로 나눴어요.${f.planReviewer ? (flagged ? ' 검토 담당이 짚은 점이 있어요.' : ' 검토는 문제 없대요.') : ''}`);
+        why.append(`리더가 작업 ${n}개로 나눴어요.${f.planReviewer ? (flagged ? ' 계획 검토에서 짚은 점이 있어요.' : ' 검토는 문제 없대요.') : ''}`);
         const ov = fileOverlaps((f.plan?.tasks || []).map(t => ({ files: (t.files || []).join(',') })));
         const first = ov.findIndex(x => x.length);
         if (first >= 0) why.appendChild(el('span', 'warn', `${first + 1}번과 ${ov[first][0].j + 1}번 작업이 같은 파일(${ov[first][0].files[0]})을 고쳐요`));
