@@ -193,6 +193,8 @@ sequenceDiagram
   | `Notification`(MCP 입력 요청) | 확인 필요 |
   | `Stop` | 안 읽음 (마지막 답변을 결과로, 기록에 써질 때까지 최대 3초 대기) |
   | `StopFailure` | 확인 필요 ("응답 중 오류") |
+
+  - 승인 요청·질문은 **어떤 도구를 기다리는지**(`waiting_tool`)를 같이 알린다. 확인 필요인 동안 다른 도구가 끝났다는 `PostToolUse`(같이 돌던 Glob 등)는 확인 필요를 덮지 않고, 기다리던 그 도구가 실행돼야(사람이 허락) `작업 중`으로 돌아간다 (`state_machine::transition_while_waiting`). 뒤따르는 `Notification`(도구 모름)은 기다리는 도구를 지우지 않는다. 기다리는 도구를 모르는 확인 필요(오류 등)는 예전처럼 다음 도구 소식에 `작업 중`.
 - 턴 도중 사람이 끊으면(Esc, 허락 창에서 거절) claude·agy는 응답 끝 hook을 부르지 않는다. 그래서 턴이 열린 동안(`UserPromptSubmit` ~ `Stop`) hook의 대화 기록 파일(`transcript_path`, agy는 `transcriptPath`)에 새로 붙는 줄을 1초마다 읽고, 끊었다는 줄이 나오면 그 턴을 `안 읽음`으로 끝낸다(결과 글 "답하는 중에 멈췄어요 (Esc)…" / "도구를 쓰려다 멈췄어요 (거절 또는 Esc)…", `HookRegistry::check_interrupts`).
   - claude: 사람 메시지 `[Request interrupted by user]` · `[Request interrupted by user for tool use]`
   - agy: 단계의 `"status": "CANCELED"`, 거절한 도구 단계의 `ERROR`(`user denied permission`)

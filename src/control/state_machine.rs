@@ -22,6 +22,23 @@ pub fn transition_on_event(current: SessionStatus, event: &AgentEvent) -> Sessio
     }
 }
 
+/// 허락을 기다리는 도구(`waiting_tool`)를 아는 경우의 다음 상태.
+/// 확인 필요인 동안 **다른** 도구가 끝났다는 소식(같이 돌던 도구)은 확인 필요를 덮지 않는다.
+/// 기다리던 그 도구가 실행됐으면(사람이 허락함) 평소대로 작업 중. 기다리는 도구를 모르면 평소 규칙.
+pub fn transition_while_waiting(
+    current: SessionStatus,
+    waiting_tool: Option<&str>,
+    event: &AgentEvent,
+) -> SessionStatus {
+    if current == SessionStatus::NeedsReview
+        && let (Some(waiting), AgentEvent::ToolExecuted { tool_name, .. }) = (waiting_tool, event)
+        && tool_name != waiting
+    {
+        return current;
+    }
+    transition_on_event(current, event)
+}
+
 /// 읽음 처리: 안 읽음(UNREAD)만 완료(DONE)로 바뀐다.
 pub fn mark_read(current: SessionStatus) -> SessionStatus {
     if current == SessionStatus::Unread {

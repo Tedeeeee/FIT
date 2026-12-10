@@ -211,6 +211,7 @@ fn 여러_세션이_각자_별도_스레드에서_병렬로_실행되며_확인_
                 session_id: run.session_id.clone(),
                 reason: "배포 승인 필요".into(),
                 attempt_count: 3,
+                waiting_tool: None,
                 timestamp: Utc::now(),
             });
             return Ok(result(LoopStatus::NeedsUserInput, "배포 승인 필요", 3));
@@ -745,6 +746,7 @@ fn 제목을_비우면_프롬프트를_한_줄로_접어_36자까지_쓰고_타�
                 session_id: id.clone(),
                 reason: "승인 필요".into(),
                 attempt_count: 3,
+                waiting_tool: None,
                 timestamp: now,
             },
             AgentEvent::TurnFailed {
@@ -808,4 +810,84 @@ fn 제목을_비우면_프롬프트를_한_줄로_접어_36자까지_쓰고_타�
         ]
     );
     assert_eq!(done.final_message.as_deref(), Some("끝 났음"));
+}
+
+#[test]
+fn 허락을_기다리는_동안_같이_돌던_다른_도구가_끝나도_확인_필요가_유지되고_그_도구가_실행되면_작업_중이_된다()
+ {
+    let (step_tx, step_rx) = mpsc::channel::<AgentEvent>();
+    let step_rx = Mutex::new(step_rx);
+    let stub = StubAdapter::arc("stub", move |run| {
+        // 테스트가 보낸 이벤트를 차례로 세션에 흘린다. TurnCompleted가 오면 끝.
+        loop {
+            let mut event = step_rx.lock().unwrap().recv_timeout(WAIT).unwrap();
+            set_session(&mut event, &run.session_id);
+            run.listener.on_event(&event);
+            if matches!(event, AgentEvent::TurnCompleted { .. }) {
+                return Ok(result(LoopStatus::Completed, "끝", 1));
+            }
+        }
+    });
+    let manager = manager(vec![stub]);
+    let session = manager
+        .start_session(request("stub", None, None, "허락 대기 테스트"))
+        .unwrap();
+    let tool_done = |name: &str| AgentEvent::ToolExecuted {
+        session_id: String::new(),
+        tool_call_id: format!("call-{name}"),
+        tool_name: name.into(),
+        output: String::new(),
+        is_error: false,
+        duration_ms: 0,
+        timestamp: Utc::now(),
+    };
+    let needs = |tool: Option<&str>, reason: &str| AgentEvent::NeedsUserInput {
+        session_id: String::new(),
+        reason: reason.into(),
+        attempt_count: 1,
+        waiting_tool: tool.map(str::to_string),
+        timestamp: Utc::now(),
+    };
+    let send_and_wait = |event: AgentEvent, logs: usize| {
+        step_tx.send(event).unwrap();
+        await_session(&manager, &session.id, |s| s.logs.len() >= logs)
+    };
+    let base = manager.get_session(&session.id).unwrap().logs.len();
+
+    let waiting = send_and_wait(needs(Some("Bash"), "승인 대기: Bash npm install"), base + 1);
+    assert_eq!(waiting.status, SessionStatus::NeedsReview);
+
+    // 같은 순간 같이 돌던 Glob이 끝났다 → 확인 필요 그대로, 이유도 그대로
+    let after_glob = send_and_wait(tool_done("Glob"), base + 2);
+    assert_eq!(after_glob.status, SessionStatus::NeedsReview);
+    assert_eq!(
+        after_glob.attention_reason.as_deref(),
+        Some("승인 대기: Bash npm install")
+    );
+
+    // 뒤따라 오는 "승인 창이 떴다" 알림(도구 모름)은 기다리는 도구를 지우지 않는다
+    send_and_wait(needs(None, "승인 대기: 권한 요청"), base + 3);
+    let after_read = send_and_wait(tool_done("Read"), base + 4);
+    assert_eq!(after_read.status, SessionStatus::NeedsReview);
+
+    // 사람이 허락해서 Bash가 실행됨 → 작업 중
+    let approved = send_and_wait(tool_done("Bash"), base + 5);
+    assert_eq!(approved.status, SessionStatus::Working);
+
+    // 도구를 모르는 확인 요청은 예전처럼 다음 도구 소식에 작업 중으로 돌아간다
+    send_and_wait(needs(None, "응답 중 오류"), base + 6);
+    let unknown = send_and_wait(tool_done("Glob"), base + 7);
+    assert_eq!(unknown.status, SessionStatus::Working);
+
+    step_tx.send(completed_event("", "끝")).unwrap();
+    await_session(&manager, &session.id, |s| s.status == SessionStatus::Unread);
+}
+
+fn set_session(event: &mut AgentEvent, id: &str) {
+    match event {
+        AgentEvent::ToolExecuted { session_id, .. }
+        | AgentEvent::NeedsUserInput { session_id, .. }
+        | AgentEvent::TurnCompleted { session_id, .. } => *session_id = id.to_string(),
+        _ => {}
+    }
 }

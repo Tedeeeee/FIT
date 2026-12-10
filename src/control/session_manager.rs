@@ -534,6 +534,8 @@ struct SessionState {
     status: SessionStatus,
     attention_reason: Option<String>,
     final_message: Option<String>,
+    /// 확인 필요인 동안 사람의 허락을 기다리는 도구 (알 때만, 저장하지 않는다)
+    waiting_tool: Option<String>,
     updated_at: Timestamp,
     logs: Vec<SessionLogEntry>,
     workspace_path: Option<String>,
@@ -574,6 +576,7 @@ impl ManagedSession {
                 status: SessionStatus::Working,
                 attention_reason: None,
                 final_message: None,
+                waiting_tool: None,
                 updated_at: now,
                 logs: Vec::new(),
                 workspace_path: None,
@@ -622,6 +625,7 @@ impl ManagedSession {
                 status,
                 attention_reason,
                 final_message: saved.final_message,
+                waiting_tool: None,
                 updated_at,
                 logs,
                 workspace_path: saved.workspace_path,
@@ -637,6 +641,7 @@ impl ManagedSession {
         let mut state = self.lock();
         self.cancel.store(false, Ordering::SeqCst);
         state.status = SessionStatus::Working;
+        state.waiting_tool = None;
         state.attention_reason = None;
         state.final_message = None;
         state.updated_at = Utc::now();
@@ -700,7 +705,24 @@ impl ManagedSession {
 
     fn on_event(&self, event: &AgentEvent) -> SessionSnapshot {
         let mut state = self.lock();
-        state.status = state_machine::transition_on_event(state.status, event);
+        let before = state.status;
+        state.status = state_machine::transition_while_waiting(
+            state.status,
+            state.waiting_tool.as_deref(),
+            event,
+        );
+        // 기다리는 도구: 새 확인 요청이 도구를 알려 주면 그것, 모르는 요청(뒤따르는 알림 등)이면 하던 것을 그대로.
+        state.waiting_tool = match (state.status, event) {
+            (SessionStatus::NeedsReview, AgentEvent::NeedsUserInput { waiting_tool, .. }) => {
+                waiting_tool.clone().or_else(|| {
+                    (before == SessionStatus::NeedsReview)
+                        .then(|| state.waiting_tool.clone())
+                        .flatten()
+                })
+            }
+            (SessionStatus::NeedsReview, _) => state.waiting_tool.clone(),
+            _ => None,
+        };
         state.updated_at = event.timestamp();
         state.logs.push(log_entry(event));
         match event {

@@ -466,6 +466,7 @@ impl AgentLoop {
             session_id: state.session_id.clone(),
             reason: reason.to_string(),
             attempt_count,
+            waiting_tool: None,
             timestamp: Utc::now(),
         });
         self.result(state, LoopStatus::NeedsUserInput, reason)

@@ -78,8 +78,17 @@ fn 승인_요청과_입력_요청은_확인_필요가_된다() {
         json!({ "tool_name": "Bash", "tool_input": { "command": "npm install\n두번째 줄" } }),
     );
     match map_hook("s1", &permission, 1) {
-        Some(AgentEvent::NeedsUserInput { reason, .. }) => {
-            assert_eq!(reason, "승인 대기: Bash npm install")
+        Some(AgentEvent::NeedsUserInput {
+            reason,
+            waiting_tool,
+            ..
+        }) => {
+            assert_eq!(reason, "승인 대기: Bash npm install");
+            assert_eq!(
+                waiting_tool.as_deref(),
+                Some("Bash"),
+                "기다리는 도구를 알린다"
+            );
         }
         other => panic!("{other:?}"),
     }

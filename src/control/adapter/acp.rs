@@ -473,6 +473,7 @@ impl Conn<'_> {
                             "FIT 안전장치가 세션을 멈췄어요: {reason} — 변경을 확인한 뒤 이어서 시키거나 버려 주세요."
                         ),
                         attempt_count: 1,
+                        waiting_tool: None,
                         timestamp: Utc::now(),
                     });
                     return;
@@ -556,6 +557,7 @@ impl Conn<'_> {
                     session_id: self.session_id(),
                     reason: format!("허락을 기다려요: {what} — {why}. 허락하거나 거절해 주세요."),
                     attempt_count: 1,
+                    waiting_tool: None,
                     timestamp: Utc::now(),
                 });
                 Ok(())

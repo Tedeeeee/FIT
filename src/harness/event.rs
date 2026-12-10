@@ -49,6 +49,9 @@ pub enum AgentEvent {
         session_id: String,
         reason: String,
         attempt_count: u32,
+        /// 사람의 허락을 기다리는 도구 이름 (알 때만). 그동안 다른 도구가 끝났다는 소식으로
+        /// "확인 필요"가 "작업 중"으로 덮이지 않게 쓴다.
+        waiting_tool: Option<String>,
         timestamp: Timestamp,
     },
     TurnCompleted {

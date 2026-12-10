@@ -586,20 +586,30 @@ pub const GUARD_BLOCKED_EVENT: &str = "FitGuardBlocked";
 pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEvent> {
     let session_id = session_id.to_string();
     let timestamp = Utc::now();
+    let tool = payload["tool_name"].as_str().unwrap_or("도구");
+    // 어떤 도구를 기다리는지 모르는 요청 (알림·오류)
     let needs = |reason: String| AgentEvent::NeedsUserInput {
         session_id: session_id.clone(),
         reason,
         attempt_count: 1,
+        waiting_tool: None,
         timestamp,
     };
-    let tool = payload["tool_name"].as_str().unwrap_or("도구");
+    // 이 도구(`tool`)의 허락·답을 기다리는 요청
+    let needs_for_tool = |reason: String| AgentEvent::NeedsUserInput {
+        session_id: session_id.clone(),
+        reason,
+        attempt_count: 1,
+        waiting_tool: Some(tool.to_string()),
+        timestamp,
+    };
     match payload["hook_event_name"].as_str()? {
         "UserPromptSubmit" => Some(AgentEvent::TurnStarted {
             session_id: session_id.clone(),
             turn_index: turn,
             timestamp,
         }),
-        "PreToolUse" if tool == "AskUserQuestion" => Some(needs(format!(
+        "PreToolUse" if tool == "AskUserQuestion" => Some(needs_for_tool(format!(
             "질문: {}",
             question_text(&payload["tool_input"]).unwrap_or("에이전트가 선택지를 물어봤어요")
         ))),
@@ -632,7 +642,7 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
         }),
         // 선택지 질문은 PreToolUse에서 질문 내용으로 이미 알렸다.
         "PermissionRequest" if tool == "AskUserQuestion" => None,
-        "PermissionRequest" => Some(needs(format!(
+        "PermissionRequest" => Some(needs_for_tool(format!(
             "승인 대기: {tool} {}",
             tool_brief(&payload["tool_input"])
         ))),

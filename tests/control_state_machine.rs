@@ -77,6 +77,7 @@ fn 하네스_이벤트_종류에_따라_결정론적으로_세션_상태가_전�
                 session_id: s1(),
                 reason: "승인 필요".into(),
                 attempt_count: 3,
+                waiting_tool: None,
                 timestamp: now(),
             },
             SessionStatus::NeedsReview,
@@ -123,6 +124,7 @@ fn 이미_취소된_세션은_뒤늦은_완료_실패_이벤트가_와도_취소
             session_id: s1(),
             reason: "승인".into(),
             attempt_count: 1,
+            waiting_tool: None,
             timestamp: now(),
         },
         AgentEvent::TurnFailed {

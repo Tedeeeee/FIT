@@ -801,6 +801,7 @@ impl TerminalAgentAdapter {
                         session_id,
                         reason: format!("{question} — 터미널에서 답해 주세요"),
                         attempt_count: 1,
+                        waiting_tool: None,
                         timestamp: Utc::now(),
                     });
                     return;
