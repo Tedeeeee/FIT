@@ -506,15 +506,17 @@
     /* 터미널 */
     /* 터미널 탭: 탭 아래를 꽉 채우는 터미널 판 (카드·여백 없이, 터미널 앱처럼) */
     .termv { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--term-bg); }
-    /* 터미널이 닫혀 다시 붙을 수 없을 때 (FIT를 다시 켜면 예전 터미널 화면은 없다): 빈 터미널 대신 마지막 답 + 이어 가기 */
+    /* 터미널이 닫혔고 서버가 남겨 둔 화면도 없을 때 (그 기능 전에 끝난 세션 등): 빈 터미널 대신 마지막 답 + 이어 가기 */
     .gonev { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 20px 24px; }
     .gone-msg, .gone-bar { width: 100%; max-width: 760px; border-radius: 10px; }
     .gone-msg { padding: 14px 16px 15px; border: 1px solid var(--line); background: var(--panel); }
     .gone-msg .lb { margin-bottom: 8px; color: var(--t3); font-size: 11.5px; font-weight: 600; }
     .gone-msg .tx { color: var(--text); font-size: 13.5px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
     .gone-bar { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 7px 8px 7px 14px; border: 1px dashed var(--line-2); color: var(--t2); font-size: 12.5px; }
-    .gone-bar > .svg { width: 15px; height: 15px; color: var(--t3); flex-shrink: 0; }
-    .gone-bar .t { flex: 1; min-width: 0; }
+    .gone-bar > .svg, .term-end > .svg { width: 15px; height: 15px; color: var(--t3); flex-shrink: 0; }
+    .gone-bar .t, .term-end .t { flex: 1; min-width: 0; }
+    /* 끝난 터미널 화면 아래의 닫힘 줄 (화면은 읽기 전용으로 그대로) */
+    .term-end { display: flex; align-items: center; gap: 10px; flex-shrink: 0; min-height: 46px; padding: 7px 12px 7px 16px; border-top: 1px solid var(--line); background: var(--panel); color: var(--t2); font-size: 12.5px; }
     /* content-box: FitAddon은 이 칸의 width·height를 그대로 쓸 수 있는 크기로 본다. border-box면 안쪽 여백까지 넣어 계산해
        터미널이 칸보다 커지고 오른쪽 두어 칸과 맨 아래 줄이 잘린다. */
     .terminal-host { box-sizing: content-box; flex: 1; min-height: 200px; padding: 10px 4px 6px 16px; background: var(--term-bg); overflow: hidden; cursor: text; }
@@ -860,10 +862,12 @@
     };
     // 지금 열려 있는 터미널 화면 (세션 하나만). 다시 그릴 때마다 새로 만들지 않고 그대로 옮겨 붙인다.
     let termView = null;
-    // 터미널이 닫혀 다시 붙을 수 없던 세션 (본문에 "터미널은 닫혔어요" + 이어 가기를 보여 줘서 머리 줄의 이어 가기는 뺀다)
+    // 터미널이 닫혀 붙어 봐도 화면이 없던 세션 (서버가 남겨 둔 화면도 없음: 404). 본문에 마지막 답 + "터미널은 닫혔어요" + 이어 가기.
+    // FIT를 다시 켜서 닫힌 세션도 한 번은 붙어 본다 (서버가 남겨 둔 화면이 있으면 그걸 보여 준다).
     const goneTerminals = new Set();
-    // FIT를 껐다 켜서 닫힌 세션은 다시 붙을 터미널이 없는 게 확실해서 붙어 보지 않는다 (콘솔에 WebSocket 오류도 안 남게)
-    function terminalGone(s) { return !terminalAlive(s) && (goneTerminals.has(s.id) || (isTerminalSession(s) && closedByFit(s))); }
+    function terminalGone(s) { return !terminalAlive(s) && goneTerminals.has(s.id); }
+    // 끝난 터미널의 화면을 보고 있는지 (같은 FIT 실행 안에서 끝났거나, FIT를 다시 켠 뒤 서버가 남겨 둔 화면). 읽기 전용 + 아래에 닫힘 줄
+    function terminalEnded(s) { return termView?.id === s.id && Boolean(termView.ended); }
     // 세션 화면 아래쪽(탭 내용)을 마지막으로 그린 기준. 같으면 다시 그리지 않아 스크롤·선택이 유지된다.
     let bodyKey = null;
     let sideKey = null; // 세션 화면 옆 칸(변경 사항·기록)을 마지막으로 그린 상태
@@ -2272,7 +2276,8 @@
       const terminal = isTerminalSession(s);
       if (!terminal) closeTerminalView();
       // 가운데: 터미널 세션은 늘 터미널 (한 번 붙이면 그대로 둔다). 터미널이 없는 세션은 기록.
-      const key = terminal ? `${s.id}:terminal${terminalGone(s) ? ':gone' : ''}` : tabKey(s, 'log');
+      const end = terminalGone(s) ? ':gone' : terminalEnded(s) ? `:ended${canResume(s) ? ':r' : ''}` : '';
+      const key = terminal ? `${s.id}:terminal${end}` : tabKey(s, 'log');
       if (key !== bodyKey) {
         // 같은 세션의 기록을 다시 그릴 때는 보던 스크롤 위치를 지킨다.
         const prevScroll = !terminal && bodyKey?.startsWith(`${s.id}:log:`) ? mainBox.querySelector('.logv')?.scrollTop : null;
@@ -2608,7 +2613,8 @@
         acts.append(b, el('span', 'vsep'));
       }
       // 터미널이 꺼졌으면 같은 곳(원본 폴더 또는 남아 있는 워크트리)에서 대화를 이어 갈 수 있다.
-      const gone = terminalGone(s);
+      // 본문에 닫힘 줄(이어 가기 단추)이 보이면 여기서는 뺀다.
+      const gone = terminalGone(s) || terminalEnded(s);
       if (canResume(s) && !gone) acts.appendChild(button('btn', '이어 가기', () => resumeSession(s.id), 'play'));
       if (w && !w.running) {
         if (w.exists) acts.appendChild(button('btn', '남기기', () => worktreeAction(s.id, 'keep'), 'keep'));
@@ -2663,13 +2669,16 @@
         termView = openTerminalView(s.id);
       }
       termView.host.title = '진짜 터미널이에요. 클릭하면 바로 입력하고, 승인·질문에도 여기서 답해요. 글자를 고르고 Ctrl+C면 복사, Ctrl+V는 붙여넣기.';
-      // 다시 붙을 터미널이 없으면(끝난 뒤 FIT를 다시 켬) 빈 터미널 대신 마지막 답과 이어 가기를 보여 준다
+      // 붙어 봐도 화면이 없으면(서버가 남겨 둔 화면도 없음) 빈 터미널 대신 마지막 답과 이어 가기를 보여 준다
       termView.onGone = () => {
         closeTerminalView();
         goneTerminals.add(s.id);
         render();
       };
+      // 터미널이 끝나면(종료 알림) 화면은 그대로 읽기 전용, 아래에 닫힘 줄을 붙인다 (본문 기준이 바뀌어 다시 그린다)
+      termView.onEnded = () => render();
       wrap.appendChild(termView.host);
+      if (termView.ended) wrap.appendChild(closedBar(s, 'term-end'));
       return wrap;
     }
 
@@ -2680,11 +2689,15 @@
         msg.append(el('div', 'lb', `마지막 답 · ${agoText(s.updatedAt)}`), el('div', 'tx', s.finalMessage.trim()));
         parts.push(msg);
       }
-      const bar = el('div', 'gone-bar');
+      parts.push(closedBar(s, 'gone-bar'));
+      return parts;
+    }
+    // "터미널은 닫혔어요" 줄: 마지막 답 화면(gone-bar)과 끝난 터미널 화면 아래(term-end)에 같이 쓴다
+    function closedBar(s, cls) {
+      const bar = el('div', cls);
       bar.append(icon('terminal'), el('span', 't', closedByFit(s) ? '터미널은 닫혔어요 · FIT를 다시 켜서' : '터미널은 닫혔어요'));
       if (canResume(s)) bar.appendChild(button('btn acc', '이어 가기', () => resumeSession(s.id), 'play'));
-      parts.push(bar);
-      return parts;
+      return bar;
     }
 
     // 변경 사항: 파일 목록 + diff. 세션 옆 칸과 "변경 보기" 창(정리할 워크트리·오케스트레이션)에서 같이 쓴다.
@@ -3743,7 +3756,14 @@
         ws.onmessage = (event) => {
           if (typeof event.data === 'string') {
             const msg = JSON.parse(event.data);
-            if (msg.type === 'exit') term.write(`\r\n\x1b[90m[터미널 종료: 코드 ${msg.code ?? '알 수 없음'}]\x1b[0m\r\n`);
+            // 터미널이 끝났다 (saved: FIT를 다시 켠 뒤 서버가 남겨 둔 화면). 화면은 읽기 전용으로 두고 커서를 숨긴다.
+            if (msg.type === 'exit' && !view.ended) {
+              view.ended = true;
+              term.options.disableStdin = true;
+              term.options.cursorBlink = false;
+              term.write('\x1b[?25l');
+              view.onEnded?.();
+            }
             return;
           }
           term.write(new Uint8Array(event.data));
@@ -3753,7 +3773,7 @@
           const s = sessions.get(id);
           if (view.opened || view.closed || !s) return;
           if (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW') { setTimeout(connect, 700); return; }
-          // FIT를 다시 켜면 예전 터미널 화면은 없다. 원본이거나 워크트리가 남아 있으면 이어 가기로 다시 열 수 있다.
+          // 붙을 터미널도 서버가 남겨 둔 화면도 없다(404). 원본이거나 워크트리가 남아 있으면 이어 가기로 다시 열 수 있다.
           if (view.onGone) { view.onGone(); return; }
           term.reset();
           term.write(canResume(s)
