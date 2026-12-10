@@ -514,6 +514,15 @@
     /* 터미널 */
     /* 터미널 탭: 탭 아래를 꽉 채우는 터미널 판 (카드·여백 없이, 터미널 앱처럼) */
     .termv { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--term-bg); }
+    /* 터미널이 닫혀 다시 붙을 수 없을 때 (FIT를 다시 켜면 예전 터미널 화면은 없다): 빈 터미널 대신 마지막 답 + 이어 가기 */
+    .gonev { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 20px 24px; }
+    .gone-msg, .gone-bar { width: 100%; max-width: 760px; border-radius: 10px; }
+    .gone-msg { padding: 14px 16px 15px; border: 1px solid var(--line); background: var(--panel); }
+    .gone-msg .lb { margin-bottom: 8px; color: var(--t3); font-size: 11.5px; font-weight: 600; }
+    .gone-msg .tx { color: var(--text); font-size: 13.5px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .gone-bar { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 7px 8px 7px 14px; border: 1px dashed var(--line-2); color: var(--t2); font-size: 12.5px; }
+    .gone-bar > .svg { width: 15px; height: 15px; color: var(--t3); flex-shrink: 0; }
+    .gone-bar .t { flex: 1; min-width: 0; }
     /* content-box: FitAddon은 이 칸의 width·height를 그대로 쓸 수 있는 크기로 본다. border-box면 안쪽 여백까지 넣어 계산해
        터미널이 칸보다 커지고 오른쪽 두어 칸과 맨 아래 줄이 잘린다. */
     .terminal-host { box-sizing: content-box; flex: 1; min-height: 200px; padding: 10px 4px 6px 16px; background: var(--term-bg); overflow: hidden; cursor: text; }
@@ -853,6 +862,10 @@
     };
     // 지금 열려 있는 터미널 화면 (세션 하나만). 다시 그릴 때마다 새로 만들지 않고 그대로 옮겨 붙인다.
     let termView = null;
+    // 터미널이 닫혀 다시 붙을 수 없던 세션 (본문에 "터미널은 닫혔어요" + 이어 가기를 보여 줘서 머리 줄의 이어 가기는 뺀다)
+    const goneTerminals = new Set();
+    // FIT를 껐다 켜서 닫힌 세션은 다시 붙을 터미널이 없는 게 확실해서 붙어 보지 않는다 (콘솔에 WebSocket 오류도 안 남게)
+    function terminalGone(s) { return !terminalAlive(s) && (goneTerminals.has(s.id) || (isTerminalSession(s) && closedByFit(s))); }
     // 세션 화면 아래쪽(탭 내용)을 마지막으로 그린 기준. 같으면 다시 그리지 않아 스크롤·선택이 유지된다.
     let bodyKey = null;
     let sideKey = null; // 세션 화면 옆 칸(변경 사항·기록)을 마지막으로 그린 상태
@@ -1747,7 +1760,9 @@
     async function resumeSession(id) {
       // 끝난 터미널에 붙어 있던 화면은 먼저 닫고, 본문을 새로 그리게 한다.
       // 그 뒤 새 화면은 서버가 옛 터미널을 내린 상태에서 열려, 새 터미널이 뜰 때까지 기다렸다 붙는다.
-      if (termView?.id === id) { closeTerminalView(); bodyKey = null; }
+      if (termView?.id === id) closeTerminalView();
+      goneTerminals.delete(id);
+      if (ui.selectedId === id) bodyKey = null;
       try {
         const updated = await postJson(`/api/sessions/${encodeURIComponent(id)}/resume`);
         sessions.set(updated.id, updated);
@@ -2252,7 +2267,7 @@
       const terminal = isTerminalSession(s);
       if (!terminal) closeTerminalView();
       // 가운데: 터미널 세션은 늘 터미널 (한 번 붙이면 그대로 둔다). 터미널이 없는 세션은 기록.
-      const key = terminal ? `${s.id}:terminal` : tabKey(s, 'log');
+      const key = terminal ? `${s.id}:terminal${terminalGone(s) ? ':gone' : ''}` : tabKey(s, 'log');
       if (key !== bodyKey) {
         // 같은 세션의 기록을 다시 그릴 때는 보던 스크롤 위치를 지킨다.
         const prevScroll = !terminal && bodyKey?.startsWith(`${s.id}:log:`) ? mainBox.querySelector('.logv')?.scrollTop : null;
@@ -2694,12 +2709,14 @@
         acts.append(b, el('span', 'vsep'));
       }
       // 터미널이 꺼졌으면 같은 곳(원본 폴더 또는 남아 있는 워크트리)에서 대화를 이어 갈 수 있다.
-      if (canResume(s)) acts.appendChild(button('btn', '이어 가기', () => resumeSession(s.id), 'play'));
+      const gone = terminalGone(s);
+      if (canResume(s) && !gone) acts.appendChild(button('btn', '이어 가기', () => resumeSession(s.id), 'play'));
       if (w && !w.running) {
         if (w.exists) acts.appendChild(button('btn', '남기기', () => worktreeAction(s.id, 'keep'), 'keep'));
         acts.appendChild(button('btn', '버리기', () => worktreeAction(s.id, 'discard'), 'trash'));
       }
-      if (s.status === 'UNREAD') acts.appendChild(button('btn acc', '읽음 처리', () => sessionAction(s.id, 'read'), 'check'));
+      // 터미널이 닫혔으면 본문의 이어 가기가 주 버튼이라 읽음 처리는 보조로
+      if (s.status === 'UNREAD') acts.appendChild(button(gone ? 'btn' : 'btn acc', '읽음 처리', () => sessionAction(s.id, 'read'), 'check'));
       if (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW') {
         acts.appendChild(button('btn ghost line', '종료', () => cancelSession(s.id), 'stop'));
       } else if (terminalAlive(s)) {
@@ -2737,14 +2754,40 @@
     }
 
     function terminalBody(s) {
+      if (terminalGone(s)) {
+        closeTerminalView();
+        const gone = el('div', 'gonev');
+        gone.append(...goneBody(s));
+        return gone;
+      }
       const wrap = el('div', 'termv');
       if (!termView || termView.id !== s.id) {
         closeTerminalView();
         termView = openTerminalView(s.id);
       }
       termView.host.title = '진짜 터미널이에요. 클릭하면 바로 입력하고, 승인·질문에도 여기서 답해요. 글자를 고르고 Ctrl+C면 복사, Ctrl+V는 붙여넣기.';
+      // 다시 붙을 터미널이 없으면(끝난 뒤 FIT를 다시 켬) 빈 터미널 대신 마지막 답과 이어 가기를 보여 준다
+      termView.onGone = () => {
+        closeTerminalView();
+        goneTerminals.add(s.id);
+        render();
+      };
       wrap.appendChild(termView.host);
       return wrap;
+    }
+
+    function goneBody(s) {
+      const parts = [];
+      if (s.finalMessage) {
+        const msg = el('div', 'gone-msg');
+        msg.append(el('div', 'lb', `마지막 답 · ${agoText(s.updatedAt)}`), el('div', 'tx', s.finalMessage.trim()));
+        parts.push(msg);
+      }
+      const bar = el('div', 'gone-bar');
+      bar.append(icon('terminal'), el('span', 't', closedByFit(s) ? '터미널은 닫혔어요 · FIT를 다시 켜서' : '터미널은 닫혔어요'));
+      if (canResume(s)) bar.appendChild(button('btn acc', '이어 가기', () => resumeSession(s.id), 'play'));
+      parts.push(bar);
+      return parts;
     }
 
     // 변경 사항: 파일 목록 + diff. 세션 옆 칸과 "변경 보기" 창(정리할 워크트리·오케스트레이션)에서 같이 쓴다.
@@ -3810,6 +3853,7 @@
           if (view.opened || view.closed || !s) return;
           if (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW') { setTimeout(connect, 700); return; }
           // FIT를 다시 켜면 예전 터미널 화면은 없다. 원본이거나 워크트리가 남아 있으면 이어 가기로 다시 열 수 있다.
+          if (view.onGone) { view.onGone(); return; }
           term.reset();
           term.write(canResume(s)
             ? '\x1b[90m이 터미널은 닫혔어요. 위의 [이어 가기]를 누르면 같은 폴더에서 대화를 다시 열어요.\x1b[0m'
