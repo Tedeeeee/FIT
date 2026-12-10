@@ -262,10 +262,9 @@
     .row .ai { width: 14px; height: 14px; display: grid; place-items: center; flex-shrink: 0; }
     .row .ai > svg { display: block; }
     .row .ai.fl .svg { width: 13px; height: 13px; color: var(--t2); }
-    .row.dim .t { color: var(--t2); }
     .row.unread .t { font-weight: 700; color: var(--text); }
     .row.acc .t { color: var(--acc); font-weight: 600; }
-    /* 상태 아이콘: 작업 중(돌아감) · 내 차례(주황) · 실패(빨강) · 안 본 답(흰 점) · 답 완료(빈 동그라미) · 꺼짐(회색 점)
+    /* 상태 아이콘: 작업 중(돌아감) · 내 차례(주황) · 실패(빨강) · 안 본 답(흰 점) · 답 완료(빈 동그라미)
        오케스트레이션 줄은 완료(체크) · 종료(네모)도 쓴다 */
     .sti { width: 12px; height: 12px; flex-shrink: 0; display: grid; place-items: center; }
     .sti::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--line-2); box-sizing: border-box; }
@@ -277,7 +276,6 @@
     .sti.done .svg { width: 11px; height: 11px; color: var(--t3); }
     .sti.stop::before { width: 6px; height: 6px; border-radius: 1.5px; background: var(--t3); }
     .sti.idle::before { width: 8px; height: 8px; background: transparent; border: 1.5px solid var(--t2); }
-    .sti.off::before { background: #57534C; }
     /* 프로젝트 안 브랜치 줄 (원본 브랜치 · 워크트리 · 오케스트레이션) */
     .bh { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 6px; color: var(--t3); font-size: 11.5px; min-width: 0; }
     .bh > .svg { width: 12px; height: 12px; flex-shrink: 0; }
@@ -333,9 +331,6 @@
     .proj-h .new.rm:hover { background: var(--fail-bg); color: var(--fail); }
     .proj-h .new.rm .svg { width: 12px; height: 12px; }
     .proj-body { padding-left: 8px; margin-left: 10px; border-left: 1px solid var(--line); }
-    .past { display: flex; align-items: center; gap: 6px; width: 100%; height: 26px; padding: 0 6px; border-radius: 6px; color: var(--t3); font-size: 11.5px; font-weight: 600; text-align: left; }
-    .past:hover { background: var(--hover); color: var(--t2); }
-    .past .svg { width: 12px; height: 12px; margin-left: auto; }
 
     /* ---------- 메인 공통 ---------- */
     #main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
@@ -398,6 +393,7 @@
     .dc-f { display: flex; align-items: center; gap: 6px; }
     .dc-f .meta { color: var(--t3); font-size: 11.5px; font-family: var(--mono); margin-right: auto; display: flex; gap: 10px; min-width: 0; overflow: hidden; white-space: nowrap; }
     .mini { display: flex; flex-direction: column; gap: 2px; margin-bottom: 22px; }
+    .scards + .mini.past-flows { margin-top: 8px; }
     .mrow { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 2px 9px; align-items: center; padding: 7px 8px; border-radius: 8px; width: 100%; text-align: left; }
     .mrow:hover { background: var(--hover); }
     .mrow .t { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -856,9 +852,8 @@
     const diffCache = new Map();
     const ui = {
       view: 'home', selectedId: null, panelBySession: new Map(), homePastOpen: readPref('fit.homePastOpen') === '1', projectId: readPref('fit.project'),
-      // 사이드바에서 접어 둔 프로젝트, 펼쳐 둔 "지난 세션" (이 PC에 기억)
-      collapsed: new Set(readJsonPref('fit.collapsed')),
-      pastOpen: new Set(readJsonPref('fit.pastOpenKeys'))
+      // 사이드바에서 접어 둔 프로젝트 (이 PC에 기억)
+      collapsed: new Set(readJsonPref('fit.collapsed'))
     };
     // 지금 열려 있는 터미널 화면 (세션 하나만). 다시 그릴 때마다 새로 만들지 않고 그대로 옮겨 붙인다.
     let termView = null;
@@ -1079,11 +1074,13 @@
       if (terminalAlive(s)) return { label: '답 완료', cls: 'idle' };
       return { label: '꺼짐', cls: 'off' };
     }
-    // 지금 볼 세션: 작업 중 · 내 차례 · 실패 · 터미널이 살아 있음 · 안 본 답. 나머지는 "지난 세션"으로 접는다 (홈·사이드바 같은 규칙).
-    // 방금 읽음이 된 세션은 그 화면에 있는 동안 자리를 지킨다 (보던 줄이 사이드바에서 사라지지 않게).
+    // 홈의 지금: 작업 중 · 내 차례 · 실패 · 터미널이 살아 있음 · 안 본 답. 나머지는 홈의 "지난 세션"으로 접는다.
     function isNow(s) {
-      return s.status === 'WORKING' || s.status === 'NEEDS_REVIEW' || s.status === 'FAILED' || s.status === 'UNREAD'
-        || terminalAlive(s) || s.id === readHereId;
+      return s.status === 'WORKING' || s.status === 'NEEDS_REVIEW' || s.status === 'FAILED' || s.status === 'UNREAD' || terminalAlive(s);
+    }
+    // 사이드바: 지금 돌고 있는 세션만 (작업 중 · 내 차례 · 터미널이 살아 있음)
+    function isRunning(s) {
+      return s.status === 'WORKING' || s.status === 'NEEDS_REVIEW' || terminalAlive(s);
     }
     // 한 줄 설명: 사이드바 줄에 마우스를 올리면 상태 뒤에 붙는 말
     function sessionLine(s) {
@@ -1748,14 +1745,12 @@
     }
 
     // 안 본 답(UNREAD)은 그 세션 화면을 띄워 두고 FIT 창을 보고 있으면 저절로 읽음이 된다 (읽음 처리 단추 없음).
-    let readHereId = null;
     const reading = new Set();
     function autoRead() {
       const s = ui.view === 'session' ? sessions.get(ui.selectedId) : null;
       if (!s || s.status !== 'UNREAD' || reading.has(s.id)) return;
       if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
       reading.add(s.id);
-      readHereId = s.id;
       postJson(`/api/sessions/${encodeURIComponent(s.id)}/read`)
         .then(updated => { sessions.set(updated.id, updated); render(); })
         .catch(() => { /* 다음에 다시 그릴 때 또 해 본다 */ })
@@ -1920,8 +1915,6 @@
     }
 
     function render() {
-      // 방금 읽은 세션 화면을 떠나면 그 세션도 제자리(지난 세션)로 간다
-      if (readHereId && (ui.view !== 'session' || ui.selectedId !== readHereId)) readHereId = null;
       renderSidebar();
       renderMain();
       // 다시 그리면서 드롭다운 버튼이 사라졌으면 떠 있던 목록도 닫는다.
@@ -1945,8 +1938,8 @@
         if (count) b.appendChild(el('span', `cnt${accent ? ' acc' : ''}`, String(count)));
         nav.appendChild(b);
       };
-      // 맨 위 메뉴는 홈 하나. 오케스트레이션은 프로젝트 아래(돌고 있는 것은 맨 위, 끝난 것은 지난 세션),
-      // 워크트리는 홈 세션 줄의 정리하기와 "정리할 워크트리"에서 정리한다.
+      // 맨 위 메뉴는 홈 하나. 사이드바에는 돌고 있는 세션·오케스트레이션만, 끝난 것·터미널이 닫힌 것은 홈에서 본다.
+      // 워크트리는 홈의 "정리할 워크트리"에서 정리한다.
       navItem('home', '홈', 'home', scopedTurn, true);
 
       // 프로젝트 나무: 프로젝트(저장소)마다 그 안의 세션. 프로젝트가 없는 세션(체험·headless)은 맨 아래 "기타 세션".
@@ -1962,7 +1955,7 @@
         list.appendChild(head);
         projects.list.forEach(p => list.appendChild(projectNode(p, all.filter(s => s.projectId === p.id))));
       }
-      const others = all.filter(s => !s.projectId || !projectById(s.projectId));
+      const others = all.filter(s => (!s.projectId || !projectById(s.projectId)) && isRunning(s));
       if (others.length) {
         list.appendChild(el('div', 'sec', projects.list.length ? '기타 세션' : '세션'));
         appendSessions(list, others, '__other');
@@ -2002,10 +1995,11 @@
       fold.classList.add('fold');
       head.append(tw, fold, el('span', 'nm', p.name));
       const needs = items.filter(s => s.status === 'NEEDS_REVIEW').length + gateFlows().filter(f => f.projectId === p.id).length;
-      const working = items.filter(s => s.status === 'WORKING').length;
-      const cnt = el('span', `cnt${needs ? ' acc' : ''}`, needs ? String(needs) : working ? `${working} 작업 중` : items.length ? String(items.length) : '');
-      if (needs) cnt.title = `내 차례 ${needs}건`;
-      head.appendChild(cnt);
+      if (needs) {
+        const cnt = el('span', 'cnt acc', String(needs));
+        cnt.title = `내 차례 ${needs}건`;
+        head.appendChild(cnt);
+      }
       if (isGitProject(p)) {
         const add = button('new', null, (e) => openWorktreeCreate(e.currentTarget, p), 'plus');
         add.title = '새 워크트리';
@@ -2027,14 +2021,12 @@
       return node;
     }
 
-    // 세션 줄들: 지금 볼 것(isNow)은 그대로, 나머지는 "지난 세션"으로 접는다 (홈과 같은 규칙).
+    // 세션 줄들: 지금 돌고 있는 것만 (isRunning). 끝난 세션·오케스트레이션은 홈의 "지난 세션"에서 본다.
     // 프로젝트 안: 브랜치마다 묶고 그 아래에 세션 — 원본 브랜치(main 등) · 워크트리(fit/<세션ID>) · 오케스트레이션(fit/flow-…) 순.
-    // 흐름이 띄운 세션은 오케스트레이션 한 줄로 묶는다. 끝난 세션·오케스트레이션은 맨 아래 "지난 세션" 하나로 접는다.
+    // 흐름이 띄운 세션은 오케스트레이션 한 줄로 묶는다.
     function appendSessions(box, items, key) {
       const owned = flowSessionIds();
-      items = items.filter(s => !owned.has(s.id));
-      const isPast = (s) => !isNow(s);
-      const active = items.filter(s => !isPast(s));
+      const active = items.filter(s => !owned.has(s.id) && isRunning(s));
       if (key === '__other') {
         active.forEach(s => box.appendChild(sideRow(s)));
       } else {
@@ -2061,21 +2053,6 @@
           box.append(branchHead(g, project), body);
         });
       }
-      // 지난 세션: 끝난 세션 + 끝난 오케스트레이션 (최근 것부터)
-      const past = [
-        ...items.filter(isPast).map(s => ({ at: s.updatedAt, row: () => sideRow(s, true) })),
-        ...[...flows.values()].filter(f => f.projectId === key && isFinished(f)).map(f => ({ at: f.updatedAt, row: () => flowRow(f, true) }))
-      ].sort((a, b) => new Date(b.at) - new Date(a.at));
-      if (!past.length) return;
-      const opened = ui.pastOpen.has(key);
-      const toggle = button('past', `지난 세션 ${past.length}`, () => {
-        if (opened) ui.pastOpen.delete(key); else ui.pastOpen.add(key);
-        writePref('fit.pastOpenKeys', JSON.stringify([...ui.pastOpen]));
-        renderSidebar();
-      });
-      toggle.appendChild(icon(opened ? 'down' : 'right'));
-      box.appendChild(toggle);
-      if (opened) past.forEach(x => box.appendChild(x.row()));
     }
 
     // 세션이 일하는 브랜치: 원본이면 그때 체크아웃된 브랜치, 워크트리면 fit/<세션ID> (옛 기록은 branch가 비어 있다)
@@ -2236,8 +2213,8 @@
       if (cls === 'done') d.appendChild(icon('check'));
       return d;
     }
-    function sideRow(s, dim) {
-      const cls = `row${s.id === ui.selectedId && ui.view === 'session' ? ' sel' : ''}${dim ? ' dim' : ''}`
+    function sideRow(s) {
+      const cls = `row${s.id === ui.selectedId && ui.view === 'session' ? ' sel' : ''}`
         + `${s.status === 'UNREAD' ? ' unread' : ''}${s.status === 'NEEDS_REVIEW' ? ' acc' : ''}`;
       const row = button(cls, null, () => openSession(s.id));
       row.oncontextmenu = (e) => sessionMenu(e, row, s);
@@ -2341,6 +2318,7 @@
       const nowRank = (x) => (x.status === 'NEEDS_REVIEW' || x.status === 'FAILED' ? 0 : x.status === 'UNREAD' ? 1 : x.status === 'WORKING' ? 2 : 3);
       const now = all.filter(isNow).sort((a, b) => nowRank(a) - nowRank(b) || byTime(a, b));
       const past = all.filter(x => !isNow(x)).sort(byTime);
+      const pastFlows = scopedFlows.filter(isFinished).sort(byTime);
       const nowStandalone = now.filter(s => !owned.has(s.id)).length;
 
       const hello = el('div', 'hello');
@@ -2384,15 +2362,21 @@
         now.forEach(x => box.appendChild(sessionCard(x)));
         left.appendChild(box);
       }
-      if (past.length) {
+      // 지난 세션: 터미널이 닫혔고 볼 것도 없는 세션 + 끝난 오케스트레이션
+      if (past.length || pastFlows.length) {
         const open = ui.homePastOpen;
         const head = button('sec-h tog', '지난 세션 ', () => { ui.homePastOpen = !ui.homePastOpen; writePref('fit.homePastOpen', ui.homePastOpen ? '1' : ''); renderMain(); });
-        head.append(el('span', 'n', String(past.length)), icon(open ? 'down' : 'right'));
+        head.append(el('span', 'n', String(past.length + pastFlows.length)), icon(open ? 'down' : 'right'));
         section(head);
-        if (open) {
+        if (open && past.length) {
           const box = el('div', 'scards');
           past.forEach(x => box.appendChild(sessionCard(x)));
           left.appendChild(box);
+        }
+        if (open && pastFlows.length) {
+          const fbox = el('div', 'mini past-flows');
+          pastFlows.forEach(f => fbox.appendChild(flowMiniRow(f)));
+          left.appendChild(fbox);
         }
       }
 
@@ -2402,13 +2386,7 @@
         const fh = el('div', 'sec-h', '돌고 있는 오케스트레이션 ');
         fh.appendChild(el('span', 'n', String(activeFlows.length)));
         const fbox = el('div', 'mini');
-        activeFlows.slice(0, 4).forEach(f => {
-          const line = flowLine(f);
-          const row = button('mrow', null, () => openFlow(f.id));
-          row.append(flowBadge(f), el('span', 't', f.goal), el('span', 'r', ago(f.updatedAt)),
-            el('span', `sb${line.cls === 'acc' ? ' c-acc' : ''}`, line.text));
-          fbox.appendChild(row);
-        });
+        activeFlows.slice(0, 4).forEach(f => fbox.appendChild(flowMiniRow(f)));
         right.append(fh, fbox);
       }
       // 정리할 워크트리: 세션 기록 없이 워크트리만 남은 것 (목록에서 뺀 세션, 기록을 저장하기 전 세션)
@@ -2431,6 +2409,15 @@
       restBox.replaceChildren(...page.childNodes);
     }
 
+
+    // 홈의 오케스트레이션 한 줄: [배지] 목표 … 시간 / 진행 상황
+    function flowMiniRow(f) {
+      const line = flowLine(f);
+      const row = button('mrow', null, () => openFlow(f.id));
+      row.append(flowBadge(f), el('span', 't', f.goal), el('span', 'r', ago(f.updatedAt)),
+        el('span', `sb${line.cls === 'acc' ? ' c-acc' : ''}`, line.text));
+      return row;
+    }
 
     // 홈 세션 카드: 사이드바(길 찾기)에 없는 자세한 것을 보여 준다 (상황 파악). 누르면 세션 화면.
     //   [안 본 답 점] 상태 제목 · 어디서(프로젝트 · 브랜치)
@@ -3621,10 +3608,10 @@
 
 
     // 오케스트레이션 한 줄: [상태] [흐름 아이콘] 목표 … [시간]
-    function flowRow(f, dim) {
+    function flowRow(f) {
       const gate = isGate(f);
       const st = gate ? 'acc' : !isFinished(f) ? (f.attention ? 'fail' : 'work') : f.stage === 'MERGED' ? 'done' : 'stop';
-      const row = button(`row flow${ui.view === 'flow' && ui.flowId === f.id ? ' sel' : ''}${dim ? ' dim' : ''}${gate ? ' acc' : ''}`, null, () => openFlow(f.id));
+      const row = button(`row flow${ui.view === 'flow' && ui.flowId === f.id ? ' sel' : ''}${gate ? ' acc' : ''}`, null, () => openFlow(f.id));
       const fi = el('span', 'ai fl');
       fi.appendChild(icon('flow'));
       row.append(statusDot(st), fi, el('span', 't', f.goal), el('span', 'tm', ago(f.updatedAt)));
