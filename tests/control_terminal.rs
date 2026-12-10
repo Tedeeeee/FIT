@@ -952,3 +952,59 @@ fn 첫_프롬프트_전에_폴더_신뢰를_물으면_확인_필요가_된다() 
     manager.cancel_session(&id).unwrap();
     wait_status(&manager, &id, SessionStatus::Cancelled);
 }
+
+#[test]
+fn 워크트리를_claude_신뢰_폴더로_넣고_지워진_fit_워크트리는_빼며_다른_설정과_순서는_그대로_둔다() {
+    use fit::control::adapter::{claude_project_key, trust_claude_folder};
+    let dir = tempfile::TempDir::new().unwrap();
+    let managed = dunce::canonicalize(dir.path()).unwrap().join("worktrees");
+    let live = managed.join("live");
+    fs::create_dir_all(&live).unwrap();
+    let gone = claude_project_key(&managed.join("gone"));
+    let config = dir.path().join(".claude.json");
+    let start = serde_json::json!({
+        "numStartups": 3,
+        "projects": {
+            "C:/fit": { "hasTrustDialogAccepted": true, "allowedTools": [] },
+            gone.clone(): { "hasTrustDialogAccepted": true },
+            "D:/elsewhere/gone": { "hasTrustDialogAccepted": true },
+            claude_project_key(&live): { "hasTrustDialogAccepted": false, "lastCost": 1 }
+        },
+        "userID": "x"
+    });
+    fs::write(&config, serde_json::to_string(&start).unwrap()).unwrap();
+
+    assert!(
+        trust_claude_folder(&config, &live, Some(&managed)).unwrap(),
+        "바꿨다"
+    );
+    let after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+    let key = claude_project_key(&live);
+    assert!(!key.contains('\\'), "{key}");
+    assert_eq!(after["projects"][&key]["hasTrustDialogAccepted"], true);
+    assert_eq!(after["projects"][&key]["lastCost"], 1, "있던 값은 그대로");
+    assert!(
+        after["projects"].get(&gone).is_none(),
+        "지워진 FIT 워크트리는 뺀다"
+    );
+    assert!(
+        after["projects"].get("D:/elsewhere/gone").is_some(),
+        "FIT 보관 폴더 밖은 그대로"
+    );
+    assert_eq!(after["projects"]["C:/fit"]["hasTrustDialogAccepted"], true);
+    let keys: Vec<&String> = after.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["numStartups", "projects", "userID"], "순서 그대로");
+
+    let before = fs::read_to_string(&config).unwrap();
+    assert!(
+        !trust_claude_folder(&config, &live, Some(&managed)).unwrap(),
+        "이미 신뢰돼 있으면 안 바꾼다"
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), before);
+
+    fs::write(&config, "이건 JSON이 아님").unwrap();
+    assert!(trust_claude_folder(&config, &live, Some(&managed)).is_err());
+    assert_eq!(fs::read_to_string(&config).unwrap(), "이건 JSON이 아님");
+    assert!(trust_claude_folder(&dir.path().join("없음.json"), &live, None).is_err());
+}

@@ -218,6 +218,8 @@ sequenceDiagram
 
 **시작 질문 감시** (claude·codex 공통): 첫 프롬프트 hook이 오기 전(최대 120초) 터미널 화면에 폴더 신뢰 질문이 보이면 `확인 필요`로 올린다. 답은 사람이 터미널에서 한다.
 
+**claude 폴더 신뢰 미리 넣기**: claude는 처음 보는 폴더에서 "이 폴더를 믿을까요?"를 묻고 기본 선택이 "No, exit"라 새 워크트리(이름 붙인 것·세션용·오케스트레이션 작업자)마다 사람이 막혔다. FIT가 claude를 FIT 워크트리 보관 폴더 안에서 띄울 때 그 워크트리를 claude 설정(`~/.claude.json`, `CLAUDE_CONFIG_DIR`이 있으면 그 안)의 `projects["<폴더, / 구분>"].hasTrustDialogAccepted = true`로 넣고, 보관 폴더 바로 아래에서 이미 지워진 항목은 그때 뺀다(`trust_claude_folder`). 사람이 고른 원본 폴더는 건드리지 않는다. claude 신뢰는 아래 폴더에 이어지지 않는다(보관 폴더만 신뢰해 봤더니 다시 물음 — 실제 확인). 이미 신뢰돼 있으면 파일을 쓰지 않는다. 사용자 승인(2026-12-10).
+
 **안전장치** (`control::guard`, `fit.exe guard <작업 폴더> <hook 주소> <토큰>`)
 - claude 설정의 PreToolUse hook(도구: `Write|Edit|MultiEdit|NotebookEdit|Read|Bash|Glob|Grep`)으로 실행된다. FIT 서버를 거치지 않고 규칙 코드가 바로 판단한다 (LLM 판단 아님).
 - 규칙: ① 작업 폴더 밖 파일 수정 금지(`~/.claude`·세션 임시 폴더·시스템 임시 폴더 허용, 읽기는 허용) ② 비밀 파일(`.env`·`.env.*`(`.env.example` 등 제외)·`*.pem`·`*.key`·`id_rsa*`·`id_ed25519*`·`credentials.json`·`.netrc`) 읽기·수정·Bash 명령 금지 ③ `main`/`master`로 직접 push·강제 push 금지.

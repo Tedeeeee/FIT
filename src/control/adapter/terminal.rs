@@ -314,6 +314,78 @@ pub fn trust_agy_workspace(
     std::fs::rename(&temp, settings).map_err(|e| format!("agy 설정을 바꾸지 못했습니다: {e}"))
 }
 
+/// claude 사용자 설정 파일 (`~/.claude.json`, `CLAUDE_CONFIG_DIR`이 있으면 그 안).
+pub fn claude_config_path() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir).join(".claude.json"));
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(PathBuf::from(home).join(".claude.json"))
+}
+
+/// claude 설정 파일을 동시에 고치지 않게 잠근다.
+static CLAUDE_CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// claude 설정의 프로젝트 키: 경로 구분자를 `/`로 (claude가 쓰는 모양, 예: `C:/fit`).
+pub fn claude_project_key(folder: &Path) -> String {
+    folder.to_string_lossy().replace('\\', "/")
+}
+
+/// 워크트리를 claude 신뢰 폴더로 표시한다 (`projects["<폴더>"].hasTrustDialogAccepted = true`) — 사람이 신뢰 질문에
+/// "Yes"를 누를 때 claude가 하는 일과 같다.
+/// - claude 신뢰는 아래 폴더에 이어지지 않아(실제 확인: 보관 폴더를 신뢰해도 새 워크트리에서 다시 묻는다) 워크트리마다 넣는다.
+/// - FIT 워크트리 보관 폴더(`managed`) 바로 아래 항목 중 폴더가 이미 지워진 것은 이때 뺀다 (다른 항목은 그대로).
+/// - 바꿀 것이 없으면 파일을 건드리지 않는다(false). 바꿨으면 true.
+/// - 설정 파일이 없거나 JSON 객체가 아니면 건드리지 않는다 (claude를 아직 안 쓴 PC 등).
+/// - 다른 설정은 순서까지 그대로 두고, 임시 파일에 쓴 뒤 바꿔 끼운다.
+pub fn trust_claude_folder(
+    config: &Path,
+    worktree: &Path,
+    managed: Option<&Path>,
+) -> Result<bool, String> {
+    let _guard = CLAUDE_CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let text = std::fs::read_to_string(config)
+        .map_err(|e| format!("claude 설정 파일을 읽지 못했습니다: {e}"))?;
+    let mut root = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .filter(serde_json::Value::is_object)
+        .ok_or("claude 설정 파일을 읽을 수 없는 모양이라 건드리지 않습니다")?;
+    let key = claude_project_key(worktree);
+    let managed_key = managed.map(claude_project_key);
+    if !root["projects"].is_object() {
+        root["projects"] = serde_json::json!({});
+    }
+    let Some(projects) = root["projects"].as_object_mut() else {
+        return Ok(false);
+    };
+    let before = projects.len();
+    projects.retain(|path, _| {
+        let stale = managed_key.as_deref().is_some_and(|dir| {
+            Path::new(path).parent().map(claude_project_key).as_deref() == Some(dir)
+        }) && path != &key
+            && !Path::new(path).exists();
+        !stale
+    });
+    let removed = projects.len() != before;
+    let trusted = projects
+        .get(&key)
+        .and_then(|entry| entry["hasTrustDialogAccepted"].as_bool())
+        == Some(true);
+    if trusted && !removed {
+        return Ok(false);
+    }
+    let entry = projects.entry(key).or_insert_with(|| serde_json::json!({}));
+    if !entry.is_object() {
+        *entry = serde_json::json!({});
+    }
+    entry["hasTrustDialogAccepted"] = serde_json::Value::Bool(true);
+    let text = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    let temp = config.with_extension("json.fit-tmp");
+    std::fs::write(&temp, text).map_err(|e| format!("claude 설정을 쓰지 못했습니다: {e}"))?;
+    std::fs::rename(&temp, config).map_err(|e| format!("claude 설정을 바꾸지 못했습니다: {e}"))?;
+    Ok(true)
+}
+
 /// 작업 폴더의 `.agents/hooks.json`에 FIT hook 묶음을 넣는다. 저장소에 이미 그 파일이 있으면 FIT 묶음만 더한다.
 pub fn write_agy_hooks(worktree: &Path, spec: serde_json::Value) -> Result<(), String> {
     let path = worktree.join(AGY_HOOKS_FILE);
@@ -703,6 +775,18 @@ impl TerminalAgentAdapter {
         let token = hooks
             .registry
             .register(&run.session_id, run.listener.clone());
+        // 워크트리(FIT 보관 폴더 안)면 claude가 새 폴더마다 신뢰를 묻지 않게 그 워크트리를 신뢰해 둔다.
+        // 원본 폴더는 사람이 고른 폴더라 건드리지 않는다.
+        if self.hook_style == HookStyle::Claude
+            && worktree.starts_with(managed)
+            && let Some(config) = claude_config_path().filter(|c| c.is_file())
+            && let Err(e) = trust_claude_folder(&config, worktree, Some(managed))
+        {
+            tracing::warn!(
+                "claude 신뢰 폴더에 넣지 못했습니다 ({}): {e}",
+                run.session_id
+            );
+        }
         let prepared = match self.hook_style {
             HookStyle::Claude => hooks
                 .registry
