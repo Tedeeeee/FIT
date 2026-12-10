@@ -65,7 +65,7 @@ impl fmt::Display for SessionError {
 #[serde(rename_all = "camelCase")]
 pub struct NewSession {
     pub adapter_id: Option<String>,
-    /// 세션을 띄울 프로젝트. 비우면 기본 프로젝트 (터미널 세션만 쓴다).
+    /// 세션을 띄울 프로젝트. 비우면 목록의 첫 프로젝트 (터미널 세션만 쓴다).
     pub project_id: Option<String>,
     /// 작업 폴더를 만들 시작점(브랜치·커밋). 비우면 저장소의 현재 HEAD (터미널 세션만 쓴다).
     pub base_ref: Option<String>,

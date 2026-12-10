@@ -24,7 +24,7 @@ use crate::harness::event::AgentEventListener;
 /// 어댑터 한 번 실행에 필요한 값들.
 pub struct AdapterRun {
     pub session_id: String,
-    /// 세션을 띄울 프로젝트 (터미널 어댑터가 쓴다). None이면 기본 프로젝트.
+    /// 세션을 띄울 프로젝트 (터미널 어댑터가 쓴다). None이면 목록의 첫 프로젝트.
     pub project_id: Option<String>,
     /// 작업 폴더를 만들 시작점(브랜치·커밋). None이면 저장소의 현재 HEAD.
     pub base_ref: Option<String>,

@@ -1,6 +1,8 @@
 //! 프로젝트(= FIT가 세션을 띄울 수 있는 git 저장소) 목록 (마일스톤 3 프로젝트 선택).
-//! - 기본 프로젝트는 `fit.toml`의 워크스페이스 저장소다. 화면에서 다른 저장소 폴더를 추가할 수 있다.
-//! - 목록은 FIT 데이터 폴더의 `projects.json`에 저장한다 (기본 프로젝트는 저장하지 않고 매번 설정에서 만든다).
+//! - 모든 프로젝트는 똑같다 (특별한 "기본 프로젝트"가 없다). 어느 것이든 추가하고 뺄 수 있다.
+//! - 목록은 FIT 데이터 폴더의 `projects.json`에 저장한다. 이 파일이 아직 없을 때(처음 켤 때)만
+//!   `fit.toml`의 워크스페이스 폴더(FIT를 켠 폴더)를 첫 프로젝트로 넣는다. 그 뒤로는 파일에 적힌 것만 읽는다.
+//! - 프로젝트를 안 고른 요청은 목록의 첫 프로젝트로 간다.
 //! - 프로젝트마다 자기 worktree 관리자를 갖는다. 작업 폴더는 `<FIT 데이터>\worktrees\<프로젝트 ID>\<세션ID>`.
 //! - 프로젝트 ID는 저장소 폴더 이름(영문·숫자·`-`·`_` 외 문자는 `-`)이고, 겹치면 `-2`, `-3`을 붙인다.
 //! - 목록에서 빼도 저장소와 이미 만든 작업 폴더·브랜치는 그대로 둔다.
@@ -66,10 +68,9 @@ struct Entry {
 
 pub struct ProjectRegistry {
     entries: Mutex<Vec<Entry>>,
-    default_id: String,
-    /// 추가한 프로젝트의 작업 폴더를 만들 상위 폴더 (`<여기>\<프로젝트 ID>`)
+    /// 프로젝트의 작업 폴더를 만들 상위 폴더 (`<여기>\<프로젝트 ID>`)
     worktrees_root: PathBuf,
-    /// 추가한 프로젝트 목록 저장 파일. None이면 저장하지 않는다 (테스트용).
+    /// 프로젝트 목록 저장 파일. None이면 저장하지 않는다 (테스트용).
     store: Option<PathBuf>,
 }
 
@@ -78,26 +79,46 @@ struct StoredProject {
     path: PathBuf,
 }
 
+/// `projects.json` 모양.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredList {
+    /// 지금 모양: 모든 프로젝트 (FIT를 켠 폴더도 다른 프로젝트와 똑같이 적는다)
+    All { projects: Vec<StoredProject> },
+    /// 예전 모양: 추가한 프로젝트만 (FIT를 켠 폴더는 적지 않고 늘 맨 앞에 넣었다)
+    Added(Vec<StoredProject>),
+}
+
 impl ProjectRegistry {
-    /// 기본 프로젝트(이미 만든 worktree 관리자)와 저장 파일로 목록을 만든다. 저장된 프로젝트 중 열 수 없는 것은 건너뛴다.
+    /// 저장 파일로 목록을 만든다. 저장된 프로젝트 중 열 수 없는 것은 건너뛴다.
+    /// `workspace`(FIT를 켠 폴더의 worktree 관리자)는 저장 파일이 없거나 예전 모양일 때 첫 프로젝트로 넣고,
+    /// 목록에 그 폴더가 있으면 그 관리자를 쓴다 (설정의 `worktree_dir`를 따르게).
     pub fn new(
-        default_manager: Arc<WorktreeManager>,
+        workspace: Arc<WorktreeManager>,
         worktrees_root: PathBuf,
         store: Option<PathBuf>,
     ) -> Arc<Self> {
-        let mut default = project_for(default_manager.repo_root(), &[]);
-        default.git = default_manager.is_git();
         let registry = Self {
-            default_id: default.id.clone(),
-            entries: Mutex::new(vec![Entry {
-                project: default,
-                manager: default_manager,
-            }]),
+            entries: Mutex::new(Vec::new()),
             worktrees_root,
             store,
         };
-        for stored in registry.load() {
-            if let Err(e) = registry.insert(&stored.path) {
+        let workspace_root = workspace.repo_root().to_path_buf();
+        let paths: Vec<PathBuf> = match registry.load() {
+            Some(StoredList::All { projects }) => projects.into_iter().map(|p| p.path).collect(),
+            Some(StoredList::Added(added)) => std::iter::once(workspace_root.clone())
+                .chain(added.into_iter().map(|p| p.path))
+                .collect(),
+            None => vec![workspace_root.clone()],
+        };
+        for path in paths {
+            let opened = if path == workspace_root {
+                registry.insert_with(&workspace_root, workspace.clone());
+                Ok(())
+            } else {
+                registry.insert(&path).map(|_| ())
+            };
+            if let Err(e) = opened {
                 tracing::warn!("저장된 프로젝트를 열지 못해 건너뜁니다: {e:?}");
             }
         }
@@ -119,10 +140,6 @@ impl ProjectRegistry {
         self.store
             .as_ref()
             .and_then(|path| path.parent().map(PathBuf::from))
-    }
-
-    pub fn default_id(&self) -> &str {
-        &self.default_id
     }
 
     pub fn list(&self) -> Vec<Project> {
@@ -148,13 +165,8 @@ impl ProjectRegistry {
         Ok(project)
     }
 
-    /// 목록에서 뺀다 (저장소·작업 폴더는 그대로). 기본 프로젝트는 뺄 수 없다.
+    /// 목록에서 뺀다 (저장소·작업 폴더는 그대로). 어느 프로젝트든 뺄 수 있다.
     pub fn remove(&self, id: &str) -> Result<(), ProjectError> {
-        if id == self.default_id {
-            return Err(ProjectError::BadRequest(
-                "기본 프로젝트(fit.toml의 워크스페이스)는 목록에서 뺄 수 없습니다.".to_string(),
-            ));
-        }
         {
             let mut entries = self.lock();
             let before = entries.len();
@@ -168,17 +180,20 @@ impl ProjectRegistry {
         self.save()
     }
 
-    /// 프로젝트와 그 worktree 관리자. None이면 기본 프로젝트.
+    /// 프로젝트와 그 worktree 관리자. None이면 목록의 첫 프로젝트.
     pub fn get(&self, id: Option<&str>) -> Result<(Project, Arc<WorktreeManager>), ProjectError> {
-        let id = id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.default_id);
-        self.lock()
-            .iter()
-            .find(|e| e.project.id == id)
-            .map(|e| (e.project.clone(), e.manager.clone()))
-            .ok_or_else(|| ProjectError::NotFound(format!("프로젝트를 찾을 수 없습니다: {id}")))
+        let entries = self.lock();
+        let found = match id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => entries.iter().find(|e| e.project.id == id).ok_or_else(|| {
+                ProjectError::NotFound(format!("프로젝트를 찾을 수 없습니다: {id}"))
+            })?,
+            None => entries.first().ok_or_else(|| {
+                ProjectError::NotFound(
+                    "프로젝트가 없어요. 먼저 프로젝트를 추가해 주세요.".to_string(),
+                )
+            })?,
+        };
+        Ok((found.project.clone(), found.manager.clone()))
     }
 
     pub fn all(&self) -> Vec<(Project, Arc<WorktreeManager>)> {
@@ -260,28 +275,39 @@ impl ProjectRegistry {
         Ok(project)
     }
 
-    fn load(&self) -> Vec<StoredProject> {
-        let Some(store) = &self.store else {
-            return Vec::new();
-        };
-        fs::read_to_string(store)
+    /// 이미 만든 worktree 관리자로 프로젝트를 넣는다 (FIT를 켠 폴더). 이미 있으면 그대로 둔다.
+    fn insert_with(&self, repo_root: &Path, manager: Arc<WorktreeManager>) {
+        let mut entries = self.lock();
+        if entries.iter().any(|e| e.project.path == repo_root) {
+            return;
+        }
+        let taken: Vec<String> = entries.iter().map(|e| e.project.id.clone()).collect();
+        let mut project = project_for(repo_root, &taken);
+        project.git = manager.is_git();
+        entries.push(Entry { project, manager });
+    }
+
+    /// 저장 파일. 없거나(처음 켤 때) 읽지 못하면 None.
+    fn load(&self) -> Option<StoredList> {
+        let text = fs::read_to_string(self.store.as_ref()?).ok()?;
+        serde_json::from_str(&text)
+            .inspect_err(|e| tracing::warn!("프로젝트 목록 파일을 읽지 못했습니다: {e}"))
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
     }
 
     fn save(&self) -> Result<(), ProjectError> {
         let Some(store) = &self.store else {
             return Ok(());
         };
-        let stored: Vec<StoredProject> = self
-            .lock()
-            .iter()
-            .filter(|e| e.project.id != self.default_id)
-            .map(|e| StoredProject {
-                path: e.project.path.clone(),
-            })
-            .collect();
+        let stored = StoredList::All {
+            projects: self
+                .lock()
+                .iter()
+                .map(|e| StoredProject {
+                    path: e.project.path.clone(),
+                })
+                .collect(),
+        };
         if let Some(dir) = store.parent() {
             fs::create_dir_all(dir).map_err(|e| {
                 ProjectError::Failed(format!("프로젝트 목록 폴더를 만들지 못했습니다: {e}"))

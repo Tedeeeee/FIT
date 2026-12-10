@@ -143,14 +143,21 @@ pub fn build_app_full(
         }
     }
     let flows = projects.as_ref().map(|projects| {
-        FlowManager::new(
+        let flows = FlowManager::new(
             manager.clone(),
             projects.clone(),
             terminals.clone(),
             projects
                 .data_dir()
                 .map(|dir| dir.join("flow-defaults.json")),
-        )
+        );
+        if let Some(dir) = projects.data_dir() {
+            let restored = flows.restore(dir.join("flows"));
+            if restored > 0 {
+                tracing::info!("저장해 둔 흐름 {restored}개를 불러왔습니다");
+            }
+        }
+        flows
     });
     router(AppState {
         manager,
@@ -516,7 +523,7 @@ async fn create_session(
                         a.terminal && Some(a.id.as_str()) == request.adapter_id.as_deref()
                     });
                 if terminal {
-                    request.project_id = Some(projects.default_id().to_string());
+                    request.project_id = Some(projects.get(None)?.0.id);
                 }
             }
         }
@@ -541,7 +548,6 @@ impl From<ProjectError> for ApiError {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectList {
-    default_id: String,
     projects: Vec<Project>,
 }
 
@@ -563,7 +569,6 @@ fn projects_of(state: &AppState) -> Result<Arc<ProjectRegistry>, ApiError> {
 async fn list_projects(State(state): State<AppState>) -> ApiResult<ProjectList> {
     let projects = projects_of(&state)?;
     Ok(Json(ProjectList {
-        default_id: projects.default_id().to_string(),
         projects: projects.list(),
     }))
 }
@@ -1048,6 +1053,7 @@ async fn worktree_diff(State(state): State<AppState>, Path(id): Path<String>) ->
 }
 
 async fn keep_worktree(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
+    guard_flow_worktree(&state, &id)?;
     with_worktrees(&state, move |s| s.keep(&id)).await
 }
 
@@ -1055,10 +1061,27 @@ async fn discard_worktree(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
+    guard_flow_worktree(&state, &id)?;
     with_worktrees(&state, move |s| {
         s.discard(&id).map(|()| json!({ "discarded": id }))
     })
     .await
+}
+
+/// 아직 끝나지 않은 오케스트레이션의 워크트리는 정리하지 않는다 (흐름이 거기에 작업자 결과를 합친다).
+fn guard_flow_worktree(state: &AppState, id: &str) -> Result<(), ApiError> {
+    let in_use = state
+        .flows
+        .as_ref()
+        .is_some_and(|flows| flows.get(id).is_ok_and(|f| !f.stage.is_finished()));
+    if in_use {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "오케스트레이션이 쓰고 있는 워크트리라 정리할 수 없어요. 흐름이 끝난 뒤 정리해 주세요."
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn reject_origin(headers: &HeaderMap) -> Option<Response> {
