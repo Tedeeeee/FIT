@@ -143,14 +143,21 @@ pub fn build_app_full(
         }
     }
     let flows = projects.as_ref().map(|projects| {
-        FlowManager::new(
+        let flows = FlowManager::new(
             manager.clone(),
             projects.clone(),
             terminals.clone(),
             projects
                 .data_dir()
                 .map(|dir| dir.join("flow-defaults.json")),
-        )
+        );
+        if let Some(dir) = projects.data_dir() {
+            let restored = flows.restore(dir.join("flows"));
+            if restored > 0 {
+                tracing::info!("저장해 둔 흐름 {restored}개를 불러왔습니다");
+            }
+        }
+        flows
     });
     router(AppState {
         manager,

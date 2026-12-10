@@ -5,12 +5,14 @@
 //! - 계획은 계획 담당이 자기 작업 폴더의 `.fit/plan.json`에 쓴다. 검토 의견은 검토 세션의 마지막 답변을 쓴다.
 //! - 세션의 "턴이 끝났다"는 상태가 안 읽음/완료인 것으로 본다. 다시 시킨 뒤에는 끝난 턴 수가 늘어야 끝난 것으로 본다.
 //! - 기준 브랜치(`main` 등)에 합치는 것은 Gate 2에서 사람이 고를 때만 한다.
-//! - 흐름 기록은 메모리에만 둔다 (FIT를 끄면 사라짐, 브랜치는 남음).
+//! - 흐름 기록은 바뀔 때마다 `<데이터 폴더>/flows/<흐름 ID>.json`에 남기고, FIT를 다시 켜면 읽어 들인다 ([`FlowManager::restore`]).
+//!   사람 차례(Gate 1·2)는 그대로 이어서 정할 수 있다. AI가 돌던 단계는 FIT가 꺼질 때 세션도 꺼졌으므로
+//!   검토 중이었으면 검토 없이 사람 차례로 넘기고, 계획·작업·합치기 중이었으면 흐름을 종료한다.
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,7 +24,7 @@ use super::model::{SessionSnapshot, SessionStatus, WorkspaceKind};
 use super::projects::ProjectRegistry;
 use super::session_manager::{NewSession, SessionManager};
 use super::terminal::TerminalRegistry;
-use super::worktree::{ChangedFile, MergeOutcome, WorktreeManager};
+use super::worktree::{ChangedFile, MergeOutcome, WorktreeManager, validate_session_id};
 use super::worktree_service::{DIFF_LIMIT, FileChange, WorktreeDiff};
 use crate::harness::event::Timestamp;
 
@@ -91,7 +93,7 @@ pub struct ApprovedTask {
     pub agent: AgentChoice,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum FlowStage {
     Planning,
@@ -115,7 +117,7 @@ impl FlowStage {
 }
 
 /// 작업자 한 명의 진행.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlowTask {
     pub task: PlanTask,
@@ -129,8 +131,8 @@ pub struct FlowTask {
     pub changed_files: Vec<String>,
 }
 
-/// 흐름 상태 (API로 내보낸다).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// 흐름 상태 (API로 내보내고, 그대로 파일에 남긴다).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlowSnapshot {
     pub id: String,
@@ -217,10 +219,26 @@ struct FlowState {
     /// 세션 ID → (다시 시킨 때, 그때까지 시작한 턴 수). 새 턴이 시작되면 지운다.
     asked: HashMap<String, (Instant, usize)>,
     plan_retries: u32,
+    /// 마지막으로 파일에 남긴 상태 (달라졌을 때만 다시 쓴다)
+    saved: Option<FlowSnapshot>,
+}
+
+impl FlowState {
+    fn new(snapshot: FlowSnapshot) -> Self {
+        Self {
+            snapshot,
+            waiting_turns: HashMap::new(),
+            asked: HashMap::new(),
+            plan_retries: 0,
+            saved: None,
+        }
+    }
 }
 
 pub struct FlowManager {
     flows: Mutex<HashMap<String, Arc<Flow>>>,
+    /// 흐름 기록을 남길 폴더 ([`FlowManager::restore`]로 정한다). 없으면 메모리에만 둔다.
+    store: OnceLock<PathBuf>,
     sessions: Arc<SessionManager>,
     projects: Arc<ProjectRegistry>,
     terminals: Arc<TerminalRegistry>,
@@ -245,6 +263,7 @@ impl FlowManager {
             .unwrap_or_default();
         Arc::new(Self {
             flows: Mutex::new(HashMap::new()),
+            store: OnceLock::new(),
             sessions,
             projects,
             terminals,
@@ -384,21 +403,112 @@ impl FlowManager {
             d.result_reviewer = request.result_reviewer.clone();
         });
 
+        let mut state = FlowState::new(snapshot.clone());
+        self.persist(&mut state);
         let flow = Arc::new(Flow {
-            state: Mutex::new(FlowState {
-                snapshot: snapshot.clone(),
-                waiting_turns: HashMap::new(),
-                asked: HashMap::new(),
-                plan_retries: 0,
-            }),
+            state: Mutex::new(state),
         });
-        lock(&self.flows).insert(id.clone(), flow.clone());
-        let this = self.clone();
-        thread::Builder::new()
-            .name(format!("fit-{id}"))
-            .spawn(move || this.drive(&flow))
+        lock(&self.flows).insert(id, flow.clone());
+        self.launch(flow)
             .map_err(|e| FlowError::BadRequest(format!("흐름을 시작하지 못했습니다: {e}")))?;
         Ok(snapshot)
+    }
+
+    /// 흐름 기록을 `dir`에 남기기 시작하고, 거기 남아 있던 흐름을 다시 읽어 목록에 넣는다. 읽은 흐름 수를 돌려준다.
+    /// 한 번만 부를 수 있다.
+    ///
+    /// FIT가 꺼질 때 돌던 AI 세션은 모두 꺼졌으므로 단계마다 이렇게 바꾼다:
+    /// - Gate 1·Gate 2(사람 차례), 끝난 흐름, 충돌로 멈춘 합치기: 그대로
+    /// - 계획 검토 중 → Gate 1, 결과 검토 중 → Gate 2 (검토는 "받지 못함"으로 남긴다. 검토는 고를 수 있는 단계라 흐름은 살린다)
+    /// - 계획·작업·합치기 중 → 종료 (사람이 다시 시작한다. 워크트리와 브랜치는 남는다)
+    pub fn restore(self: &Arc<Self>, dir: PathBuf) -> usize {
+        if self.store.set(dir.clone()).is_err() {
+            tracing::warn!("흐름 기록 폴더는 한 번만 정할 수 있습니다");
+            return 0;
+        }
+        let mut restored = 0;
+        for snapshot in load_flows(&dir) {
+            if lock(&self.flows).contains_key(&snapshot.id) {
+                continue;
+            }
+            let mut state = FlowState::new(snapshot.clone());
+            state.saved = Some(snapshot);
+            Self::resume_after_restart(&mut state);
+            self.persist(&mut state);
+            let finished = state.snapshot.stage.is_finished();
+            let id = state.snapshot.id.clone();
+            let flow = Arc::new(Flow {
+                state: Mutex::new(state),
+            });
+            lock(&self.flows).insert(id.clone(), flow.clone());
+            if !finished && let Err(e) = self.launch(flow) {
+                tracing::warn!("흐름 {id}를 다시 지켜보지 못했습니다: {e}");
+            }
+            restored += 1;
+        }
+        restored
+    }
+
+    fn resume_after_restart(state: &mut FlowState) {
+        let snapshot = &mut state.snapshot;
+        let before = snapshot.stage;
+        match snapshot.stage {
+            FlowStage::PlanReview => {
+                snapshot.plan_review =
+                    Some("(FIT가 꺼져서 계획 검토를 받지 못했습니다)".to_string());
+                snapshot.stage = FlowStage::Gate1;
+            }
+            FlowStage::ResultReview => {
+                snapshot.result_review =
+                    Some("(FIT가 꺼져서 결과 검토를 받지 못했습니다)".to_string());
+                snapshot.stage = FlowStage::Gate2;
+            }
+            // 충돌로 멈춘 합치기는 사람이 종료하길 기다리던 중이라 그대로 둔다.
+            FlowStage::Merging if snapshot.attention.is_some() => {}
+            // 세션은 닫지 않는다: 터미널은 FIT와 함께 이미 꺼졌고, 끝난 세션에 "종료함" 기록만 잘못 남는다.
+            FlowStage::Planning | FlowStage::Working | FlowStage::Merging => {
+                snapshot.stage = FlowStage::Cancelled;
+                snapshot.attention = None;
+            }
+            FlowStage::Gate1
+            | FlowStage::Gate2
+            | FlowStage::Merged
+            | FlowStage::Discarded
+            | FlowStage::Cancelled => {}
+        }
+        if snapshot.stage != before {
+            snapshot.updated_at = Utc::now();
+            tracing::info!(
+                "흐름 {}: FIT가 꺼져 있던 동안 {:?} → {:?}",
+                snapshot.id,
+                before,
+                snapshot.stage
+            );
+        }
+    }
+
+    /// 흐름이 끝날 때까지 진행을 지켜보는 스레드를 돌린다.
+    fn launch(self: &Arc<Self>, flow: Arc<Flow>) -> std::io::Result<()> {
+        let name = format!("fit-{}", lock(&flow.state).snapshot.id);
+        let this = self.clone();
+        thread::Builder::new()
+            .name(name)
+            .spawn(move || this.drive(&flow))
+            .map(|_| ())
+    }
+
+    /// 지난번에 남긴 뒤 달라졌으면 흐름 기록을 파일에 남긴다. 기록 폴더가 없으면 아무것도 안 한다.
+    fn persist(&self, state: &mut FlowState) {
+        if state.saved.as_ref() == Some(&state.snapshot) {
+            return;
+        }
+        state.saved = Some(state.snapshot.clone());
+        let Some(dir) = self.store.get() else {
+            return;
+        };
+        if let Err(e) = save_flow(dir, &state.snapshot) {
+            tracing::warn!("흐름 {} 기록을 남기지 못했습니다: {e}", state.snapshot.id);
+        }
     }
 
     pub fn decide_gate1(
@@ -500,6 +610,7 @@ impl FlowManager {
             }
         }
         state.snapshot.updated_at = Utc::now();
+        self.persist(&mut state);
         Ok(state.snapshot.clone())
     }
 
@@ -551,6 +662,7 @@ impl FlowManager {
         state.snapshot.attention = None;
         state.snapshot.updated_at = Utc::now();
         self.close_sessions(&state.snapshot);
+        self.persist(&mut state);
         Ok(state.snapshot.clone())
     }
 
@@ -564,6 +676,7 @@ impl FlowManager {
         state.snapshot.attention = None;
         state.snapshot.updated_at = Utc::now();
         self.close_sessions(&state.snapshot);
+        self.persist(&mut state);
         Ok(state.snapshot.clone())
     }
 
@@ -592,6 +705,8 @@ impl FlowManager {
                         .unwrap_or_default()
                 );
             }
+            // 단계가 그대로여도 작업자 상태·마지막 답 같은 것이 바뀌면 남긴다.
+            self.persist(&mut state);
         }
     }
 
@@ -908,6 +1023,12 @@ impl FlowManager {
                     })
                     .map_err(FlowError::Conflict)?;
             }
+            // 터미널 세션인데 터미널이 없으면 FIT를 다시 켜며 닫힌 것이다.
+            None if self.is_terminal_session(session) => {
+                return Err(FlowError::Conflict(format!(
+                    "세션 {session}의 터미널이 닫혀 있어 다시 시킬 수 없어요 (FIT를 다시 켜면 닫혀요). 그 세션을 이어 가기로 연 뒤 다시 해 주세요."
+                )));
+            }
             // 터미널이 없는 세션(ACP)은 메시지로 보낸다.
             None => self.sessions.send_message(session, &line).map_err(|e| {
                 FlowError::Conflict(format!("세션 {session}에 다시 시키지 못했습니다: {e}"))
@@ -955,6 +1076,16 @@ impl FlowManager {
             }
             SessionStatus::Working | SessionStatus::NeedsReview => Turn::Running(snapshot),
         }
+    }
+
+    fn is_terminal_session(&self, session: &str) -> bool {
+        let Ok(snapshot) = self.sessions.get_session(session) else {
+            return false;
+        };
+        self.sessions
+            .list_adapters()
+            .iter()
+            .any(|a| a.id == snapshot.adapter_id && a.terminal)
     }
 
     fn completed_turns(&self, session: &str) -> usize {
@@ -1058,6 +1189,39 @@ fn final_text(snapshot: &SessionSnapshot) -> String {
         .clone()
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| "(마지막 답변이 없습니다)".to_string())
+}
+
+/// 흐름 기록 하나를 `<dir>/<흐름 ID>.json`에 쓴다. 임시 파일에 다 쓴 뒤 이름을 바꿔 반쯤 쓴 파일이 남지 않게 한다.
+fn save_flow(dir: &Path, snapshot: &FlowSnapshot) -> Result<(), String> {
+    validate_session_id(&snapshot.id)?;
+    let text = serde_json::to_string_pretty(snapshot).map_err(|e| e.to_string())?;
+    fs::create_dir_all(dir).map_err(|e| format!("폴더를 만들지 못했습니다: {e}"))?;
+    let file = dir.join(format!("{}.json", snapshot.id));
+    let temp = file.with_extension("json.tmp");
+    fs::write(&temp, text).map_err(|e| format!("파일을 쓰지 못했습니다: {e}"))?;
+    fs::rename(&temp, &file).map_err(|e| format!("파일을 바꾸지 못했습니다: {e}"))
+}
+
+/// `dir`에 남아 있는 흐름 기록을 모두 읽는다. 읽지 못한 파일은 경고만 남기고 건너뛴다.
+fn load_flows(dir: &Path) -> Vec<FlowSnapshot> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut flows = Vec::new();
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let parsed = fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| serde_json::from_str::<FlowSnapshot>(&text).map_err(|e| e.to_string()))
+            .and_then(|flow| validate_session_id(&flow.id).map(|()| flow));
+        match parsed {
+            Ok(flow) => flows.push(flow),
+            Err(e) => tracing::warn!("흐름 기록을 읽지 못해 건너뜁니다 ({}): {e}", path.display()),
+        }
+    }
+    flows
 }
 
 /// 계획 JSON을 읽는다. 앞뒤 설명이나 코드 블록 표시가 섞여 있어도 첫 `{`부터 마지막 `}`까지를 읽는다.
