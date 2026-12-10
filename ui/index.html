@@ -3744,6 +3744,9 @@
         lineHeight: 1.15,
         scrollback: 10000,
         rescaleOverlappingGlyphs: true,
+        // 바탕과 너무 비슷한 글자색은 읽힐 만큼(WCAG AA 4.5:1) 밝힌다. CLI가 밝은 바탕용 테마(예: agy "solarized light")를
+        // 쓰면 답변이 짙은 남색으로 와서 거의 안 보인다. VS Code 터미널 기본값과 같고, 블록·상자 문자(로고 픽셀)는 xterm이 빼 준다
+        minimumContrastRatio: 4.5,
         // 스크롤바는 얇게, 올리거나 굴릴 때만 또렷하게
         overviewRuler: { width: 8 },
         theme: TERM_THEME

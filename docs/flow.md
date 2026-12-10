@@ -178,6 +178,7 @@ sequenceDiagram
 - 물려받은 환경 변수 중 색 끄기(`NO_COLOR`·`FORCE_COLOR`)와 부모 에이전트의 세션 표시(`CLAUDECODE`·`CLAUDE_CODE_SESSION_ID` 등, `AI_AGENT`, `ORCA_*`, `CODEX_SANDBOX*`, 바깥 FIT의 `FIT_HOOK_*`)는 CLI에 넘기지 않는다 (`terminal::is_blocked_inherited_env`). FIT를 색을 끈 셸이나 다른 에이전트 세션 안에서 띄워도 CLI는 같은 환경에서 돈다. 어댑터가 직접 넣는 값(`TerminalSpec::env`)은 그대로 넘어간다.
 - 화면(xterm.js)은 WebGL로 그린다. 블록·선 문자를 글꼴 대신 칸에 맞춰 직접 그려 CLI 로고·테두리에 틈이 없다. WebGL은 글자 폭을 화면 픽셀 정수로 내리므로 D2Coding 글자 폭이 정수가 되는 글꼴 크기를 고른다(배율 100%면 14px). WebGL을 못 쓰면 기본(DOM) 그리기로 돌아간다.
 - 터미널 칸(`.terminal-host`)은 `box-sizing: content-box`다. FitAddon은 이 칸의 width·height를 그대로 쓸 수 있는 크기로 보기 때문에, border-box면 안쪽 여백만큼 터미널이 커져 오른쪽·아래가 잘린다.
+- 바탕과 너무 비슷한 글자색은 `minimumContrastRatio: 4.5`로 읽힐 만큼 밝힌다. CLI가 밝은 바탕용 테마로 설정돼 있어도(예: agy `solarized light`) 글자가 묻히지 않는다. 블록·상자 문자(로고 픽셀)는 xterm이 이 보정에서 뺀다.
 - 취소하면 PID를 묶은 Job Object로 손자 프로세스까지 끝낸다.
 
 **상태 읽기 (CLI hook, `control::hooks`)**
