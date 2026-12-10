@@ -199,6 +199,10 @@
     .dd-item.sel { color: var(--text); font-weight: 600; }
     .dd-item.sel .svg { visibility: visible; }
     .dd-item.act { background: var(--hover); color: var(--text); }
+    /* 구분선은 항목 한 줄 대신 얇은 선 하나. 값이 아니라 동작인 항목(+ 새 워크트리)은 체크 자리에 그 아이콘 */
+    .dd-sep { height: 1px; margin: 4px 6px; background: var(--line-2); }
+    .dd-item.do .svg { visibility: visible; color: var(--t3); }
+    .dd-item.do.act .svg { color: var(--text); }
 
     /* ---------- 에이전트 표시 + 상태 점 ---------- */
     /* 에이전트 표시: 어두운 바탕 위에 CLI 아이콘 (Claude 불꽃 · Codex 꽃 · Antigravity 아치 · 체험은 FIT 마크) */
@@ -269,9 +273,21 @@
     .bh.go { cursor: pointer; border-radius: 6px; }
     .bh.go:hover, .bh.go.ctx-on { background: var(--hover); }
     .bh.go:hover .bn { color: var(--text); }
-    /* 새 워크트리 만들기 창 */
-    .pop.wtc { width: 300px; }
-    .pop.wtc .pm-sub { padding: 4px 8px 8px; }
+    /* 새 워크트리 만들기 창: 제목 줄 · 이름 붙은 입력칸 둘 · 안내 · 취소/만들기 */
+    .pop.wtc { width: 320px; padding: 0; }
+    .wtc-h { display: flex; align-items: center; gap: 8px; padding: 14px 16px 2px; }
+    .wtc-h > .svg { width: 15px; height: 15px; color: var(--work); }
+    .wtc-h .t { font-size: 13.5px; font-weight: 700; }
+    .wtc-h .pj { margin-left: auto; min-width: 0; max-width: 150px; font-size: 11.5px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .wtc-b { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 14px; }
+    .wtc-f { display: flex; flex-direction: column; gap: 6px; }
+    .wtc-f .lb { font-size: 11.5px; font-weight: 600; color: var(--t2); }
+    .wtc-f .lb small { margin-left: 5px; font-size: 11px; font-weight: 500; color: var(--t3); }
+    .pop.wtc input[type="text"] { flex: none; width: 100%; height: 32px; font-size: 12.5px; transition: border-color 0.12s, box-shadow 0.12s; }
+    .pop.wtc input[type="text"]:focus { box-shadow: 0 0 0 3px rgba(242, 140, 56, 0.10); }
+    .wtc-hint { color: var(--t3); font-size: 11.5px; line-height: 1.6; word-break: keep-all; }
+    .wtc-b .err { color: var(--fail); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .wtc-acts { display: flex; justify-content: flex-end; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line-2); }
     .br-body { padding-left: 12px; }
     .s-empty { color: var(--t3); font-size: 12px; padding: 14px 8px; line-height: 1.6; }
 
@@ -1151,9 +1167,13 @@
       if (git) (project?.worktrees || []).forEach(w => items.push([`wt:${w.branch}`, w.branch]));
       C.workspace.replaceChildren(...items.map(([v, t]) => opt(v, t)));
       if (git && project) {
-        const sep = opt('', '──────────');
+        // 드롭다운 목록에서 구분선은 얇은 선, "새 워크트리"는 + 아이콘으로 그린다 (openMenu)
+        const sep = opt('', '');
         sep.disabled = true;
-        C.workspace.append(sep, opt('__new', '+ 새 워크트리'));
+        sep.dataset.sep = '1';
+        const add = opt('__new', '새 워크트리');
+        add.dataset.icon = 'plus';
+        C.workspace.append(sep, add);
       }
       setSelectValue(C.workspace, items.some(([v]) => v === prev) ? prev : 'ORIGINAL');
       C.workspacePrev = C.workspace.value;
@@ -1364,24 +1384,31 @@
 
     // 새 워크트리 만들기 (작은 창): 브랜치 이름(필수)과 시작점(비우면 지금 브랜치).
     // 이미 있는 브랜치면 그 브랜치를 연다. 만들면 사이드바에 묶음이 생기고 맡기기 카드 위치가 그 워크트리로 바뀐다.
+    // 모양: 제목 줄(아이콘 · 새 워크트리 · 프로젝트) / 이름 붙은 입력칸 둘 / 안내 / 취소 · 만들기
     function openWorktreeCreate(anchor, p) {
       closePopover();
-      const pop = el('div', 'pop pm ctx wtc');
+      const pop = el('div', 'pop wtc');
       pop.setAttribute('role', 'dialog');
       pop.setAttribute('aria-label', '새 워크트리');
       const err = el('div', 'err');
       err.hidden = true;
-      const field = (placeholder) => {
+      const field = (label, note, placeholder) => {
+        const wrap = el('label', 'wtc-f');
+        const lb = el('span', 'lb', label);
+        if (note) lb.appendChild(el('small', null, note));
         const input = el('input');
         input.type = 'text';
         input.spellcheck = false;
         input.placeholder = placeholder;
         input.oninput = () => { err.hidden = true; };
-        return input;
+        wrap.append(lb, input);
+        return { wrap, input };
       };
-      const nameInput = field('브랜치 이름 (예: login-기능)');
-      const baseInput = field(`시작점 — 비우면 지금 ${p.branch || 'HEAD'}`);
-      const make = button('btn sm acc', '만들기', async () => {
+      const nameField = field('브랜치 이름', null, '예: login-기능');
+      const baseField = field('시작점', '선택', `비우면 지금 ${p.branch || 'HEAD'}`);
+      const nameInput = nameField.input;
+      const baseInput = baseField.input;
+      const make = button('btn acc', '만들기', async () => {
         const name = nameInput.value.trim();
         if (!name) { err.textContent = '브랜치 이름을 적어 주세요.'; err.hidden = false; nameInput.focus(); return; }
         make.disabled = true;
@@ -1398,14 +1425,26 @@
           make.disabled = false;
         }
       });
+      // 브랜치 이름을 적어야 만들기가 켜진다 (Enter는 그대로 눌러 보고 비어 있으면 안내)
+      make.disabled = true;
+      nameInput.addEventListener('input', () => { make.disabled = !nameInput.value.trim(); });
       [nameInput, baseInput].forEach(input => {
-        input.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); make.click(); } };
+        input.onkeydown = (e) => {
+          if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+          e.preventDefault();
+          if (!nameInput.value.trim()) { err.textContent = '브랜치 이름을 적어 주세요.'; err.hidden = false; nameInput.focus(); return; }
+          make.click();
+        };
       });
-      const sub = el('div', 'pm-sub');
-      const row = el('div', 'r');
-      row.append(baseInput, make);
-      sub.append(nameInput, row, el('div', 'pv', '이미 있는 브랜치면 그 브랜치를 열어요. 같은 워크트리에서 세션 여러 개가 같이 일할 수 있어요.'));
-      pop.append(el('div', 'pm-lb', `${p.name} · 새 워크트리`), sub, err);
+      const head = el('div', 'wtc-h');
+      const pj = el('span', 'pj', p.name);
+      pj.title = p.path || p.name;
+      head.append(icon('branch'), el('span', 't', '새 워크트리'), pj);
+      const body = el('div', 'wtc-b');
+      body.append(nameField.wrap, baseField.wrap, el('p', 'wtc-hint', '이미 있는 브랜치면 그 브랜치를 열어요. 같은 워크트리에서 세션 여러 개가 같이 일할 수 있어요.'), err);
+      const acts = el('div', 'wtc-acts');
+      acts.append(button('btn ghost', '취소', closePopover), make);
+      pop.append(head, body, acts);
       document.body.appendChild(pop);
       const r = anchor.getBoundingClientRect();
       pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - pop.offsetWidth - 8))}px`;
@@ -3916,10 +3955,18 @@
       const menu = el('div', 'dd-menu');
       menu.setAttribute('role', 'listbox');
       const items = [...select.options].map((option, i) => {
-        const item = el('button', `dd-item${i === select.selectedIndex ? ' sel' : ''}`);
+        // 구분선(data-sep): 항목 한 줄 대신 얇은 선. 고를 수 없고 화살표 키도 건너뛴다 (stepActive)
+        if (option.dataset.sep) {
+          const line = el('div', 'dd-sep');
+          line.setAttribute('role', 'separator');
+          menu.appendChild(line);
+          return line;
+        }
+        const item = el('button', `dd-item${i === select.selectedIndex ? ' sel' : ''}${option.dataset.icon ? ' do' : ''}`);
         item.type = 'button';
         item.setAttribute('role', 'option');
-        item.append(icon('check'), el('span', null, option.textContent));
+        // 값이 아니라 동작인 항목(data-icon)은 체크 자리에 그 아이콘을 늘 보여 준다
+        item.append(icon(option.dataset.icon || 'check'), el('span', null, option.textContent));
         item.disabled = option.disabled;
         if (option.title) item.title = option.title;
         item.onmousedown = (e) => e.preventDefault();
@@ -3971,14 +4018,26 @@
       ddOpen = null;
     }
 
+    // 화살표 키로 한 칸 옮기되 구분선은 건너뛴다.
+    function stepActive(dir) {
+      const { items } = ddOpen;
+      const count = items.length;
+      let i = ddOpen.active;
+      for (let k = 0; k < count; k++) {
+        i = (i + dir + count) % count;
+        if (!items[i].classList.contains('dd-sep')) break;
+      }
+      setActiveItem(i);
+    }
+
     // 열린 목록의 키보드 처리. 처리했으면 true.
     function menuKey(e) {
       if (!ddOpen) return false;
       const count = ddOpen.items.length;
       switch (e.key) {
         case 'Escape': closeMenu(); return true;
-        case 'ArrowDown': setActiveItem((ddOpen.active + 1) % count); return true;
-        case 'ArrowUp': setActiveItem((ddOpen.active - 1 + count) % count); return true;
+        case 'ArrowDown': stepActive(1); return true;
+        case 'ArrowUp': stepActive(-1); return true;
         case 'Home': setActiveItem(0); return true;
         case 'End': setActiveItem(count - 1); return true;
         case 'Enter': case ' ': chooseItem(ddOpen.active); return true;
