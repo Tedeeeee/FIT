@@ -208,7 +208,7 @@ pub struct TerminalSetup {
     pub worktrees: Arc<WorktreeService>,
     /// CLI hook 수신처. 서버를 연 뒤 `set_base_url`로 주소를 알려 줘야 hook이 켜진다.
     pub hooks: Arc<HookRegistry>,
-    /// 세션을 띄울 수 있는 프로젝트(저장소) 목록. 기본은 워크스페이스 저장소.
+    /// 세션을 띄울 수 있는 프로젝트(저장소) 목록. 처음 켤 때는 워크스페이스 폴더 하나.
     pub projects: Arc<ProjectRegistry>,
 }
 

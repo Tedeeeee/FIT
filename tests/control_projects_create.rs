@@ -33,7 +33,7 @@ fn make_repo(parent: &Path, name: &str) -> PathBuf {
     repo
 }
 
-/// 기본 프로젝트 하나(`fit`)를 가진 목록 + 새 프로젝트를 만들 빈 폴더
+/// 프로젝트 하나(`fit`)를 가진 목록 + 새 프로젝트를 만들 빈 폴더
 fn registry(dir: &TempDir) -> (Arc<ProjectRegistry>, PathBuf) {
     let root = dunce::canonicalize(dir.path()).unwrap();
     let fit_repo = make_repo(&root, "fit");

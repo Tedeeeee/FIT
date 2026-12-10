@@ -523,7 +523,7 @@ async fn create_session(
                         a.terminal && Some(a.id.as_str()) == request.adapter_id.as_deref()
                     });
                 if terminal {
-                    request.project_id = Some(projects.default_id().to_string());
+                    request.project_id = Some(projects.get(None)?.0.id);
                 }
             }
         }
@@ -548,7 +548,6 @@ impl From<ProjectError> for ApiError {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectList {
-    default_id: String,
     projects: Vec<Project>,
 }
 
@@ -570,7 +569,6 @@ fn projects_of(state: &AppState) -> Result<Arc<ProjectRegistry>, ApiError> {
 async fn list_projects(State(state): State<AppState>) -> ApiResult<ProjectList> {
     let projects = projects_of(&state)?;
     Ok(Json(ProjectList {
-        default_id: projects.default_id().to_string(),
         projects: projects.list(),
     }))
 }

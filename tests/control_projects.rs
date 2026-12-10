@@ -80,7 +80,7 @@ impl Fixture {
 // ---- 목록 ----
 
 #[test]
-fn 기본_프로젝트는_워크스페이스_저장소이고_폴더_이름을_id로_쓴다() {
+fn 처음_켜면_fit를_켠_폴더가_첫_프로젝트이고_폴더_이름을_id로_쓴다() {
     let fx = Fixture::new();
     let registry = fx.registry();
 
@@ -88,8 +88,11 @@ fn 기본_프로젝트는_워크스페이스_저장소이고_폴더_이름을_id
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].id, "fit");
     assert_eq!(projects[0].path, fx.fit_repo);
-    assert_eq!(registry.default_id(), "fit");
-    assert_eq!(registry.get(None).unwrap().0.id, "fit");
+    assert_eq!(
+        registry.get(None).unwrap().0.id,
+        "fit",
+        "안 고르면 첫 프로젝트"
+    );
 }
 
 #[test]
@@ -138,7 +141,7 @@ fn 없는_폴더는_추가하지_않고_git이_아닌_폴더는_git_없이_추�
     assert_eq!(added.branch, None);
     let listed = registry.list();
     assert_eq!(listed.len(), 2);
-    assert!(listed[0].git, "기본 프로젝트는 git 저장소");
+    assert!(listed[0].git, "fit를 켠 폴더는 git 저장소");
     assert_eq!(listed[0].branch.as_deref(), Some("main"));
 }
 
@@ -159,14 +162,59 @@ fn 추가한_프로젝트는_저장되고_뺀_프로젝트는_다음에_안_보�
 }
 
 #[test]
-fn 기본_프로젝트는_뺄_수_없고_없는_프로젝트는_찾을_수_없다() {
+fn fit를_켠_폴더도_다른_프로젝트처럼_빼면_다음에_켜도_안_돌아온다() {
+    let fx = Fixture::new();
+    let shop = make_repo(&fx.root.join("code"), "shop");
+    let registry = fx.registry();
+    registry.add(&shop).unwrap();
+
+    registry.remove("fit").unwrap();
+
+    let reloaded = fx.registry();
+    let ids: Vec<String> = reloaded.list().into_iter().map(|p| p.id).collect();
+    assert_eq!(ids, vec!["shop"]);
+    assert_eq!(
+        reloaded.get(None).unwrap().0.id,
+        "shop",
+        "안 고르면 남은 첫 프로젝트"
+    );
+
+    // 다 빼면 안 고른 요청은 갈 곳이 없다고 알린다.
+    reloaded.remove("shop").unwrap();
+    assert!(fx.registry().list().is_empty());
+    assert!(matches!(
+        fx.registry().get(None),
+        Err(ProjectError::NotFound(_))
+    ));
+}
+
+#[test]
+fn 예전_목록_파일은_fit를_켠_폴더를_맨_앞에_넣어_읽는다() {
+    let fx = Fixture::new();
+    let shop = make_repo(&fx.root.join("code"), "shop");
+    // 예전에는 추가한 프로젝트만 배열로 적었다.
+    fs::create_dir_all(fx.store.parent().unwrap()).unwrap();
+    fs::write(
+        &fx.store,
+        serde_json::to_string(&json!([{ "path": shop }])).unwrap(),
+    )
+    .unwrap();
+
+    let registry = fx.registry();
+
+    let ids: Vec<String> = registry.list().into_iter().map(|p| p.id).collect();
+    assert_eq!(ids, vec!["fit", "shop"]);
+    // 한 번 바뀌면 지금 모양으로 다시 쓴다 (fit도 적힌다).
+    registry.remove("shop").unwrap();
+    let saved: Value = serde_json::from_str(&fs::read_to_string(&fx.store).unwrap()).unwrap();
+    assert_eq!(saved["projects"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn 없는_프로젝트는_뺄_수도_찾을_수도_없다() {
     let fx = Fixture::new();
     let registry = fx.registry();
 
-    assert!(matches!(
-        registry.remove("fit"),
-        Err(ProjectError::BadRequest(_))
-    ));
     assert!(matches!(
         registry.remove("nope"),
         Err(ProjectError::NotFound(_))
@@ -347,9 +395,10 @@ async fn 프로젝트_api로_목록을_보고_추가하고_세션을_고른_프�
     let registry = fx.registry();
     let shop = make_repo(&fx.root.join("code"), "shop");
     let terminals = TerminalRegistry::new();
+    let adapter = terminal_adapter(&registry, terminals.clone());
     let app = || {
         build_app_full(
-            vec![terminal_adapter(&registry, terminals.clone())],
+            vec![adapter.clone()],
             noop_listener(),
             terminals.clone(),
             None,
@@ -360,7 +409,7 @@ async fn 프로젝트_api로_목록을_보고_추가하고_세션을_고른_프�
 
     let (status, body) = call(app(), "GET", "/api/projects", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["defaultId"], "fit");
+    assert!(body.get("defaultId").is_none(), "기본 프로젝트는 없다");
     assert_eq!(body["projects"].as_array().unwrap().len(), 1);
 
     let (status, body) = call(
@@ -396,14 +445,26 @@ async fn 프로젝트_api로_목록을_보고_추가하고_세션을_고른_프�
         app(),
         "POST",
         "/api/sessions",
-        Some(json!({ "adapterId": "test-terminal", "prompt": "기본 프로젝트로" })),
+        Some(json!({ "adapterId": "test-terminal", "prompt": "첫 프로젝트로" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(body["projectId"], "fit", "고르지 않으면 기본 프로젝트");
+    assert_eq!(body["projectId"], "fit", "고르지 않으면 목록의 첫 프로젝트");
 
+    // fit를 켠 폴더도 다른 프로젝트처럼 뺄 수 있다.
     let (status, _) = call(app(), "DELETE", "/api/projects/fit", None).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = call(app(), "DELETE", "/api/projects/shop", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, body) = call(app(), "GET", "/api/projects", None).await;
+    assert!(body["projects"].as_array().unwrap().is_empty());
+    // 프로젝트가 하나도 없으면 안 고른 터미널 세션은 띄울 곳이 없다.
+    let (status, body) = call(
+        app(),
+        "POST",
+        "/api/sessions",
+        Some(json!({ "adapterId": "test-terminal", "prompt": "갈 곳 없음" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }

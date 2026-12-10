@@ -137,11 +137,11 @@ CLI 내장 도구는 FIT 보안 훅을 거치지 않으므로 **겹겹이 막는
 - 기준 커밋·기준 브랜치(보통 `main`)는 브랜치 설정(`branch.fit/<ID>.fitbase`, `.fitbasebranch`)에 적어 둬서 FIT를 다시 켜도 다시 연다.
 
 **프로젝트** (`control::projects`)
-- 기본 프로젝트는 `fit.toml`의 워크스페이스 저장소. 화면에서 다른 git 저장소 폴더를 추가할 수 있고, 목록은 `%LOCALAPPDATA%\FIT\projects.json`에 저장한다 (기본 프로젝트는 저장 안 함).
+- 모든 프로젝트는 똑같다(특별한 기본 프로젝트 없음). 목록은 `%LOCALAPPDATA%\FIT\projects.json`(`{"projects":[{path}]}`)에 저장하고, 이 파일이 없을 때(처음 켤 때)만 `fit.toml`의 워크스페이스 폴더를 첫 프로젝트로 넣는다. 예전 모양(추가한 것만 적은 배열)이면 워크스페이스 폴더를 맨 앞에 넣어 읽는다.
 - 프로젝트 ID는 저장소 폴더 이름(겹치면 `-2`). 같은 저장소를 하위 폴더로 다시 추가해도 하나만 남는다. git 저장소가 아니면 거절.
-- 세션 생성 시 `projectId`를 주면 그 저장소에서 worktree를 만든다 (없는 ID면 400, 안 주면 기본 프로젝트). 작업 폴더: `<FIT 데이터>\worktrees\<프로젝트 ID>\<세션ID>`.
-- 목록에서 빼도 저장소·작업 폴더·브랜치는 그대로. 기본 프로젝트는 뺄 수 없다.
-- API: `GET /api/projects` → `{defaultId, projects:[{id,name,path}]}`, `POST /api/projects {path}`, `DELETE /api/projects/{id}`.
+- 세션 생성 시 `projectId`를 주면 그 저장소에서 worktree를 만든다 (없는 ID면 400, 안 주면 목록의 첫 프로젝트, 목록이 비었으면 404). 작업 폴더: `<FIT 데이터>\worktrees\<프로젝트 ID>\<세션ID>`.
+- 목록에서 빼도 저장소·작업 폴더·브랜치는 그대로. FIT를 켠 폴더도 뺄 수 있고, 뺀 뒤에는 다시 켜도 돌아오지 않는다.
+- API: `GET /api/projects` → `{projects:[{id,name,path}]}`, `POST /api/projects {path}`, `DELETE /api/projects/{id}`.
 
 **정리** (`control::worktree_service`, Hide·Orca와 같은 방식: 세션이 끝나도 바로 지우지 않는다)
 - 목록은 `fit/*` **브랜치** 기준이다. 세션 기록이 없는 것(FIT를 다시 켠 경우)과, 폴더는 정리되고 브랜치만 남은 것도 보인다.
