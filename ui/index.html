@@ -976,12 +976,20 @@
       if (m.includes('gemini')) return 'gm';
       return null;
     }
+    // 모델 ID를 사람이 읽는 이름으로: claude-opus-5-5 → Opus 5.5, claude-opus-5 → Opus 5 (값은 ID 그대로, 화면 글자만).
+    // 버전이 붙은 Claude 모델 ID만 바꾸고, 그 밖(별칭 opus, agy의 claude-…-high, gemini, gpt)은 그대로 둔다.
+    function modelName(model) {
+      const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/.exec(String(model || ''));
+      if (!m) return model;
+      return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}`;
+    }
     // 모델 칩: 회사 로고 + 모델 이름
     function modelChip(model) {
       const chip = el('span', 'mchip');
       const cls = modelLogoCls(model);
       if (cls) chip.appendChild(agentSvg(cls, 12));
-      chip.append(model);
+      chip.append(modelName(model));
+      if (modelName(model) !== model) chip.title = model;
       return chip;
     }
     function agentBadge(s, big) {
@@ -995,7 +1003,7 @@
     }
     function adapterName(s) { return adapterById.get(s.adapterId)?.displayName || s.adapterId; }
     function modelLabel(s) {
-      if (s.model) return s.model;
+      if (s.model) return modelName(s.model);
       return adapterById.get(s.adapterId)?.models?.length ? 'CLI 기본 모델' : null;
     }
     function isTerminalSession(s) { return Boolean(adapterById.get(s.adapterId)?.terminal); }
@@ -2997,7 +3005,7 @@
       const a = agentOf(choice.adapterId);
       const n = el('span', `ag ${a.cls}`);
       n.appendChild(agentSvg(a.cls, 13));
-      n.title = choice.model ? `${a.name} · ${choice.model}` : a.name;
+      n.title = choice.model ? `${a.name} · ${modelName(choice.model)}` : a.name;
       return n;
     }
     function stagePill(f) {
@@ -3021,7 +3029,7 @@
       const fillModels = () => {
         const ad = adapterById.get(a.value);
         m.replaceChildren();
-        (ad?.models || []).forEach(x => m.appendChild(opt(x, x)));
+        (ad?.models || []).forEach(x => m.appendChild(opt(x, modelName(x))));
         m.disabled = !ad || !ad.models.length;
       };
       fillModels();
@@ -3179,7 +3187,7 @@
       const h = el('div', 'fcard-h');
       const s = sessionId ? sessions.get(sessionId) : null;
       h.append(s ? agentBadge(s) : choiceIcon(choice), el('span', 'lb', label));
-      if (choice?.model) h.appendChild(el('span', 'sub', choice.model));
+      if (choice?.model) h.appendChild(el('span', 'sub', modelName(choice.model)));
       const r = el('span', 'r');
       if (s) r.appendChild(button('linkbtn', '세션', () => openSession(s.id, opts.tab), 'arrow'));
       h.appendChild(r);
@@ -3714,7 +3722,7 @@
         cursorBlink: true,
         // D2Coding을 먼저: 한글이 정확히 두 칸 폭이라 "현 재 폴 더"처럼 벌어지지 않는다. 없으면 Cascadia Mono·Consolas
         fontFamily: '"D2Coding", "Cascadia Mono", Consolas, "Malgun Gothic", monospace',
-        fontSize: 13.5,
+        fontSize: terminalFontSize(),
         lineHeight: 1.15,
         scrollback: 10000,
         rescaleOverlappingGlyphs: true,
@@ -4083,7 +4091,7 @@
       const select = C.model;
       select.replaceChildren();
       select.disabled = models.length === 0;
-      models.forEach(m => { const o = el('option', null, m); o.value = m; select.appendChild(o); });
+      models.forEach(m => { const o = el('option', null, modelName(m)); o.value = m; select.appendChild(o); });
       if (models.length) setSelectValue(select, pickModel(adapter));
       // 모델을 고를 수 없는 에이전트는 모델 칸을 숨긴다. 위치(브랜치/새 워크트리)는 renderProjectChip이 정한다.
       select.closest('.dd').hidden = models.length === 0;

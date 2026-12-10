@@ -158,6 +158,7 @@
   - 고친 것: 원본·워크트리 세션의 "바뀐 것"이 hook 파일이 로컬 무시 목록에 있으면 실패하던 것("paths are ignored") — 실제 확인 중에 발견
   - 화면(프로젝트 줄의 "새 워크트리" 만들기, 위치 드롭다운에 워크트리 목록, 워크트리 줄 메뉴의 정리)은 화면 담당
 - [x] AI 목록 정리 (사용자 결정): 새 세션·흐름의 AI 목록에는 실제로 작업 폴더에서 일하는 **Claude Code · Codex · Antigravity** 3개만 보인다(이름도 `(터미널)` 없이 통일). 답만 하고 파일을 못 고치는 초기 어댑터(`claude-cli`·`agy-cli`·`codex-cli`)와 체험 하네스(`fit-demo`)는 목록에서 뺐다 — 작업 폴더 세션을 못 쓸 때(워크스페이스가 git 저장소가 아님 등)만 대신 나온다. 코드는 남겨 둠
+- [x] Claude 모델 목록을 버전 ID로 (사용자 결정: "기본은 Opus 5.5", 다른 앱처럼 버전 이름으로): `fit.toml` `[cli.claude]`를 별칭 4개(`fable·opus·sonnet·haiku`) 대신 `claude-opus-5-5`·`claude-fable-5-2`·`claude-sonnet-5-5`·`claude-haiku-5-5`, 기본 `claude-opus-5-5`. `claude` CLI에는 모델 목록 명령이 없어 손으로 적은 목록이고 새 버전이 나오면 여기에 더한다. 화면은 `modelName()`으로 `Opus 5.5`처럼 보여 줌(버전 붙은 `claude-…` ID만, agy의 `claude-…-high`·gemini·gpt·옛 세션의 별칭은 그대로). 화면이 기억한 모델(`fit.models`)이 목록에 없으면 기본 모델로 돌아감
 
 ### 마일스톤 4: 공용 기억
 - [ ] 벤더 중립 Project Memory 카드(마크다운, LLM Wiki) + UI 편집/삭제

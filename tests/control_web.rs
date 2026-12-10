@@ -172,9 +172,17 @@ async fn 어댑터_목록은_cli별_모델_목록과_기본_모델을_함께_내
 
     assert_eq!(
         adapter(&list, "claude-cli")["models"],
-        json!(["fable", "opus", "sonnet", "haiku"])
+        json!([
+            "claude-opus-5-5",
+            "claude-fable-5-2",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5"
+        ])
     );
-    assert_eq!(adapter(&list, "claude-cli")["defaultModel"], Value::Null);
+    assert_eq!(
+        adapter(&list, "claude-cli")["defaultModel"],
+        "claude-opus-5-5"
+    );
     let agy_models = adapter(&list, "agy-cli")["models"].as_array().unwrap();
     assert!(agy_models.contains(&json!("gemini-4-hydrogen-low")));
     assert!(agy_models.contains(&json!("claude-opus-5-5-high")));

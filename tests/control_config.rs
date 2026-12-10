@@ -77,8 +77,13 @@ fn 내장_기본_설정은_로컬_주소와_cli별_모델_목록_기본_모델�
         summary[1],
         (
             "claude-cli",
-            strings(&["fable", "opus", "sonnet", "haiku"]),
-            None
+            strings(&[
+                "claude-opus-5-5",
+                "claude-fable-5-2",
+                "claude-sonnet-5-5",
+                "claude-haiku-5-5"
+            ]),
+            Some("claude-opus-5-5")
         )
     );
     assert_eq!(summary[2].0, "agy-cli");
