@@ -2,6 +2,7 @@
 
 pub mod adapter;
 pub mod config;
+pub mod diff_store;
 pub mod flow;
 pub mod guard;
 pub mod hooks;

@@ -115,7 +115,7 @@ CLI 내장 도구는 FIT 보안 훅을 거치지 않으므로 **겹겹이 막는
 | 폴더 | 프로젝트 저장소 폴더 그대로, 지금 체크아웃된 브랜치 | `fit/<세션ID>` 브랜치의 git worktree (아래 6-1) |
 | 누가 | 새 세션 요청에 `workspace`가 없고 `baseRef`도 없으면 | `workspace: "WORKTREE"`를 주거나, 시작점(`baseRef`)을 준 요청 — **오케스트레이션은 늘 이쪽** |
 | 안전장치 경계 | 저장소 폴더 밖 금지 | 작업 폴더 밖 금지 |
-| 바뀐 것 보기 | `/api/worktrees/{id}/diff`가 시작 커밋(`baseCommit`) 이후 그 폴더의 변경 (사람 수정도 섞임). 사람의 스테이징은 임시 index로 보호 (`worktree::changes_since`) | 기준 커밋 이후 작업 폴더 변경 |
+| 바뀐 것 보기 | `/api/worktrees/{id}/diff`가 시작 커밋(`baseCommit`) 이후 그 폴더의 변경. 사람의 스테이징은 임시 index로 보호 (`worktree::changes_since`). 일을 마친 순간(작업 중·확인 필요 → 끝난 상태)의 변경을 `%LOCALAPPDATA%\FIT\diffs\<세션ID>.json`에 고정해 두고 끝난 세션은 그것을 보여 준다 (`control::diff_store`) — 끝난 뒤 다른 세션·사람의 커밋은 안 섞인다. 같은 폴더에서 동시에 한 변경은 섞인다 | 기준 커밋 이후 작업 폴더 변경 |
 | 정리 | 없음 (작업 폴더 목록에 안 나옴 — 버리기 불가) | 남기기·버리기 |
 | 같이 쓰기 | 같은 원본에서 이미 도는 세션이 있으면 새 세션 기록에 `SharedOriginal` 경고 | 세션마다 따로 |
 
@@ -193,6 +193,10 @@ sequenceDiagram
   | `Notification`(MCP 입력 요청) | 확인 필요 |
   | `Stop` | 안 읽음 (마지막 답변을 결과로, 기록에 써질 때까지 최대 3초 대기) |
   | `StopFailure` | 확인 필요 ("응답 중 오류") |
+- 턴 도중 사람이 끊으면(Esc, 허락 창에서 거절) claude·agy는 응답 끝 hook을 부르지 않는다. 그래서 턴이 열린 동안(`UserPromptSubmit` ~ `Stop`) hook의 대화 기록 파일(`transcript_path`, agy는 `transcriptPath`)에 새로 붙는 줄을 1초마다 읽고, 끊었다는 줄이 나오면 그 턴을 `안 읽음`으로 끝낸다(결과 글 "답하는 중에 멈췄어요 (Esc)…" / "도구를 쓰려다 멈췄어요 (거절 또는 Esc)…", `HookRegistry::check_interrupts`).
+  - claude: 사람 메시지 `[Request interrupted by user]` · `[Request interrupted by user for tool use]`
+  - agy: 단계의 `"status": "CANCELED"`, 거절한 도구 단계의 `ERROR`(`user denied permission`)
+  - 못 잡는 것: claude에서 답을 쓰기 전(생각하는 중)에 Esc — claude가 아무것도 남기지 않고 프롬프트를 입력칸에 되돌린다. 다음 지시를 보내면 다시 맞아진다.
 - 토큰이 틀리면 403, 끝난 세션이면 404, 브라우저(Origin 헤더)에서 온 요청은 403. 세션이 끝나면 등록과 설정 파일을 지운다.
 - worktree는 세션이 끝나도 남긴다 (변경 보기·남기기·버리기는 6-1절).
 - 상태는 아직 "작업 중 → 끝"뿐이다. 승인 대기·질문을 `확인 필요`로 올리는 건 3단계(CLI hook).
@@ -206,6 +210,7 @@ sequenceDiagram
 **세션 기록 저장·이어 가기** (`control::session_store`, claude·codex 공통)
 - FIT에서 띄운 세션만 `%LOCALAPPDATA%\FIT\sessions\<세션ID>.json`에 스냅샷 그대로 저장한다. 상태가 바뀌면 "바뀜" 표시만 하고, 쓰는 스레드가 그때의 최신 상태를 세션 관리자에게 다시 물어 쓴다(옛 상태가 새 상태를 덮지 않음). 임시 파일에 쓴 뒤 이름을 바꾼다.
 - 다시 켜면 불러와 목록에 넣는다. 작업 중·확인 필요였던 세션은 `취소` + 이유("FIT가 꺼지면서 터미널도 닫혔어요…"), 나머지 상태와 기록(logs)은 그대로.
+- 터미널 출력도 `%LOCALAPPDATA%\FIT\terminals\<세션ID>.log`에 함께 남긴다(최근 1~2MB, `TerminalRegistry::set_record_dir`). 다시 켠 뒤 그 세션의 `/ws/terminals/{id}`를 열면 남겨 둔 화면을 보내고 바로 `{"type":"exit","code":null,"saved":true}`를 보낸다(입력은 받지 않음). 이어 가기로 새 터미널을 띄우면 새로 쓴다. 목록에서 빼면 지우고, 켤 때 목록에 없는 세션의 파일(터미널 출력·고정한 바뀐 것)은 지운다.
 - 이어 가기 (`POST /api/sessions/{id}/resume`): 실행이 끝났고 작업 폴더가 남아 있을 때만. 끝난 옛 터미널을 보관소에서 내린 뒤 같은 작업 폴더에서 `claude --continue [--model]` / `codex resume --last [-m]`(+ hook 옵션)을 띄운다. 작업 폴더가 세션마다 따로라 그 폴더의 가장 최근 대화가 곧 이 세션의 대화다. 기록은 이어 붙인다(`Resumed`).
 - 목록에서 빼기 (`DELETE /api/sessions/{id}`): 실행이 끝난 세션만. 저장 파일을 지우고 `/ws/sessions`로 `{"removedId": …}`를 알린다. 작업 폴더·브랜치는 남는다.
 

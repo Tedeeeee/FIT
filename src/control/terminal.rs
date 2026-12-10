@@ -7,12 +7,15 @@
 //! - Windows ConPTY는 시작하자마자 커서 위치를 묻고(`ESC[6n`) 답이 올 때까지 출력을 멈춘다. 화면을 아직 아무도
 //!   안 열었어도 CLI가 일할 수 있게 이 첫 질문에는 FIT가 직접 답하고, 기록에서도 뺀다
 //!   (기록을 다시 보여 줄 때 브라우저가 또 답해 입력에 끼어드는 것을 막는다).
+//! - 출력은 `<FIT 데이터>\terminals\<세션ID>.log`에도 남겨([`TerminalRegistry::set_record_dir`]), FIT를 껐다 켠 뒤에도
+//!   끝난 세션의 마지막 화면을 다시 보여 줄 수 있다. 파일은 최근 [`RECORD_LIMIT`] 바이트 안팎으로 유지한다.
 //! - FIT를 어디서 띄웠든 CLI가 같은 환경에서 돌도록, 물려받은 환경 변수 중 색 끄기(`NO_COLOR` 등)와
 //!   부모 에이전트의 세션 표시(`CLAUDECODE`, `AI_AGENT`, `ORCA_*` 등)는 넘기지 않는다 (`is_blocked_inherited_env`).
 
-use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -27,6 +30,8 @@ use crate::harness::process::ProcessTree;
 
 /// 화면을 새로 연 사람에게 다시 보내 줄 최근 출력 크기.
 pub const HISTORY_LIMIT: usize = 1024 * 1024;
+/// 출력 기록 파일이 이보다 커지면 최근 [`HISTORY_LIMIT`]만 남기고 다시 쓴다.
+pub const RECORD_LIMIT: usize = 2 * HISTORY_LIMIT;
 const EVENT_BUFFER: usize = 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// 종료 후 남은 출력을 기다리는 최대 시간, 취소 후 프로세스가 끝나기를 기다리는 최대 시간.
@@ -135,6 +140,55 @@ pub struct TerminalSubscription {
 struct History {
     bytes: VecDeque<u8>,
     exited: Option<Option<u32>>,
+    /// 출력을 함께 남기는 파일 (FIT 데이터 폴더가 없으면 None)
+    record: Option<Record>,
+}
+
+impl History {
+    /// 새 출력을 보관하고, 기록 파일이 있으면 거기에도 남긴다.
+    fn push(&mut self, bytes: &[u8]) {
+        self.bytes.extend(bytes);
+        let overflow = self.bytes.len().saturating_sub(HISTORY_LIMIT);
+        self.bytes.drain(..overflow);
+        let Some(record) = self.record.as_mut() else {
+            return;
+        };
+        let written = if record.written + bytes.len() > RECORD_LIMIT {
+            record.rewrite(&self.bytes)
+        } else {
+            record.append(bytes)
+        };
+        if let Err(e) = written {
+            tracing::warn!("터미널 출력을 파일에 남기지 못해 그만 남깁니다: {e}");
+            self.record = None;
+        }
+    }
+}
+
+/// 터미널 출력 기록 파일.
+struct Record {
+    file: fs::File,
+    /// 파일에 쓴 바이트 수
+    written: usize,
+}
+
+impl Record {
+    fn append(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.file.write_all(bytes)?;
+        self.written += bytes.len();
+        Ok(())
+    }
+
+    /// 파일을 비우고 `bytes`(지금 보관 중인 최근 출력)로 다시 쓴다.
+    fn rewrite(&mut self, bytes: &VecDeque<u8>) -> std::io::Result<()> {
+        self.file.set_len(0)?;
+        self.file.seek(SeekFrom::Start(0))?;
+        let (front, back) = bytes.as_slices();
+        self.file.write_all(front)?;
+        self.file.write_all(back)?;
+        self.written = bytes.len();
+        Ok(())
+    }
 }
 
 pub struct Terminal {
@@ -180,6 +234,7 @@ impl Terminal {
         let history = Arc::new(Mutex::new(History {
             bytes: VecDeque::new(),
             exited: None,
+            record: None,
         }));
         let writer: SharedWriter = Arc::new(Mutex::new(Some(writer)));
         let (done_tx, done_rx) = mpsc::channel();
@@ -199,6 +254,21 @@ impl Terminal {
             events,
             reader_done: Mutex::new(Some(done_rx)),
         }))
+    }
+
+    /// 지금까지의 출력을 `path`에 쓰고, 이후 출력도 거기에 이어 남긴다 (있던 파일은 새로 쓴다).
+    pub fn record_to(&self, path: &Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| format!("폴더를 만들지 못했습니다: {e}"))?;
+        }
+        let file = fs::File::create(path).map_err(|e| format!("파일을 만들지 못했습니다: {e}"))?;
+        let mut history = lock(&self.history);
+        let mut record = Record { file, written: 0 };
+        record
+            .rewrite(&history.bytes)
+            .map_err(|e| format!("파일에 쓰지 못했습니다: {e}"))?;
+        history.record = Some(record);
+        Ok(())
     }
 
     /// 지금까지의 출력과, 이후 출력을 받을 수신기를 함께 돌려준다.
@@ -296,6 +366,8 @@ impl Terminal {
             let _ = done.recv_timeout(DRAIN_TIMEOUT);
         }
         let mut history = lock(&self.history);
+        // 남은 출력까지 다 남겼으니 기록 파일을 닫는다.
+        history.record = None;
         if history.exited.is_none() {
             history.exited = Some(code);
             let _ = self.events.send(TerminalEvent::Exited(code));
@@ -317,6 +389,8 @@ impl Drop for Terminal {
 #[derive(Default)]
 pub struct TerminalRegistry {
     terminals: Mutex<HashMap<String, Arc<Terminal>>>,
+    /// 터미널 출력 기록 파일을 둘 폴더 (None이면 남기지 않는다)
+    record_dir: Mutex<Option<PathBuf>>,
 }
 
 impl TerminalRegistry {
@@ -324,8 +398,58 @@ impl TerminalRegistry {
         Arc::new(Self::default())
     }
 
+    /// 이후 넣는 터미널의 출력을 `dir\<세션ID>.log`에 남긴다.
+    pub fn set_record_dir(&self, dir: PathBuf) {
+        *lock(&self.record_dir) = Some(dir);
+    }
+
+    /// 터미널을 넣고, 기록 폴더가 있으면 출력을 파일에도 남기기 시작한다 (같은 세션의 옛 기록은 새로 쓴다).
     pub fn insert(&self, session_id: &str, terminal: Arc<Terminal>) {
+        if let Some(path) = self.record_path(session_id)
+            && let Err(e) = terminal.record_to(&path)
+        {
+            tracing::warn!("세션 {session_id}의 터미널 출력을 남기지 못합니다: {e}");
+        }
         lock(&self.terminals).insert(session_id.to_string(), terminal);
+    }
+
+    /// 남겨 둔 터미널 출력 (FIT를 다시 켜서 터미널은 없을 때 마지막 화면을 보여 주려고). 없으면 None.
+    pub fn recorded(&self, session_id: &str) -> Option<Vec<u8>> {
+        fs::read(self.record_path(session_id)?).ok()
+    }
+
+    /// 세션을 목록에서 뺄 때 남겨 둔 출력도 지운다.
+    pub fn remove_record(&self, session_id: &str) {
+        if let Some(path) = self.record_path(session_id) {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    /// `keep`에 없는 세션의 출력 기록을 지운다 (목록에서 빠진 세션의 파일이 쌓이지 않게, FIT를 켤 때 한 번).
+    pub fn prune_records(&self, keep: &HashSet<String>) {
+        let Some(dir) = lock(&self.record_dir).clone() else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let stale = path.extension().is_some_and(|e| e == "log")
+                && path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|id| !keep.contains(id));
+            if stale {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    fn record_path(&self, session_id: &str) -> Option<PathBuf> {
+        crate::control::worktree::validate_session_id(session_id).ok()?;
+        let dir = lock(&self.record_dir).clone()?;
+        Some(dir.join(format!("{session_id}.log")))
     }
 
     pub fn get(&self, session_id: &str) -> Option<Arc<Terminal>> {
@@ -369,12 +493,9 @@ fn spawn_reader(
                                 continue;
                             }
                         }
-                        let bytes = bytes.as_slice();
                         let mut history = lock(&history);
-                        history.bytes.extend(bytes);
-                        let overflow = history.bytes.len().saturating_sub(HISTORY_LIMIT);
-                        history.bytes.drain(..overflow);
-                        let _ = events.send(TerminalEvent::Output(bytes.to_vec()));
+                        history.push(&bytes);
+                        let _ = events.send(TerminalEvent::Output(bytes));
                     }
                 }
             }

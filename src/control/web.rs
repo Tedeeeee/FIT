@@ -21,6 +21,7 @@ use serde_json::json;
 use tokio::sync::broadcast;
 
 use super::adapter::AgentAdapter;
+use super::diff_store::DiffStore;
 use super::flow::{
     FlowError, FlowManager, FlowSnapshot, Gate1Decision, Gate2Decision, NewFlow, RoleDefaults,
 };
@@ -53,6 +54,8 @@ pub struct AppState {
     flows: Option<Arc<FlowManager>>,
     /// 세션 기록 저장소. FIT 데이터 폴더가 없으면(테스트 등) None — 그때는 메모리에만 둔다.
     session_store: Option<Arc<SessionStore>>,
+    /// 원본 폴더 세션이 일을 마친 순간의 "바뀐 것". FIT 데이터 폴더가 없으면 None — 그때는 늘 그때그때 계산한다.
+    diffs: Option<Arc<DiffStore>>,
 }
 
 /// 어댑터와 이벤트 영구 기록기로 SessionManager와 WebSocket 브로드캐스트를 묶어 라우터를 만든다.
@@ -97,10 +100,18 @@ pub fn build_app_full(
         .as_ref()
         .and_then(|p| p.data_dir())
         .map(|dir| SessionStore::new(dir.join("sessions")));
+    let diffs = projects
+        .as_ref()
+        .and_then(|p| p.data_dir())
+        .map(|dir| DiffStore::new(dir.join("diffs")));
     let dirty = session_store.clone();
+    let finished = diffs.clone();
     let broadcaster: Arc<dyn SessionBroadcaster> = Arc::new(move |snapshot: &SessionSnapshot| {
         if let Some(store) = &dirty {
             store.mark_dirty(&snapshot.id);
+        }
+        if let Some(diffs) = &finished {
+            diffs.observe(snapshot);
         }
         if sender.receiver_count() == 0 {
             return;
@@ -119,6 +130,17 @@ pub fn build_app_full(
             tracing::info!("저장해 둔 세션 {}개를 불러왔습니다", restored.len());
         }
         store.start(Arc::downgrade(&manager));
+        // 세션마다 남기는 파일(터미널 출력, 일을 마친 순간의 바뀐 것) 중 목록에 없는 세션 것은 지운다.
+        let keep: std::collections::HashSet<String> = manager
+            .list_sessions(false)
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        terminals.set_record_dir(store.dir().with_file_name("terminals"));
+        terminals.prune_records(&keep);
+        if let Some(diffs) = &diffs {
+            diffs.prune(&keep);
+        }
     }
     let flows = projects.as_ref().map(|projects| {
         FlowManager::new(
@@ -139,6 +161,7 @@ pub fn build_app_full(
         projects,
         flows,
         session_store,
+        diffs,
     })
 }
 
@@ -824,6 +847,10 @@ async fn remove_session(
     if let Some(store) = &state.session_store {
         store.mark_dirty(&id);
     }
+    if let Some(diffs) = &state.diffs {
+        diffs.remove(&id);
+    }
+    state.terminals.remove_record(&id);
     let _ = state.events.send(json!({ "removedId": id }).to_string());
     StatusCode::NO_CONTENT.into_response()
 }
@@ -979,6 +1006,7 @@ async fn get_worktree(State(state): State<AppState>, Path(id): Path<String>) -> 
 
 async fn worktree_diff(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     // 원본 폴더 세션은 작업 폴더가 없으니 그 폴더에서 시작 커밋 이후 바뀐 것을 보여 준다.
+    // 일을 마친 세션은 마친 순간에 저장해 둔 것을 보여 준다 (그 뒤 다른 세션·사람의 커밋이 섞이지 않게).
     if let Ok(session) = state.manager.get_session(&id)
         && session.workspace == WorkspaceKind::Original
     {
@@ -996,7 +1024,15 @@ async fn worktree_diff(State(state): State<AppState>, Path(id): Path<String>) ->
             )
             .into_response();
         };
+        let saved = session
+            .status
+            .is_terminal()
+            .then(|| state.diffs.clone())
+            .flatten();
         let diffed = tokio::task::spawn_blocking(move || {
+            if let Some(diff) = saved.and_then(|diffs| diffs.load(&id)) {
+                return Ok(diff);
+            }
             WorktreeService::original_diff(std::path::Path::new(&path), &base)
         })
         .await;
@@ -1049,16 +1085,45 @@ async fn terminal_socket(
         return forbidden;
     }
     let Some(terminal) = state.terminals.get(&id) else {
-        return ApiError(
-            StatusCode::NOT_FOUND,
-            format!("터미널을 찾을 수 없습니다: {id}"),
-        )
-        .into_response();
+        // FIT를 다시 켜서 터미널은 없지만 남겨 둔 출력이 있으면, 그 마지막 화면만 보여 준다.
+        let terminals = state.terminals.clone();
+        let lookup = id.clone();
+        let saved = tokio::task::spawn_blocking(move || terminals.recorded(&lookup))
+            .await
+            .ok()
+            .flatten();
+        return match (saved, upgrade) {
+            (None, _) => ApiError(
+                StatusCode::NOT_FOUND,
+                format!("터미널을 찾을 수 없습니다: {id}"),
+            )
+            .into_response(),
+            (Some(saved), Ok(upgrade)) => {
+                upgrade.on_upgrade(move |socket| replay_terminal(socket, saved))
+            }
+            (Some(_), Err(rejection)) => rejection.into_response(),
+        };
     };
     match upgrade {
         Ok(upgrade) => upgrade.on_upgrade(move |socket| relay_terminal(socket, terminal)),
         Err(rejection) => rejection.into_response(),
     }
+}
+
+/// 남겨 둔 출력을 보내고 바로 종료를 알린다 (`saved: true`, 입력은 받지 않는다). 브라우저가 닫을 때까지 연결은 둔다.
+async fn replay_terminal(mut socket: WebSocket, saved: Vec<u8>) {
+    if !saved.is_empty() && socket.send(Message::Binary(saved.into())).await.is_err() {
+        return;
+    }
+    let exit = json!({ "type": "exit", "code": null, "saved": true });
+    if socket
+        .send(Message::Text(exit.to_string().into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    while let Some(Ok(_)) = socket.recv().await {}
 }
 
 /// 브라우저에서 오는 터미널 메시지.
