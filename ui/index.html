@@ -556,7 +556,8 @@
     .c-more input { height: 32px; border-radius: 7px; border: 1px solid var(--line-2); background: var(--panel); padding: 0 10px; outline: none; }
     .c-more .r { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--t3); font-size: 12px; }
     .c-err { color: var(--fail); font-size: 12.5px; }
-    .c-row .c-err { margin-left: auto; } /* 시작 단추를 오른쪽 끝으로 */
+    /* 시작 단추를 오른쪽 끝으로. 오류 문구가 길면 단추를 밀어내지 않고 자기 칸 안에서 줄을 바꾼다 */
+    .c-row .c-err { margin-left: auto; flex: 1; min-width: 0; text-align: right; }
     .c-opts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
     /* 맡기는 방식: 두 칸 토글(segmented) — 고른 칸만 밝게 */
     .seg { display: inline-flex; height: 30px; padding: 2px; gap: 2px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel); }
@@ -1041,9 +1042,10 @@
     function lastLog(s) { return s.logs?.length ? s.logs[s.logs.length - 1].summary : ''; }
     // ---------- 프로젝트 (여러 저장소) ----------
     // 서버(/api/projects)가 터미널 세션을 띄울 수 있는 저장소 목록을 준다. 지금 고른 프로젝트는 이 PC에 기억해 둔다.
-    const projects = { defaultId: null, list: [] };
+    // 기본 프로젝트는 없다: 모든 프로젝트가 같고, 안 고르면 목록의 첫 프로젝트. enabled는 서버가 프로젝트를 다루는지(터미널 세션이 켜졌는지).
+    const projects = { enabled: false, list: [] };
     function projectById(id) { return projects.list.find(p => p.id === id) || null; }
-    function currentProject() { return projectById(ui.projectId) || projectById(projects.defaultId) || projects.list[0] || null; }
+    function currentProject() { return projectById(ui.projectId) || projects.list[0] || null; }
     function repoName() { return currentProject()?.name || null; }
     // 오른쪽 화면(홈·흐름·작업 폴더)은 고른 프로젝트의 공간: 그 프로젝트의 세션·흐름·작업 폴더만 보여 준다.
     // 프로젝트가 없으면(터미널 세션이 꺼진 서버) 전부. 다른 프로젝트의 내 차례는 사이드바 프로젝트 줄 숫자로 보인다.
@@ -1168,15 +1170,15 @@
         const res = await fetch('/api/projects');
         if (res.ok) {
           const data = await res.json();
-          projects.defaultId = data.defaultId;
+          projects.enabled = true;
           projects.list = data.projects || [];
         } else {
           // 터미널 세션이 꺼져 있으면 프로젝트도 없다.
-          projects.defaultId = null;
+          projects.enabled = false;
           projects.list = [];
         }
       } catch (_) { /* 서버 재시작 중이면 다음에 다시 */ }
-      if (!projectById(ui.projectId)) ui.projectId = projects.defaultId;
+      if (!projectById(ui.projectId)) ui.projectId = projects.list[0]?.id ?? null;
       renderProjectChip();
       render();
     }
@@ -1200,7 +1202,11 @@
       flowBtn.title = C.mode.title = git ? '' : '이 폴더는 git 저장소가 아니라 오케스트레이션은 쓸 수 없어요 (git 저장소에서만 돼요)';
       if (git) flowBtn.title = '여러 AI에게 나눠 맡겨요';
       if (!git && ui.composeMode === 'flow') { setComposeMode('session'); return; }
-      C.prompt.placeholder = flow
+      // 프로젝트를 다 뺐으면 터미널 세션은 시작할 곳이 없다: 추가부터 안내한다 (그래도 누르면 서버가 같은 말로 거절)
+      const noProject = projects.enabled && !current && adapterById.get(C.adapter.value)?.terminal;
+      C.prompt.placeholder = noProject
+        ? '먼저 왼쪽 "프로젝트" 옆 +로 일할 폴더를 추가해 주세요'
+        : flow
         ? `${name ? `${name}에서 ` : ''}여러 AI에게 나눠 맡길 목표를 적어 주세요 (예: README에 설치 방법 정리하고, 빠진 테스트 추가하기)`
         : name ? `${name}에 맡길 일을 적어 주세요` : '에이전트에게 맡길 일을 적어 주세요';
     }
@@ -1253,7 +1259,7 @@
       if (!ok) return;
       try {
         await postJson(`/api/projects/${encodeURIComponent(p.id)}`, 'DELETE');
-        if (ui.projectId === p.id) ui.projectId = projects.defaultId;
+        if (ui.projectId === p.id) ui.projectId = null; // 다시 읽을 때 남은 첫 프로젝트로
         toast(`목록에서 뺐어요: ${p.name}`);
       } catch (e) { toast(e.message, true); }
       await loadProjects();
@@ -1554,9 +1560,9 @@
       await loadProjects();
     }
 
-    // 새 폴더를 만들 기본 위치: 기본 프로젝트가 있는 폴더의 상위 (예: C:\fit → C:\)
+    // 새 폴더를 만들 기본 위치: 지금 고른 프로젝트(없으면 첫 프로젝트)가 있는 폴더의 상위 (예: C:\fit → C:\). 프로젝트가 없으면 비워 둔다
     function defaultCreateParent() {
-      const base = projectById(projects.defaultId)?.path || '';
+      const base = currentProject()?.path || '';
       const parent = base.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]+$/, '');
       if (!parent) return '';
       return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
@@ -1650,7 +1656,7 @@
         { label: open ? '접기' : '펼치기', icon: open ? 'right' : 'down', run: toggle },
         { label: '경로 복사', icon: 'folders', run: () => copyText(p.path, '프로젝트 경로를 복사했어요') },
         '-',
-        p.id !== projects.defaultId && { label: '목록에서 빼기', icon: 'x', danger: true, run: () => removeProject(p) }
+        { label: '목록에서 빼기', icon: 'x', danger: true, run: () => removeProject(p) }
       ], `p:${p.id}`);
     }
     window.addEventListener('resize', () => closePopover());
@@ -1945,7 +1951,8 @@
       const list = $('sessionList');
       list.replaceChildren();
       const all = sortedSessions();
-      if (projects.list.length) {
+      // 프로젝트를 다 빼도 머리 줄(+ 추가)은 남긴다. 다시 추가할 길이 여기뿐이라서.
+      if (projects.enabled) {
         const head = el('div', 'sec', '프로젝트');
         const add = button('add', null, (e) => openProjectMenu(e.currentTarget), 'plus');
         add.title = '저장소 추가';
@@ -1953,13 +1960,14 @@
         head.appendChild(add);
         list.appendChild(head);
         projects.list.forEach(p => list.appendChild(projectNode(p, all.filter(s => s.projectId === p.id))));
+        if (!projects.list.length) list.appendChild(el('div', 's-empty', '프로젝트가 없어요. 위의 +로 일할 폴더(저장소)를 추가해 주세요.'));
       }
       const others = all.filter(s => (!s.projectId || !projectById(s.projectId)) && isRunning(s));
       if (others.length) {
         list.appendChild(el('div', 'sec', projects.list.length ? '기타 세션' : '세션'));
         appendSessions(list, others, '__other');
       }
-      if (!all.length && !projects.list.length) {
+      if (!all.length && !projects.enabled) {
         list.appendChild(el('div', 's-empty', '아직 세션이 없어요. 새 세션을 시작하면 여기에 모여요.'));
       }
     }
@@ -2005,12 +2013,10 @@
         add.setAttribute('aria-label', `${p.name}에 새 워크트리`);
         head.appendChild(add);
       }
-      if (p.id !== projects.defaultId) {
-        const rm = button('new rm', null, () => removeProject(p), 'x');
-        rm.title = '목록에서 빼기 (저장소와 워크트리는 그대로)';
-        rm.setAttribute('aria-label', `${p.name} 목록에서 빼기`);
-        head.appendChild(rm);
-      }
+      const rm = button('new rm', null, () => removeProject(p), 'x');
+      rm.title = '목록에서 빼기 (저장소와 워크트리는 그대로)';
+      rm.setAttribute('aria-label', `${p.name} 목록에서 빼기`);
+      head.appendChild(rm);
       node.appendChild(head);
       if (open) {
         const body = el('div', 'proj-body');
