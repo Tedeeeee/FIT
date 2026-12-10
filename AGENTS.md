@@ -31,7 +31,7 @@
 - 커밋 메시지는 Conventional Commits + 한글 설명을 사용한다 (예: `feat: 비동기 에이전트 루프 기본 구조 구현`).
 
 ## 4. 디렉터리 지도
-- `README.md` — 프로젝트 개요와 4단계 마일스톤
+- `README.md` — 프로젝트 개요와 5단계 마일스톤
 - `docs/STATUS.md` — 현재 진도 및 세션 간 인수인계 파일
 - `docs/adr/` — 아키텍처 결정 기록 (ADR)
 - `docs/flow.md` — 코드를 읽지 않고 동작 흐름을 파악하는 문서

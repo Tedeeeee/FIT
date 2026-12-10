@@ -7,6 +7,8 @@
 //! - Windows ConPTY는 시작하자마자 커서 위치를 묻고(`ESC[6n`) 답이 올 때까지 출력을 멈춘다. 화면을 아직 아무도
 //!   안 열었어도 CLI가 일할 수 있게 이 첫 질문에는 FIT가 직접 답하고, 기록에서도 뺀다
 //!   (기록을 다시 보여 줄 때 브라우저가 또 답해 입력에 끼어드는 것을 막는다).
+//! - FIT를 어디서 띄웠든 CLI가 같은 환경에서 돌도록, 물려받은 환경 변수 중 색 끄기(`NO_COLOR` 등)와
+//!   부모 에이전트의 세션 표시(`CLAUDECODE`, `AI_AGENT`, `ORCA_*` 등)는 넘기지 않는다 (`is_blocked_inherited_env`).
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -20,6 +22,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::broadcast;
 
+use crate::control::hooks::{AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE};
 use crate::harness::process::ProcessTree;
 
 /// 화면을 새로 연 사람에게 다시 보내 줄 최근 출력 크기.
@@ -59,6 +62,51 @@ impl TerminalSpec {
             rows: 32,
         }
     }
+}
+
+/// 부모 프로세스에서 물려받아도 터미널 세션의 CLI에는 넘기지 않는 환경 변수.
+const BLOCKED_INHERITED_ENV: &[&str] = &[
+    // 색 끄기: FIT 터미널은 색을 그리므로, 색을 끈 셸에서 FIT를 띄워도 CLI는 색을 쓴다
+    // (남아 있으면 로고·강조가 모두 흰색이 된다).
+    "NO_COLOR",
+    "FORCE_COLOR",
+    // 부모 에이전트가 자기 자식에게 넣는 세션 표시: 남아 있으면 CLI가 그 에이전트의 하위 세션처럼 굴고,
+    // 부모 세션 ID·메시지 통로로 상태를 보낼 수 있다 (다른 에이전트 안에서 FIT를 띄운 경우).
+    "AI_AGENT",
+    "CLAUDECODE",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_AGENT_SDK_VERSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_ARTIFACT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+    // 바깥 FIT 세션의 hook 주소: 필요한 세션은 어댑터가 자기 값을 다시 넣는다.
+    AGY_ENV_URL,
+    AGY_ENV_TOKEN,
+    AGY_ENV_WORKSPACE,
+];
+/// 이 접두어로 시작하는 변수도 넘기지 않는다 (Orca가 자기 세션에 넣는 세션 ID·토큰 등).
+const BLOCKED_INHERITED_ENV_PREFIXES: &[&str] = &["ORCA_"];
+
+/// 물려받은 환경 변수 `key`를 터미널 세션의 CLI에 넘기지 않는지.
+/// Windows 환경 변수 이름은 대소문자를 가리지 않으므로 대소문자 없이 비교한다.
+/// `TerminalSpec::env`로 직접 넣는 값은 이 규칙과 상관없이 넘어간다.
+pub fn is_blocked_inherited_env(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    BLOCKED_INHERITED_ENV.contains(&upper.as_str())
+        || BLOCKED_INHERITED_ENV_PREFIXES
+            .iter()
+            .any(|prefix| upper.starts_with(prefix))
 }
 
 /// 구독자에게 보내는 터미널 소식.
@@ -109,6 +157,7 @@ impl Terminal {
         let mut command = CommandBuilder::new(resolve_program(&spec.program));
         command.args(&spec.args);
         command.cwd(&spec.cwd);
+        remove_blocked_inherited_env(&mut command);
         for (key, value) in &spec.env {
             command.env(key, value);
         }
@@ -361,6 +410,19 @@ fn pty_size(cols: u16, rows: u16) -> Result<PtySize, String> {
         pixel_width: 0,
         pixel_height: 0,
     })
+}
+
+/// 물려받은 환경 변수(프로세스·Windows 레지스트리) 중 넘기지 않을 것을 뺀다 (`is_blocked_inherited_env`).
+fn remove_blocked_inherited_env(command: &mut CommandBuilder) {
+    let blocked: Vec<String> = command
+        .iter_full_env_as_str()
+        .map(|(key, _)| key)
+        .filter(|key| is_blocked_inherited_env(key))
+        .map(str::to_string)
+        .collect();
+    for key in blocked {
+        command.env_remove(key);
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

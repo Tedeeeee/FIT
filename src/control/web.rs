@@ -37,6 +37,7 @@ const INDEX_HTML: &str = include_str!("../../ui/index.html");
 const XTERM_JS: &str = include_str!("../../ui/vendor/xterm.js");
 const XTERM_CSS: &str = include_str!("../../ui/vendor/xterm.css");
 const XTERM_FIT_JS: &str = include_str!("../../ui/vendor/addon-fit.js");
+const XTERM_WEBGL_JS: &str = include_str!("../../ui/vendor/addon-webgl.js");
 /// 화면 글꼴 Pretendard (가변 굵기, SIL OFL 1.1 — `ui/vendor/LICENSE-pretendard.txt`). 인터넷 없이도 같은 글꼴로 보이게 내장한다.
 const PRETENDARD_WOFF2: &[u8] = include_bytes!("../../ui/vendor/pretendard-variable.woff2");
 const BROADCAST_BUFFER: usize = 256;
@@ -184,6 +185,7 @@ pub fn router(state: AppState) -> Router {
         .route("/vendor/xterm.js", get(xterm_js))
         .route("/vendor/xterm.css", get(xterm_css))
         .route("/vendor/addon-fit.js", get(xterm_fit_js))
+        .route("/vendor/addon-webgl.js", get(xterm_webgl_js))
         .route("/vendor/pretendard-variable.woff2", get(pretendard_font))
         .with_state(state)
 }
@@ -390,6 +392,13 @@ async fn xterm_fit_js() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         XTERM_FIT_JS,
+    )
+}
+
+async fn xterm_webgl_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        XTERM_WEBGL_JS,
     )
 }
 

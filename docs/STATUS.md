@@ -5,7 +5,7 @@
 ## 현재 위치
 - **현재 단계**: 마일스톤 3(터미널 세션과 격리) 거의 마무리 + 마일스톤 5(오케스트레이션) 작은 판 동작. 지금은 **매일 쓰기 좋게 다듬는 중**(dogfooding) — 단일 세션은 원본 폴더에서 바로, 이름 붙인 워크트리, 화면 정리.
 - **흐름 문서**: 코드를 읽지 않고 동작을 파악하려면 [`docs/flow.md`](flow.md)부터 본다 (6-0절 = 세션이 일하는 곳).
-- **빌드·실행**: `cargo test` (**246건 통과**, 2026-12-10) · `cargo run --release` (FIT 창이 뜸, `--server`면 창 없이 `http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
+- **빌드·실행**: `cargo test` (**248건 통과**, 2026-12-10) · `cargo run --release` (FIT 창이 뜸, `--server`면 창 없이 `http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
 - **최종 갱신**: 2026-12-10
 
 ## 완료된 항목
@@ -71,6 +71,8 @@
   - 고친 점: Windows ConPTY가 시작 시 커서 위치를 묻고(`ESC[6n`) 답을 기다려 화면을 열기 전엔 CLI가 멈추던 문제 → FIT가 첫 질문에 대신 답하고 기록에서 뺌
   - 데스크톱 창 확인 (2026-12-09): `fit.exe` 실행 시 `FIT 관제실` 창에 화면 정상 표시, 터미널 세션 실행 중 창을 닫으면 FIT와 그 세션의 `claude`가 함께 종료, `--server`는 창 없이 HTTP 200
   - 알아 둘 점: 터미널 `claude`는 개인 `~/.claude` 설정을 그대로 쓴다. 개인 설정이 auto mode면 승인 없이 파일을 고친다 (이번 확인에서도 auto mode로 바로 씀) → 4단계 가드레일 hook이 중요
+  - **진짜 터미널처럼 보이게** (2026-12-10, 사용자 지적 "여기서 띄운 cli는 가짜 cli 같다"): ① 색이 다 빠진 원인은 FIT를 띄운 셸의 `NO_COLOR=1`이 CLI까지 넘어간 것 → 물려받은 환경 변수 중 색 끄기(`NO_COLOR`·`FORCE_COLOR`)와 부모 에이전트의 세션 표시(`CLAUDECODE`·`CLAUDE_CODE_SESSION_ID` 등·`AI_AGENT`·`ORCA_*`·`CODEX_SANDBOX*`·`FIT_HOOK_*`)는 넘기지 않음(`terminal::is_blocked_inherited_env`, 어댑터가 직접 넣는 값은 그대로) ② 로고 줄무늬: xterm.js 기본(DOM) 그리기가 블록 문자를 D2Coding 글꼴로 그려 칸 사이에 틈 → WebGL addon(`@xterm/addon-webgl` 0.19.0, MIT)으로 칸에 맞춰 직접 그림. WebGL은 글자 폭을 정수 픽셀로 내리므로 글꼴 크기를 화면 배율에 맞춰 고름(100%면 14px) ③ 오른쪽 두어 칸·맨 아래 줄 잘림: 화면 전체 `border-box` 때문에 FitAddon이 안쪽 여백까지 넣어 계산 → 터미널 칸만 `content-box` ④ 스크롤 영역 테두리(흰 세로줄)를 바탕색으로 — 테스트 2건 추가 (**전체 248건 통과**)
+    - 실제 확인: `NO_COLOR=1`로 띄운 시험 서버에서 사용자 화면(흰 로고·회색 글자 없음)이 그대로 재현됨. 고친 뒤 headless Edge와 실제 FIT 창(WebView2, WebGL2)에서 claude(`claude-haiku-5-5`)·agy(`gemini-4-hydrogen-low`) 로고·색이 Windows Terminal과 같게 나오고, 창 폭 1440·1100에서 오른쪽·아래 잘림 없음
 - [x] 작업 폴더 정리 (원래 5단계를 앞당김): `작업 폴더` 탭 + 터미널 세션 상단 줄에서 변경 보기·남기기·버리기, 터미널이 돌면 거절, 기준 브랜치에 합쳐지고 깨끗하면 폴더 자동 정리(브랜치는 남김), 기본 위치를 `%LOCALAPPDATA%\FIT\worktrees\<저장소 이름>`으로 옮김 — 테스트 15건 추가 (**전체 123건 통과**)
   - 실제 확인 (2026-12-09): `claude`(`haiku`) 세션이 `hello.txt` 생성 → 상단 줄에 `터미널 실행 중`·`커밋 안 한 변경 있음`, 실행 중 버리기 409 거절, 변경 보기에 `+안녕`, 취소 후 남기기 → 브랜치에 커밋 1개·폴더 정리, `작업 폴더` 탭에 `폴더 정리됨 · 브랜치만 남음`, 버리기(확인 창) → 브랜치까지 삭제
 - [x] 관제실 화면 새 디자인 (`ui/index.html`만 변경, API·서버 그대로): 따뜻한 짙은 회색 + 주황 하나(주황은 `내 차례`에만). 사이드바는 `내 차례 / 작업 중 / 안 읽음 / 실패 / 지난 세션` 묶음, **홈**은 "세션 N개 중 M건이 내 차례" 요약·숫자 카드·결정할 것 카드·돌고 있는/끝난 세션, **세션 화면**은 헤더(에이전트·모델·브랜치) + `변경 사항 · 터미널 · 기록` 탭(파일별 +/− 목록과 diff), **새 세션**은 `Ctrl N` 작성 창(자율성·알림·체험 예시는 세부 설정), 확인 창·알림은 브라우저 기본 창 대신 자체 창. 레퍼런스: Dribbble Helm(홈)·Guildhall(세션)·Minimal Desktop UI(색) — 전체 125건 통과
@@ -110,7 +112,7 @@
   - 실측으로 알게 된 점: ① claude는 응답 끝 hook을 부른 **뒤에** 마지막 답변을 대화 기록에 쓴다 → FIT가 최대 3초 기다렸다 읽고, 마지막 프롬프트 뒤 답변만 인정 ② 선택지 질문에도 승인 요청 hook이 따라온다 → 질문 도구의 승인 요청은 무시 ③ `permission_prompt` 알림은 승인 요청 hook보다 약 6초 늦게 같은 일을 또 알려 → 구독하지 않음
   - 알려진 한계: 응답 도중 Esc로 끊으면 응답 끝 hook이 오지 않아 다음 프롬프트까지 `작업 중`으로 남는다
 - [x] 프로젝트 선택 — 서버·API (`control::projects`): 기본 프로젝트(워크스페이스 저장소) + 화면에서 추가한 저장소 목록을 `%LOCALAPPDATA%\FIT\projects.json`에 저장, 세션은 고른 프로젝트 저장소에서 worktree를 만든다(`<FIT 데이터>\worktrees\<프로젝트 ID>\<세션ID>`), 작업 폴더 목록·남기기·버리기·자동 정리는 모든 프로젝트를 함께 다룬다. API: `GET/POST /api/projects`, `DELETE /api/projects/{id}`, 세션 생성 `projectId` — 테스트 9건 추가 (**전체 163건 통과**)
-- [ ] 프로젝트 선택 — 화면: 프로젝트 고르기·추가·빼기, 세션·작업 폴더에 프로젝트 이름 표시
+- [x] 프로젝트 선택 — 화면: 프로젝트 고르기·추가·빼기, 세션·작업 폴더에 프로젝트 이름 표시 (위 관제실 화면 항목의 "프로젝트 화면"에서 완료)
 - [x] 안전장치 hook (`control::guard`, `fit.exe guard`): claude가 도구를 쓰기 직전(PreToolUse)에 규칙으로 막는다 — ① 작업 폴더 밖 파일 수정(Write/Edit/MultiEdit/NotebookEdit, `~/.claude`·임시 폴더는 허용) ② 비밀 파일(`.env`·`.env.*`(예시 파일 제외)·`*.pem`·`*.key`·`id_rsa*`·`credentials.json`·`.netrc`) 읽기·수정·Bash 명령 ③ `main`/`master`로 직접 push·강제 push. 거절 이유는 claude에게 전달되고 FIT 기록에 `차단됨`으로 남는다. FIT 서버를 거치지 않고 `fit.exe`가 바로 판단 — 테스트 12건 추가 (**전체 175건 통과**)
   - 실제 확인 (claude haiku, `bypassPermissions`): `.env` 읽기 차단, 작업 폴더 밖 Write 차단(파일 그대로), `git push origin main` 차단 — claude는 우회하지 않고 이유를 사람에게 전함
   - 알려진 한계: Bash 명령이 작업 폴더 밖에 파일을 쓰는 것(`echo > ../x`)은 아직 못 막는다(명령 해석 필요). hook 입력을 읽지 못하면 막지 않는다. FIT 서버 주소를 모르면(시작 직후 등) hook 전체와 함께 꺼진다
@@ -170,7 +172,7 @@
 - [ ] `Gate 1` 계획 승인 · 실패 노드 단독 재실행 · `Gate 2` 최종 검수
 
 ## 다음 세션에서 바로 할 일
-0. **새 PC 준비**: Rust 설치(`rustup` → `stable-x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 필요) 후 저장소 루트에서 `cargo test`(246건) → `cargo run --release`. `cargo`를 못 찾으면 `%USERPROFILE%\.cargo\bin`을 PATH에 추가. 실제 CLI를 쓰려면 그 PC에 `claude`·`agy`·`codex`(npm 설치본, `codex.cmd`)가 설치·로그인돼 있어야 한다. 작업 방식·테스트 규칙은 [`AGENTS.md`](../AGENTS.md) 5절.
+0. **새 PC 준비**: Rust 설치(`rustup` → `stable-x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 필요) 후 저장소 루트에서 `cargo test`(248건) → `cargo run --release`. `cargo`를 못 찾으면 `%USERPROFILE%\.cargo\bin`을 PATH에 추가. 실제 CLI를 쓰려면 그 PC에 `claude`·`agy`·`codex`(npm 설치본, `codex.cmd`)가 설치·로그인돼 있어야 한다. 작업 방식·테스트 규칙은 [`AGENTS.md`](../AGENTS.md) 5절.
 1. **지금 상태 (2026-12-10 끝)**: 아래는 모두 커밋됨, 화면까지 실제 서버로 확인.
    - 단일 세션 = 프로젝트 원본 폴더·지금 브랜치에서 바로 / 이름 붙인 워크트리(프로젝트 줄 `+`, 브랜치 이름은 적은 그대로)에서 세션 여러 개 / 오케스트레이션 = 작업자마다 자동 워크트리
    - git이 아닌 폴더도 프로젝트로(단일 세션만)

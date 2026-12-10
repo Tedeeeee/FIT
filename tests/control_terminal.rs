@@ -15,7 +15,9 @@ use fit::control::adapter::{AgentAdapter, HookStyle, TerminalAgentAdapter, claud
 use fit::control::config::FitConfig;
 use fit::control::model::{SessionSnapshot, SessionStatus, WorkspaceKind};
 use fit::control::session_manager::{NewSession, SessionManager, noop_broadcaster};
-use fit::control::terminal::{Terminal, TerminalOutcome, TerminalRegistry, TerminalSpec};
+use fit::control::terminal::{
+    Terminal, TerminalOutcome, TerminalRegistry, TerminalSpec, is_blocked_inherited_env,
+};
 use fit::control::web::build_app_with_terminals;
 use fit::control::worktree::WorktreeManager;
 use fit::harness::event::noop_listener;
@@ -87,6 +89,70 @@ fn 종료_코드가_0이_아니면_그_코드를_알린다() {
     let outcome = wait_with_timeout(&terminal, Arc::new(AtomicBool::new(false)));
 
     assert_eq!(outcome, TerminalOutcome::Exited(Some(3)));
+}
+
+#[test]
+fn 색_끄기와_부모_에이전트의_세션_표시는_물려받지_않는다() {
+    for key in [
+        "NO_COLOR",
+        "FORCE_COLOR",
+        "AI_AGENT",
+        "CLAUDECODE",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CODEX_SANDBOX",
+        "ORCA_AGENT_SESSION_ID",
+        "FIT_HOOK_URL",
+        "no_color",
+    ] {
+        assert!(is_blocked_inherited_env(key), "{key}는 넘기지 않아야 한다");
+    }
+    for key in [
+        "PATH",
+        "USERPROFILE",
+        "TERM",
+        "COLORTERM",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_GIT_BASH_PATH",
+        "CODEX_HOME",
+        "ORCAS",
+    ] {
+        assert!(!is_blocked_inherited_env(key), "{key}는 그대로 넘겨야 한다");
+    }
+}
+
+#[test]
+fn 터미널_프로그램은_막은_환경_변수를_물려받지_않고_직접_넣은_값은_받는다() {
+    // SAFETY: 이 두 변수는 이 테스트만 쓴다. std의 환경 변수 함수는 내부 잠금으로 서로 막는다.
+    unsafe {
+        std::env::set_var("CLAUDE_CODE_MESSAGING_SOCKET", "parent-socket");
+        std::env::set_var("FIT_TEST_KEEP_ENV", "kept");
+    }
+    let dir = TempDir::new().unwrap();
+    let (command, expected) = if cfg!(windows) {
+        (
+            "echo [%CLAUDE_CODE_MESSAGING_SOCKET%][%FIT_TEST_KEEP_ENV%][%FIT_HOOK_URL%]",
+            "[%CLAUDE_CODE_MESSAGING_SOCKET%][kept][http://hook]",
+        )
+    } else {
+        (
+            "echo \"[$CLAUDE_CODE_MESSAGING_SOCKET][$FIT_TEST_KEEP_ENV][$FIT_HOOK_URL]\"",
+            "[][kept][http://hook]",
+        )
+    };
+    let mut spec = spec(command, dir.path());
+    spec.env
+        .push(("FIT_HOOK_URL".to_string(), "http://hook".to_string()));
+
+    let terminal = Terminal::spawn(&spec).unwrap();
+    let outcome = wait_with_timeout(&terminal, Arc::new(AtomicBool::new(false)));
+
+    assert_eq!(outcome, TerminalOutcome::Exited(Some(0)));
+    assert!(
+        terminal.history_text().contains(expected),
+        "{:?}",
+        terminal.history_text()
+    );
 }
 
 #[test]
@@ -430,6 +496,7 @@ async fn 웹_터미널_화면_파일을_내장해_제공한다() {
         ("/vendor/xterm.js", "javascript"),
         ("/vendor/xterm.css", "css"),
         ("/vendor/addon-fit.js", "javascript"),
+        ("/vendor/addon-webgl.js", "javascript"),
     ] {
         let app = build_app_with_terminals(Vec::new(), noop_listener(), TerminalRegistry::new());
         let response = app
