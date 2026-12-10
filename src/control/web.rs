@@ -1053,6 +1053,7 @@ async fn worktree_diff(State(state): State<AppState>, Path(id): Path<String>) ->
 }
 
 async fn keep_worktree(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
+    guard_flow_worktree(&state, &id)?;
     with_worktrees(&state, move |s| s.keep(&id)).await
 }
 
@@ -1060,10 +1061,27 @@ async fn discard_worktree(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
+    guard_flow_worktree(&state, &id)?;
     with_worktrees(&state, move |s| {
         s.discard(&id).map(|()| json!({ "discarded": id }))
     })
     .await
+}
+
+/// 아직 끝나지 않은 오케스트레이션의 워크트리는 정리하지 않는다 (흐름이 거기에 작업자 결과를 합친다).
+fn guard_flow_worktree(state: &AppState, id: &str) -> Result<(), ApiError> {
+    let in_use = state
+        .flows
+        .as_ref()
+        .is_some_and(|flows| flows.get(id).is_ok_and(|f| !f.stage.is_finished()));
+    if in_use {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "오케스트레이션이 쓰고 있는 워크트리라 정리할 수 없어요. 흐름이 끝난 뒤 정리해 주세요."
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn reject_origin(headers: &HeaderMap) -> Option<Response> {

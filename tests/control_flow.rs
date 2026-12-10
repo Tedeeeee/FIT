@@ -331,6 +331,125 @@ fn 계획부터_합치기까지_한_바퀴_돌고_작업마다_다른_ai를_쓸_
 }
 
 #[test]
+fn 오케스트레이션_워크트리를_처음부터_두고_사람이_직접_고친_것도_같이_합친다() {
+    let fx = Fixture::new();
+    let (flows, _) = fx.flows(vec![
+        planner(&fx),
+        worker(&fx, "worker-a", true),
+        worker(&fx, "worker-b", false),
+    ]);
+
+    let started = flows.start(new_flow(None, None)).unwrap();
+    let id = started.id.clone();
+    assert_eq!(
+        started.integration_branch.as_deref(),
+        Some(format!("fit/{id}").as_str()),
+        "시작하자마자 오케스트레이션 워크트리가 생긴다"
+    );
+    let integration = fx.manager.open(&id).unwrap();
+    assert!(integration.path.is_dir());
+
+    // 계획을 기다리는 동안 사람이 오케스트레이션 워크트리에서 직접 고친다 (커밋 안 함).
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    write(&integration.path, "docs/note.txt", "사람이 씀\n");
+    flows
+        .decide_gate1(&id, approve(&gate1, &["worker-a", "worker-b"]))
+        .unwrap();
+    let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+    assert_eq!(gate2.attention, None);
+    assert_eq!(
+        gate2.integration_files,
+        vec!["docs/note.txt", "src/cart.txt", "src/list.txt"],
+        "작업자 결과가 사람이 고친 것과 같은 워크트리에 모인다"
+    );
+    assert!(
+        integration.path.join("src/list.txt").is_file(),
+        "합친 뒤에도 폴더를 남겨 둔다"
+    );
+
+    // Gate 2를 기다리는 동안 또 고치면 변경 보기에 바로 보이고, 합칠 때 같이 들어간다.
+    write(&integration.path, "docs/gate2.txt", "합치기 전에 고침\n");
+    let diff = flows.diff(&id).unwrap();
+    assert!(
+        diff.files
+            .iter()
+            .any(|f| f.status == "A" && f.path == "docs/gate2.txt"),
+        "{:?}",
+        diff.files
+    );
+    let merged = flows.decide_gate2(&id, Gate2Decision::Merge).unwrap();
+    assert_eq!(merged.stage, FlowStage::Merged);
+    assert!(
+        merged
+            .integration_files
+            .contains(&"docs/gate2.txt".to_string())
+    );
+    for file in [
+        "docs/note.txt",
+        "docs/gate2.txt",
+        "src/list.txt",
+        "src/cart.txt",
+    ] {
+        assert!(fx.repo.join(file).is_file(), "{file}가 main에 들어간다");
+    }
+    assert!(
+        !integration.path.exists(),
+        "합친 뒤에는 폴더를 치운다 (브랜치는 남김)"
+    );
+    assert!(fx.manager.open(&id).is_ok());
+}
+
+#[test]
+fn 리더가_붙인_담당_이름을_작업과_세션_이름에_쓴다() {
+    let fx = Fixture::new();
+    let leader = fx.agent("planner-ai", |run, wt| {
+        assert!(run.prompt.contains("'리더'"), "리더라고 부른다");
+        assert!(run.prompt.contains("\"role\""), "담당 이름을 붙이라고 한다");
+        write(
+            &wt.path,
+            PLAN_FILE,
+            r#"{"summary": "목록·장바구니·결제", "tasks": [
+                {"title": "상품 목록", "role": "목록 담당", "files": ["src/list.txt"]},
+                {"title": "장바구니", "files": ["src/cart.txt"]},
+                {"title": "결제", "files": ["src/pay.txt"]}
+            ]}"#,
+        );
+        Ok("세 작업으로 나눴어요".into())
+    });
+    let (flows, sessions) = fx.flows(vec![leader, worker(&fx, "worker-a", true)]);
+    let started = flows.start(new_flow(None, None)).unwrap();
+    let id = started.id.clone();
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    assert_eq!(gate1.plan.as_ref().unwrap().tasks[0].role, "목록 담당");
+    let leader_title = sessions
+        .get_session(gate1.planner_session.as_deref().unwrap())
+        .unwrap()
+        .title;
+    assert!(leader_title.starts_with("[리더]"), "{leader_title}");
+
+    // 화면이 담당 이름을 안 보내면 계획에서 찾고, 사람이 고친 이름은 그대로 쓰고, 둘 다 없으면 "작업 N".
+    let mut decision = approve(&gate1, &["worker-a", "worker-a", "worker-a"]);
+    if let Gate1Decision::Approve { tasks } = &mut decision {
+        tasks[0].task.role = String::new();
+        tasks[1].task.role = "  장바구니   담당 ".into();
+    }
+    let working = flows.decide_gate1(&id, decision).unwrap();
+    let roles: Vec<&str> = working.tasks.iter().map(|t| t.task.role.as_str()).collect();
+    assert_eq!(roles, vec!["목록 담당", "장바구니 담당", "작업 3"]);
+    for task in &working.tasks {
+        let title = sessions
+            .get_session(task.session_id.as_deref().unwrap())
+            .unwrap()
+            .title;
+        assert!(
+            title.starts_with(&format!("[{}]", task.task.role)),
+            "{title}"
+        );
+    }
+    let _ = flows.cancel(&id);
+}
+
+#[test]
 fn 검토를_없음으로_고르면_바로_gate로_간다() {
     let fx = Fixture::new();
     let (flows, sessions) = fx.flows(vec![planner(&fx), worker(&fx, "worker-a", true)]);
@@ -459,9 +578,7 @@ fn 단계에_맞지_않는_결정은_거절하고_작업이_없으면_승인할_
         tasks: vec![ApprovedTask {
             task: PlanTask {
                 title: " ".into(),
-                detail: String::new(),
-                files: Vec::new(),
-                done_when: String::new(),
+                ..PlanTask::default()
             },
             agent: choice("worker-a"),
         }],
@@ -737,8 +854,8 @@ fn 의견을_보내면_이전_검토_세션을_닫고_의견이_안_먹히면_�
     assert_eq!(gate1.plan_review.as_deref(), Some("문제 없음"));
     assert_eq!(gate1.sessions.len(), 2);
     assert!(
-        matches!(flows.diff(&id), Err(FlowError::Conflict(_))),
-        "합치기 전에는 볼 변경이 없다"
+        flows.diff(&id).unwrap().files.is_empty(),
+        "합치기 전 오케스트레이션 워크트리에는 바뀐 것이 없다"
     );
 
     let revised = flows
@@ -795,6 +912,7 @@ mod api {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use fit::control::web::build_app_full;
+    use fit::control::worktree_service::WorktreeService;
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
@@ -847,6 +965,7 @@ mod api {
     #[tokio::test(flavor = "multi_thread")]
     async fn api로_흐름을_시작하고_두_gate를_결정한다() {
         let fx = Fixture::new();
+        let terminals = TerminalRegistry::new();
         let app = build_app_full(
             vec![
                 planner(&fx),
@@ -854,8 +973,8 @@ mod api {
                 Arc::new(PlainAgent),
             ],
             noop_listener(),
-            TerminalRegistry::new(),
-            None,
+            terminals.clone(),
+            Some(WorktreeService::new(fx.registry.clone(), terminals)),
             None,
             Some(fx.registry.clone()),
         );
@@ -897,6 +1016,22 @@ mod api {
         assert_eq!(status, StatusCode::CREATED, "{body}");
         let id = body["id"].as_str().unwrap().to_string();
         assert_eq!(body["stage"], "PLANNING");
+        assert_eq!(body["integrationBranch"], format!("fit/{id}"));
+
+        // 흐름이 쓰는 오케스트레이션 워크트리는 "정리할 워크트리"에서 지울 수 없다.
+        for action in ["keep", "discard"] {
+            let (status, body) = call(
+                app.clone(),
+                "POST",
+                &format!("/api/worktrees/{id}/{action}"),
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{action}: {body}");
+            assert!(body["error"].as_str().unwrap().contains("오케스트레이션"));
+        }
+        assert!(fx.manager.open(&id).unwrap().path.is_dir());
 
         let gate1 = wait_stage(&app, &id, "GATE1").await;
         let mut tasks = gate1["plan"]["tasks"].as_array().unwrap().clone();

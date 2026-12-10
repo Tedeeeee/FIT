@@ -2,7 +2,10 @@
 //! - 역할마다 어떤 AI(어댑터)·모델을 쓸지는 사람이 고른다. 이 모듈은 특정 CLI를 가정하지 않는다.
 //!   작업자도 작업마다 따로 고르고, 계획 검토·결과 검토는 "없음"(None)도 된다.
 //! - 모든 단계는 보통 터미널 세션이다 (작업 폴더 격리·안전장치·상태 읽기가 그대로 적용, 사람이 중간에 끼어들 수 있음).
-//! - 계획은 계획 담당이 자기 작업 폴더의 `.fit/plan.json`에 쓴다. 검토 의견은 검토 세션의 마지막 답변을 쓴다.
+//! - 계획은 리더(계획 담당)가 자기 작업 폴더의 `.fit/plan.json`에 쓴다. 작업마다 짧은 담당 이름(`role`)도 붙인다.
+//!   검토 의견은 검토 세션의 마지막 답변을 쓴다.
+//! - 흐름을 시작할 때 오케스트레이션 워크트리(`fit/<흐름 ID>`)를 만들어 끝날 때까지 둔다. 작업자는 각자 워크트리에서
+//!   동시에 일하고, 합치기 단계에서 그 결과를 오케스트레이션 워크트리에 합친다. 사람이 이 폴더에서 고친 것도 같이 들어간다.
 //! - 세션의 "턴이 끝났다"는 상태가 안 읽음/완료인 것으로 본다. 다시 시킨 뒤에는 끝난 턴 수가 늘어야 끝난 것으로 본다.
 //! - 기준 브랜치(`main` 등)에 합치는 것은 Gate 2에서 사람이 고를 때만 한다.
 //! - 흐름 기록은 바뀔 때마다 `<데이터 폴더>/flows/<흐름 ID>.json`에 남기고, FIT를 다시 켜면 읽어 들인다 ([`FlowManager::restore`]).
@@ -24,16 +27,20 @@ use super::model::{SessionSnapshot, SessionStatus, WorkspaceKind};
 use super::projects::ProjectRegistry;
 use super::session_manager::{NewSession, SessionManager};
 use super::terminal::TerminalRegistry;
-use super::worktree::{ChangedFile, MergeOutcome, WorktreeManager, validate_session_id};
+use super::worktree::{ChangedFile, MergeOutcome, Worktree, WorktreeManager, validate_session_id};
 use super::worktree_service::{DIFF_LIMIT, FileChange, WorktreeDiff};
 use crate::harness::event::Timestamp;
 
-/// 계획 담당이 계획을 쓰는 파일 (계획 담당 작업 폴더 기준).
+/// 리더가 계획을 쓰는 파일 (리더 작업 폴더 기준).
 pub const PLAN_FILE: &str = ".fit/plan.json";
-/// 계획 파일을 못 읽었을 때 계획 담당에게 다시 쓰라고 하는 횟수.
+/// 계획을 세우는 세션의 역할 이름. 나중에 진행 관리(Supervisor)까지 맡을 자리라 "리더"라고 부른다.
+const LEADER: &str = "리더";
+/// 계획 파일을 못 읽었을 때 리더에게 다시 쓰라고 하는 횟수.
 const PLAN_RETRIES: u32 = 2;
 /// 다시 시킨 뒤 새 턴이 시작되길 기다리는 시간.
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
+/// 담당 이름 길이 상한 (사이드바 한 줄에 들어가게).
+const ROLE_MAX: usize = 16;
 /// 한 흐름의 작업 수 상한.
 pub const MAX_TASKS: usize = 6;
 
@@ -63,10 +70,13 @@ pub struct NewFlow {
 }
 
 /// 계획의 작업 하나.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanTask {
     pub title: String,
+    /// 화면에 보일 짧은 담당 이름 (예: "검색 담당"). 리더가 붙이고, 비어 있으면 승인할 때 채운다.
+    #[serde(default)]
+    pub role: String,
     #[serde(default)]
     pub detail: String,
     #[serde(default)]
@@ -75,7 +85,7 @@ pub struct PlanTask {
     pub done_when: String,
 }
 
-/// 계획 담당이 쓴 계획.
+/// 리더가 쓴 계획.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
@@ -184,7 +194,7 @@ impl FlowError {
 pub enum Gate1Decision {
     /// 확정한 작업들로 작업자를 띄운다.
     Approve { tasks: Vec<ApprovedTask> },
-    /// 의견을 계획 담당에게 보내 계획을 다시 쓰게 한다.
+    /// 의견을 리더에게 보내 계획을 다시 쓰게 한다.
     Revise { feedback: String },
 }
 
@@ -307,16 +317,21 @@ impl FlowManager {
         Ok(lock(&self.flow(id)?.state).snapshot.clone())
     }
 
-    /// 합친 결과 전체 변경: 흐름 기준 커밋 → 합친 브랜치(`fit/flow-…`). Gate 2에서 사람이 볼 것.
+    /// 합친 결과 전체 변경: 흐름 기준 커밋 → 오케스트레이션 워크트리(`fit/flow-…`). Gate 2에서 사람이 볼 것.
+    /// 워크트리 폴더가 있으면 커밋 안 한 것(사람이 직접 고친 것)까지, 없으면 브랜치에 커밋된 것만 본다.
     pub fn diff(&self, id: &str) -> Result<WorktreeDiff, FlowError> {
         let flow = self.get(id)?;
         let branch = flow.integration_branch.clone().ok_or_else(|| {
             FlowError::Conflict("아직 작업을 합친 브랜치가 없습니다.".to_string())
         })?;
-        let (files, mut diff) = self
-            .manager(&flow)?
-            .changes_between(&flow.base_commit, &branch)
-            .map_err(FlowError::Conflict)?;
+        let manager = self.manager(&flow)?;
+        let (files, mut diff) = match manager.open(&flow.id) {
+            Ok(worktree) if worktree.path.is_dir() => manager
+                .changed_files(&worktree)
+                .and_then(|files| manager.diff(&worktree).map(|diff| (files, diff))),
+            _ => manager.changes_between(&flow.base_commit, &branch),
+        }
+        .map_err(FlowError::Conflict)?;
         let truncated = diff.len() > DIFF_LIMIT;
         if truncated {
             let mut cut = DIFF_LIMIT;
@@ -335,13 +350,13 @@ impl FlowManager {
         })
     }
 
-    /// 흐름을 시작한다: 계획 담당 세션을 띄우고 진행을 지켜보는 스레드를 돌린다.
+    /// 흐름을 시작한다: 오케스트레이션 워크트리를 만들고 리더 세션을 띄운 뒤 진행을 지켜보는 스레드를 돌린다.
     pub fn start(self: &Arc<Self>, request: NewFlow) -> Result<FlowSnapshot, FlowError> {
         let goal = request.goal.trim().to_string();
         if goal.is_empty() {
             return Err(FlowError::BadRequest("목표를 적어 주세요.".to_string()));
         }
-        self.check_agent("계획 담당", &request.planner)?;
+        self.check_agent(LEADER, &request.planner)?;
         if let Some(choice) = &request.plan_reviewer {
             self.check_agent("계획 검토 담당", choice)?;
         }
@@ -363,6 +378,11 @@ impl FlowManager {
             .map_err(|e| FlowError::BadRequest(e.to_string()))?;
 
         let id = format!("flow-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        // 오케스트레이션 워크트리(`fit/<흐름 ID>`): 처음부터 끝까지 두고 작업자 결과를 여기에 합친다.
+        // 사람도 이 폴더에서 직접 돌려 보거나 고칠 수 있고, 고친 것은 합칠 때 같이 들어간다.
+        let integration = manager.create_from(&id, Some(&base_commit)).map_err(|e| {
+            FlowError::BadRequest(format!("오케스트레이션 워크트리를 만들지 못했어요: {e}"))
+        })?;
         let now = Utc::now();
         let mut snapshot = FlowSnapshot {
             id: id.clone(),
@@ -380,7 +400,7 @@ impl FlowManager {
             plan_review_session: None,
             plan_review: None,
             tasks: Vec::new(),
-            integration_branch: None,
+            integration_branch: Some(integration.branch.clone()),
             integration_files: Vec::new(),
             result_review_session: None,
             result_review: None,
@@ -388,13 +408,19 @@ impl FlowManager {
             created_at: now,
             updated_at: now,
         };
-        let planner = self.spawn_session(
+        let planner = match self.spawn_session(
             &snapshot,
             &request.planner,
-            "계획",
+            LEADER,
             planner_prompt(&snapshot.goal),
             None,
-        )?;
+        ) {
+            Ok(planner) => planner,
+            Err(e) => {
+                let _ = manager.discard(&integration);
+                return Err(e);
+            }
+        };
         snapshot.sessions.push(planner.clone());
         snapshot.planner_session = Some(planner);
         self.remember(|d| {
@@ -525,7 +551,7 @@ impl FlowManager {
             )));
         }
         match decision {
-            Gate1Decision::Approve { tasks } => {
+            Gate1Decision::Approve { mut tasks } => {
                 if tasks.is_empty() {
                     return Err(FlowError::BadRequest("작업이 하나도 없습니다.".to_string()));
                 }
@@ -543,6 +569,15 @@ impl FlowManager {
                     }
                     self.check_agent(&format!("{}번 작업자", i + 1), &task.agent)?;
                 }
+                let planned = state
+                    .snapshot
+                    .plan
+                    .as_ref()
+                    .map(|p| p.tasks.clone())
+                    .unwrap_or_default();
+                for (i, approved) in tasks.iter_mut().enumerate() {
+                    approved.task.role = task_role(&approved.task, &planned, i);
+                }
                 let plan_titles: Vec<String> = tasks.iter().map(|t| t.task.title.clone()).collect();
                 let mut started = Vec::new();
                 for (i, approved) in tasks.iter().enumerate() {
@@ -551,7 +586,7 @@ impl FlowManager {
                     match self.spawn_session(
                         &state.snapshot,
                         &approved.agent,
-                        &format!("작업 {}", i + 1),
+                        &approved.task.role,
                         prompt,
                         None,
                     ) {
@@ -591,7 +626,7 @@ impl FlowManager {
                 let feedback = feedback.split_whitespace().collect::<Vec<_>>().join(" ");
                 if feedback.is_empty() {
                     return Err(FlowError::BadRequest(
-                        "계획 담당에게 보낼 의견을 적어 주세요.".to_string(),
+                        "리더에게 보낼 의견을 적어 주세요.".to_string(),
                     ));
                 }
                 let planner = state.snapshot.planner_session.clone().unwrap_or_default();
@@ -641,13 +676,30 @@ impl FlowManager {
                     .integration_branch
                     .clone()
                     .unwrap_or_default();
+                // Gate 2를 기다리는 동안 사람이 오케스트레이션 워크트리에서 고친 것도 같이 합친다.
+                let integration = manager
+                    .open(&state.snapshot.id)
+                    .ok()
+                    .filter(|w| w.path.is_dir());
+                if let Some(integration) = &integration {
+                    commit_by_hand(&manager, integration).map_err(FlowError::Conflict)?;
+                    state.snapshot.integration_files = manager
+                        .changed_between(&state.snapshot.base_commit, &branch)
+                        .unwrap_or_default();
+                }
                 let message = format!(
                     "feat: {} (FIT {})",
                     one_line(&state.snapshot.goal, 60),
                     state.snapshot.id
                 );
                 match manager.merge_into_base(&base, &branch, &message) {
-                    Ok(MergeOutcome::Merged) => state.snapshot.stage = FlowStage::Merged,
+                    Ok(MergeOutcome::Merged) => {
+                        state.snapshot.stage = FlowStage::Merged;
+                        // 합친 결과는 기준 브랜치에 들어갔으니 폴더는 치운다 (브랜치는 남긴다).
+                        if let Some(integration) = &integration {
+                            let _ = manager.retire(integration);
+                        }
+                    }
                     Ok(MergeOutcome::Conflict(files)) => {
                         return Err(FlowError::Conflict(format!(
                             "{base}에 합치다 충돌이 났습니다 (되돌려 둠): {}",
@@ -765,17 +817,17 @@ impl FlowManager {
                 let unheard = self.unheard(state, &snapshot);
                 state.snapshot.attention = if snapshot.status == SessionStatus::NeedsReview {
                     Some(format!(
-                        "계획 담당이 확인을 기다려요: {}",
+                        "리더가 확인을 기다려요: {}",
                         snapshot.attention_reason.unwrap_or_default()
                     ))
                 } else {
                     unheard.then(|| {
-                        "계획 담당이 FIT가 보낸 의견을 받지 못한 것 같아요 (터미널에 다른 창이 떠 있을 수 있어요). 계획 담당 터미널을 열어 창을 닫고 의견을 직접 입력해 주세요.".to_string()
+                        "리더가 FIT가 보낸 의견을 받지 못한 것 같아요 (터미널에 다른 창이 떠 있을 수 있어요). 리더 터미널을 열어 창을 닫고 의견을 직접 입력해 주세요.".to_string()
                     })
                 };
             }
             Turn::Broken(reason) => {
-                state.snapshot.attention = Some(format!("계획 담당 세션이 멈췄어요: {reason}"));
+                state.snapshot.attention = Some(format!("리더 세션이 멈췄어요: {reason}"));
             }
             Turn::Done(_) => match self.read_plan(&state.snapshot, &session) {
                 Ok(plan) => {
@@ -822,7 +874,7 @@ impl FlowManager {
                 }
                 Err(problem) => {
                     state.snapshot.attention = Some(format!(
-                        "계획 파일을 읽지 못했어요: {problem}. 계획 담당 터미널에서 {PLAN_FILE}을 저장하게 해 주세요."
+                        "계획 파일을 읽지 못했어요: {problem}. 리더 터미널에서 {PLAN_FILE}을 저장하게 해 주세요."
                     ));
                     // 사람이 터미널에서 다시 시키면 다음 턴 끝에서 다시 읽는다.
                     let turns = self.completed_turns(&session);
@@ -906,15 +958,14 @@ impl FlowManager {
         }
     }
 
-    /// 작업자마다 남은 변경을 커밋하고, 기준 커밋에서 만든 합치기 브랜치(`fit/<흐름 ID>`)에 차례로 합친다.
+    /// 작업자마다 남은 변경을 커밋하고, 오케스트레이션 워크트리(`fit/<흐름 ID>`)에 차례로 합친다.
+    /// 사람이 그 워크트리에서 직접 고친 것은 먼저 커밋해 둔다 (합치기가 그 변경 때문에 멈추지 않게).
     fn merge_workers(&self, state: &mut FlowState) -> Result<(), String> {
         let manager = self
             .manager(&state.snapshot)
             .map_err(|e| e.message().to_string())?;
-        let flow_id = state.snapshot.id.clone();
-        let integration = manager
-            .create_from(&flow_id, Some(&state.snapshot.base_commit))
-            .map_err(|e| format!("합치기 브랜치를 만들지 못했어요: {e}"))?;
+        let integration = integration_worktree(&manager, &state.snapshot)?;
+        commit_by_hand(&manager, &integration)?;
         let mut conflict = None;
         for i in 0..state.snapshot.tasks.len() {
             let session = state.snapshot.tasks[i]
@@ -958,8 +1009,6 @@ impl FlowManager {
         state.snapshot.integration_files = manager
             .changed_between(&state.snapshot.base_commit, &integration.branch)
             .unwrap_or_default();
-        // 합친 결과는 브랜치에 남았으니 폴더는 치운다.
-        let _ = manager.retire(&integration);
         match conflict {
             Some(problem) => Err(problem),
             None => Ok(()),
@@ -1245,6 +1294,51 @@ pub fn parse_plan(text: &str) -> Result<Plan, String> {
     Ok(plan)
 }
 
+/// 흐름의 오케스트레이션 워크트리. 이 워크트리를 처음부터 만들기 전에 시작한 흐름이면 여기서 만든다.
+fn integration_worktree(
+    manager: &WorktreeManager,
+    flow: &FlowSnapshot,
+) -> Result<Worktree, String> {
+    match manager.open(&flow.id) {
+        Ok(worktree) if worktree.path.is_dir() => Ok(worktree),
+        Ok(worktree) => Err(format!(
+            "오케스트레이션 워크트리 폴더가 없어요: {}. 흐름을 종료하고 다시 시작해 주세요.",
+            worktree.path.display()
+        )),
+        Err(_) => manager
+            .create_from(&flow.id, Some(&flow.base_commit))
+            .map_err(|e| format!("오케스트레이션 워크트리를 만들지 못했어요: {e}")),
+    }
+}
+
+/// 사람이 오케스트레이션 워크트리에서 직접 고치고 커밋하지 않은 것을 커밋한다.
+fn commit_by_hand(manager: &WorktreeManager, integration: &Worktree) -> Result<(), String> {
+    manager
+        .commit_all(
+            integration,
+            &format!(
+                "chore: 사람이 직접 고친 것 (FIT {})",
+                integration.session_id
+            ),
+        )
+        .map(|_| ())
+        .map_err(|e| format!("오케스트레이션 워크트리에서 고친 것을 커밋하지 못했어요: {e}"))
+}
+
+/// 작업의 담당 이름: 승인할 때 온 이름 → 같은 제목의 계획 작업에 리더가 붙인 이름 → "작업 N". 길면 자른다.
+fn task_role(task: &PlanTask, planned: &[PlanTask], index: usize) -> String {
+    std::iter::once(task.role.as_str())
+        .chain(
+            planned
+                .iter()
+                .filter(|p| p.title.trim() == task.title.trim())
+                .map(|p| p.role.as_str()),
+        )
+        .map(|role| one_line(role, ROLE_MAX))
+        .find(|role| !role.is_empty())
+        .unwrap_or_else(|| format!("작업 {}", index + 1))
+}
+
 fn one_line(text: &str, max: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= max {
@@ -1258,12 +1352,13 @@ fn one_line(text: &str, max: usize) -> String {
 
 pub fn planner_prompt(goal: &str) -> String {
     format!(
-        "당신은 FIT 멀티 에이전트 작업의 '계획 담당'입니다. 코드는 고치지 말고 계획만 세우세요.\n\
+        "당신은 FIT 멀티 에이전트 작업의 '리더'입니다. 코드는 고치지 말고 계획만 세우세요.\n\
          목표: {goal}\n\
          1. 저장소를 살펴보고 목표를 1~4개 작업으로 나누세요. 작업들은 서로 다른 작업자가 동시에 하므로, 작업끼리 같은 파일을 고치지 않게 나누세요.\n\
          2. 계획을 이 작업 폴더의 {PLAN_FILE} 파일에 아래 JSON 모양으로 저장하세요 (폴더가 없으면 만드세요).\n\
-         {{\"summary\": \"전체 계획 한두 문장\", \"tasks\": [{{\"title\": \"작업 제목\", \"detail\": \"무엇을 어떻게 할지\", \"files\": [\"고칠 파일 경로\"], \"doneWhen\": \"다 됐다고 볼 기준\"}}]}}\n\
-         3. 저장했으면 계획을 한두 문장으로 요약해 답하세요."
+         {{\"summary\": \"전체 계획 한두 문장\", \"tasks\": [{{\"title\": \"작업 제목\", \"role\": \"짧은 담당 이름 (예: 검색 담당)\", \"detail\": \"무엇을 어떻게 할지\", \"files\": [\"고칠 파일 경로\"], \"doneWhen\": \"다 됐다고 볼 기준\"}}]}}\n\
+         3. role은 사람이 화면에서 작업자를 알아보는 이름입니다. 하는 일을 '○○ 담당'처럼 10자 안쪽으로 붙이세요.\n\
+         4. 저장했으면 계획을 한두 문장으로 요약해 답하세요."
     )
 }
 
@@ -1278,7 +1373,7 @@ pub fn plan_review_prompt(flow: &FlowSnapshot) -> String {
     format!(
         "당신은 FIT 멀티 에이전트 작업의 '계획 검토 담당'입니다. 코드는 고치지 마세요.\n\
          목표: {}\n\
-         계획 담당이 세운 계획(JSON):\n{}\n\
+         리더가 세운 계획(JSON):\n{}\n\
          저장소를 살펴보고 이 계획의 빠진 점, 작업끼리 같은 파일을 고쳐 부딪힐 곳, 위험한 점을 짧게 지적하세요. 문제가 없으면 '문제 없음'이라고 답하세요.",
         flow.goal,
         plan_text(flow)
@@ -1293,13 +1388,14 @@ pub fn worker_prompt(goal: &str, titles: &[String], index: usize, task: &PlanTas
         .map(|(i, t)| format!("{}. {t}", i + 1))
         .collect();
     format!(
-        "당신은 FIT 멀티 에이전트 작업의 작업자입니다. 전체 목표: {goal}\n\
+        "당신은 FIT 멀티 에이전트 작업의 작업자('{}')입니다. 전체 목표: {goal}\n\
          당신의 작업 ({}번): {}\n\
          할 일: {}\n\
          고칠 파일: {}\n\
          다 됐다고 볼 기준: {}\n\
          다른 작업자가 동시에 하는 작업: {}. 그 작업들이 맡은 파일은 고치지 마세요.\n\
          다 끝나면 변경을 지금 브랜치에 커밋하고(main에 push하지 마세요), 한 일을 짧게 요약해 답하세요.",
+        task.role,
         index + 1,
         task.title,
         if task.detail.trim().is_empty() {
