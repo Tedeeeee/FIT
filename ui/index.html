@@ -134,8 +134,6 @@
     .sb-item { display: inline-flex; align-items: center; gap: 6px; }
     .sb-item .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--t3); }
     .sb-item .dot.live { background: var(--add); }
-    .sb-item b { color: var(--t2); font-weight: 600; }
-    .sb-item b.acc { color: var(--acc); }
     .sb-usage { margin-left: auto; display: flex; align-items: center; gap: 12px; min-width: 0; overflow: hidden; }
     .sb-usage .lbl { color: var(--t3); }
     .u-prov { display: inline-flex; align-items: center; gap: 8px; }
@@ -792,10 +790,9 @@
     <div id="main"></div>
   </div>
 
-  <!-- 상태 막대: 연결 상태 · 세션 요약 (오른쪽은 CLI 사용량 자리) -->
+  <!-- 상태 막대: 연결 상태 (오른쪽은 CLI 사용량 자리). 세션 개수는 사이드바·홈에 있어 여기선 뺐다 -->
   <footer class="statusbar">
     <span class="sb-item"><span id="wsDot" class="dot"></span><span id="wsText">연결 중…</span></span>
-    <span id="sbSessions" class="sb-item"></span>
     <span id="sbUsage" class="sb-usage"></span>
   </footer>
 
@@ -1929,9 +1926,6 @@
     // ================= 사이드바 =================
     function renderSidebar() {
       // 내 차례 = 확인이 필요한 세션 + 사람이 정할 차례인 흐름(계획 승인·합칠지 결정)
-      const gates = gateFlows().length;
-      const myTurn = byStatus('NEEDS_REVIEW').length + gates;
-      renderStatusbar(myTurn); // 상태 막대는 모든 프로젝트 합계
       // 메뉴 숫자는 고른 프로젝트 것만 (오른쪽 화면과 같게)
       const scopedGates = gateFlows().filter(inScope).length;
       const scopedTurn = byStatus('NEEDS_REVIEW').filter(inScope).length + scopedGates;
@@ -2097,22 +2091,6 @@
         ], `b:${project.id}:${g.name}`);
       }
       return h;
-    }
-
-    // 상태 막대 왼쪽: 세션 요약 (내 차례가 있으면 주황)
-    function renderStatusbar(needsCount) {
-      const box = $('sbSessions');
-      box.replaceChildren();
-      if (!sessions.size) return;
-      const part = (label, count, cls) => {
-        const b = el('b', cls, String(count));
-        box.append(label, ' ', b);
-      };
-      part('세션', sessions.size);
-      box.append(' · ');
-      part('작업 중', byStatus('WORKING').length);
-      box.append(' · ');
-      part('내 차례', needsCount, needsCount ? 'acc' : '');
     }
 
     // ---------- 상태 막대 오른쪽: CLI 구독 사용량 ----------
