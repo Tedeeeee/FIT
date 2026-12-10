@@ -557,6 +557,12 @@
     .c-err { color: var(--fail); font-size: 12.5px; }
     .c-row .c-err { margin-left: auto; } /* 시작 단추를 오른쪽 끝으로 */
     .c-opts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+    /* 맡기는 방식: 두 칸 토글(segmented) — 고른 칸만 밝게 */
+    .seg { display: inline-flex; height: 30px; padding: 2px; gap: 2px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel); }
+    .seg[hidden] { display: none; }
+    .seg button { padding: 0 10px; border-radius: 6px; color: var(--t3); font-size: 12.5px; white-space: nowrap; transition: background 0.12s, color 0.12s; }
+    .seg button:hover:not(:disabled):not(.on) { color: var(--t2); }
+    .seg button.on { background: var(--line-2); color: var(--text); font-weight: 600; }
     /* 오케스트레이션 역할 요약 줄 (누르면 역할 칸이 펼쳐진다) */
     .c-sum { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line-2); color: var(--t2); font-size: 12.5px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .c-sum:hover, .c-sum.on { color: var(--text); background: var(--hover); }
@@ -796,11 +802,11 @@
     <div id="composer" class="composer" aria-label="새 일 맡기기">
       <textarea id="promptInput" rows="2" placeholder="에이전트에게 맡길 일을 적어 주세요"></textarea>
       <div class="c-row">
-        <!-- 맡기는 방식: AI 하나(단일 세션) / 여럿(오케스트레이션). 오케스트레이션은 흐름을 쓸 수 있는 서버에서만 -->
-        <select id="modeSelect" title="AI 하나에게 맡길지(단일 세션), 여럿에게 나눠 맡길지(오케스트레이션)">
-          <option value="session">단일 세션</option>
-          <option value="flow">오케스트레이션</option>
-        </select>
+        <!-- 맡기는 방식: AI 하나(단일 세션) / 여럿(오케스트레이션) 두 칸 토글. 오케스트레이션은 흐름을 쓸 수 있는 서버에서만 -->
+        <div id="modeSwitch" class="seg" role="radiogroup" aria-label="맡기는 방식" hidden>
+          <button type="button" role="radio" data-mode="session" title="AI 하나에게 맡겨요">단일 세션</button>
+          <button type="button" role="radio" data-mode="flow" title="여러 AI에게 나눠 맡겨요">오케스트레이션</button>
+        </div>
         <span id="sessionOpts" class="c-opts">
           <select id="adapterSelect" title="에이전트"></select>
           <select id="modelSelect" title="모델"></select>
@@ -1186,10 +1192,11 @@
       renderLocationOptions(current, git);
       C.workspace.closest('.dd').hidden = !adapterById.get(C.adapter.value)?.terminal || !git;
       // 오케스트레이션은 git 저장소에서만
-      const flowOpt = C.mode.querySelector('option[value="flow"]');
-      flowOpt.disabled = !git;
-      flowOpt.title = git ? '' : 'git 저장소에서만 돼요';
-      C.mode.closest('.dd').title = git ? C.mode.title : '이 폴더는 git 저장소가 아니라 오케스트레이션은 쓸 수 없어요 (git 저장소에서만 돼요)';
+      const flowBtn = C.mode.querySelector('[data-mode="flow"]');
+      flowBtn.disabled = !git;
+      // 막힌 단추는 마우스를 올려도 안내가 안 뜰 수 있어 감싼 칸에도 둔다
+      flowBtn.title = C.mode.title = git ? '' : '이 폴더는 git 저장소가 아니라 오케스트레이션은 쓸 수 없어요 (git 저장소에서만 돼요)';
+      if (git) flowBtn.title = '여러 AI에게 나눠 맡겨요';
       if (!git && ui.composeMode === 'flow') { setComposeMode('session'); return; }
       C.prompt.placeholder = flow
         ? `${name ? `${name}에서 ` : ''}여러 AI에게 나눠 맡길 목표를 적어 주세요 (예: README에 설치 방법 정리하고, 빠진 테스트 추가하기)`
@@ -3579,8 +3586,12 @@
     function renderComposeMode() {
       if (ui.composeMode === 'flow' && !flowsAvailable) ui.composeMode = 'session';
       const flow = ui.composeMode === 'flow';
-      setSelectValue(C.mode, ui.composeMode);
-      C.mode.closest('.dd').hidden = !flowsAvailable;
+      C.mode.querySelectorAll('button').forEach(b => {
+        const on = b.dataset.mode === ui.composeMode;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-checked', String(on));
+      });
+      C.mode.hidden = !flowsAvailable;
       C.sessionOpts.hidden = flow;
       C.flowOpts.hidden = !flow;
       if (flow) renderFlowOpts(); else C.flowRoles.hidden = true;
@@ -3829,9 +3840,9 @@
       Object.assign(C, {
         root: $('composer'), prompt: $('promptInput'), adapter: $('adapterSelect'), model: $('modelSelect'), workspace: $('workspaceSelect'),
         error: $('composerError'), start: $('startBtn'), presets: $('presetRow'), presetAutonomy: null,
-        mode: $('modeSelect'), sessionOpts: $('sessionOpts'), flowOpts: $('flowOpts'), flowRoles: $('flowRoles')
+        mode: $('modeSwitch'), sessionOpts: $('sessionOpts'), flowOpts: $('flowOpts'), flowRoles: $('flowRoles')
       });
-      [C.mode, C.adapter, C.model, C.workspace].forEach(enhanceSelect);
+      [C.adapter, C.model, C.workspace].forEach(enhanceSelect);
       // "+ 새 워크트리"를 고르면 만들기 창을 열고, 위치는 고르기 전으로 돌려 둔다
       C.workspace.onchange = () => {
         if (C.workspace.value === '__new') {
@@ -3843,8 +3854,8 @@
         C.workspacePrev = C.workspace.value;
       };
       ui.composeMode = 'session';
-      C.mode.closest('.dd').hidden = true; // 흐름을 쓸 수 있는지 알면 보인다
-      C.mode.onchange = () => { setComposeMode(C.mode.value); C.prompt.focus(); };
+      // 흐름을 쓸 수 있는지 알면 보인다 (그때까지 hidden)
+      C.mode.querySelectorAll('button').forEach(b => { b.onclick = () => { setComposeMode(b.dataset.mode); C.prompt.focus(); }; });
       C.start.onclick = startCompose;
       C.adapter.onchange = renderModelOptions;
       C.model.onchange = () => rememberModel(C.adapter.value, C.model.value);
