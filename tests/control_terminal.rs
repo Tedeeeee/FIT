@@ -1,6 +1,7 @@
 //! 터미널 세션(M3) 테스트: 진짜 PTY로 프로그램을 띄워 출력·입력·종료 코드·취소를 확인하고,
 //! 터미널 어댑터가 세션마다 worktree를 만들어 그 안에서 실행하는지, 세션 상태가 맞게 바뀌는지, 웹소켓 접근 제어를 확인한다.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,7 +16,9 @@ use fit::control::adapter::{AgentAdapter, HookStyle, TerminalAgentAdapter, claud
 use fit::control::config::FitConfig;
 use fit::control::model::{SessionSnapshot, SessionStatus, WorkspaceKind};
 use fit::control::session_manager::{NewSession, SessionManager, noop_broadcaster};
-use fit::control::terminal::{Terminal, TerminalOutcome, TerminalRegistry, TerminalSpec};
+use fit::control::terminal::{
+    Terminal, TerminalOutcome, TerminalRegistry, TerminalSpec, is_blocked_inherited_env,
+};
 use fit::control::web::build_app_with_terminals;
 use fit::control::worktree::WorktreeManager;
 use fit::harness::event::noop_listener;
@@ -90,6 +93,70 @@ fn 종료_코드가_0이_아니면_그_코드를_알린다() {
 }
 
 #[test]
+fn 색_끄기와_부모_에이전트의_세션_표시는_물려받지_않는다() {
+    for key in [
+        "NO_COLOR",
+        "FORCE_COLOR",
+        "AI_AGENT",
+        "CLAUDECODE",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CODEX_SANDBOX",
+        "ORCA_AGENT_SESSION_ID",
+        "FIT_HOOK_URL",
+        "no_color",
+    ] {
+        assert!(is_blocked_inherited_env(key), "{key}는 넘기지 않아야 한다");
+    }
+    for key in [
+        "PATH",
+        "USERPROFILE",
+        "TERM",
+        "COLORTERM",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_CODE_GIT_BASH_PATH",
+        "CODEX_HOME",
+        "ORCAS",
+    ] {
+        assert!(!is_blocked_inherited_env(key), "{key}는 그대로 넘겨야 한다");
+    }
+}
+
+#[test]
+fn 터미널_프로그램은_막은_환경_변수를_물려받지_않고_직접_넣은_값은_받는다() {
+    // SAFETY: 이 두 변수는 이 테스트만 쓴다. std의 환경 변수 함수는 내부 잠금으로 서로 막는다.
+    unsafe {
+        std::env::set_var("CLAUDE_CODE_MESSAGING_SOCKET", "parent-socket");
+        std::env::set_var("FIT_TEST_KEEP_ENV", "kept");
+    }
+    let dir = TempDir::new().unwrap();
+    let (command, expected) = if cfg!(windows) {
+        (
+            "echo [%CLAUDE_CODE_MESSAGING_SOCKET%][%FIT_TEST_KEEP_ENV%][%FIT_HOOK_URL%]",
+            "[%CLAUDE_CODE_MESSAGING_SOCKET%][kept][http://hook]",
+        )
+    } else {
+        (
+            "echo \"[$CLAUDE_CODE_MESSAGING_SOCKET][$FIT_TEST_KEEP_ENV][$FIT_HOOK_URL]\"",
+            "[][kept][http://hook]",
+        )
+    };
+    let mut spec = spec(command, dir.path());
+    spec.env
+        .push(("FIT_HOOK_URL".to_string(), "http://hook".to_string()));
+
+    let terminal = Terminal::spawn(&spec).unwrap();
+    let outcome = wait_with_timeout(&terminal, Arc::new(AtomicBool::new(false)));
+
+    assert_eq!(outcome, TerminalOutcome::Exited(Some(0)));
+    assert!(
+        terminal.history_text().contains(expected),
+        "{:?}",
+        terminal.history_text()
+    );
+}
+
+#[test]
 fn 키_입력을_보내면_프로그램이_받아서_처리한다() {
     let dir = TempDir::new().unwrap();
     let spec = if cfg!(windows) {
@@ -154,6 +221,67 @@ fn 나중에_구독해도_지금까지의_출력과_종료_소식을_받는다()
 
     assert!(String::from_utf8_lossy(&subscription.history).contains("late-viewer"));
     assert_eq!(subscription.exited, Some(Some(0)));
+}
+
+#[test]
+fn 터미널_출력은_기록_폴더에도_남아_다시_켠_뒤에도_읽을_수_있다() {
+    let dir = TempDir::new().unwrap();
+    let records = dir.path().join("terminals");
+    let registry = TerminalRegistry::new();
+    registry.set_record_dir(records.clone());
+    let terminal =
+        Terminal::spawn(&spec("echo first-line && echo second-line", dir.path())).unwrap();
+    registry.insert("sess-rec", terminal.clone());
+    wait_with_timeout(&terminal, Arc::new(AtomicBool::new(false)));
+
+    let saved = registry.recorded("sess-rec").expect("출력 기록 파일");
+    let text = String::from_utf8_lossy(&saved);
+    assert!(
+        text.contains("first-line") && text.contains("second-line"),
+        "보관소에 넣기 전 출력까지 남긴다: {text:?}"
+    );
+    assert_eq!(saved, terminal.history_text().into_bytes());
+
+    // FIT를 다시 켠 것처럼 새 보관소
+    let restarted = TerminalRegistry::new();
+    assert!(
+        restarted.recorded("sess-rec").is_none(),
+        "기록 폴더를 정하기 전에는 없다"
+    );
+    restarted.set_record_dir(records.clone());
+    assert_eq!(restarted.recorded("sess-rec"), Some(saved));
+    assert!(
+        restarted.recorded("../sess-rec").is_none(),
+        "세션 ID가 아니면 읽지 않는다"
+    );
+
+    restarted.prune_records(&HashSet::from(["sess-other".to_string()]));
+    assert!(
+        restarted.recorded("sess-rec").is_none(),
+        "목록에 없는 세션 것은 지운다"
+    );
+}
+
+#[test]
+fn 같은_세션의_새_터미널은_옛_기록을_새로_쓰고_목록에서_빼면_지운다() {
+    let dir = TempDir::new().unwrap();
+    let registry = TerminalRegistry::new();
+    registry.set_record_dir(dir.path().join("terminals"));
+    for word in ["old-run", "new-run"] {
+        let terminal = Terminal::spawn(&spec(&format!("echo {word}"), dir.path())).unwrap();
+        registry.remove_exited("sess-again");
+        registry.insert("sess-again", terminal.clone());
+        wait_with_timeout(&terminal, Arc::new(AtomicBool::new(false)));
+    }
+
+    let text = String::from_utf8_lossy(&registry.recorded("sess-again").unwrap()).into_owned();
+    assert!(
+        text.contains("new-run") && !text.contains("old-run"),
+        "{text:?}"
+    );
+
+    registry.remove_record("sess-again");
+    assert!(registry.recorded("sess-again").is_none());
 }
 
 #[test]
@@ -397,7 +525,15 @@ fn 설정에_terminal_절이_없으면_터미널_어댑터를_만들지_않는�
 // ---- 웹소켓 접근 제어 ----
 
 async fn ws_status(uri: &str, origin: Option<&str>) -> StatusCode {
-    let app = build_app_with_terminals(Vec::new(), noop_listener(), TerminalRegistry::new());
+    ws_status_with(TerminalRegistry::new(), uri, origin).await
+}
+
+async fn ws_status_with(
+    terminals: Arc<TerminalRegistry>,
+    uri: &str,
+    origin: Option<&str>,
+) -> StatusCode {
+    let app = build_app_with_terminals(Vec::new(), noop_listener(), terminals);
     let mut request = Request::builder().uri(uri);
     if let Some(origin) = origin {
         request = request.header(header::ORIGIN, origin);
@@ -425,11 +561,41 @@ async fn 없는_세션의_터미널_웹소켓은_404를_돌려준다() {
 }
 
 #[tokio::test]
+async fn 터미널이_없어도_남겨_둔_출력이_있으면_웹소켓을_받는다() {
+    let dir = TempDir::new().unwrap();
+    let terminals = TerminalRegistry::new();
+    terminals.set_record_dir(dir.path().to_path_buf());
+    fs::write(dir.path().join("sess-saved.log"), "옛 화면").unwrap();
+
+    let status = ws_status_with(
+        terminals.clone(),
+        "/ws/terminals/sess-saved",
+        Some("http://localhost:8080"),
+    )
+    .await;
+    assert_ne!(
+        status,
+        StatusCode::NOT_FOUND,
+        "남겨 둔 화면으로 연결을 받는다"
+    );
+    assert_eq!(
+        ws_status_with(
+            terminals,
+            "/ws/terminals/sess-none",
+            Some("http://localhost:8080")
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn 웹_터미널_화면_파일을_내장해_제공한다() {
     for (uri, kind) in [
         ("/vendor/xterm.js", "javascript"),
         ("/vendor/xterm.css", "css"),
         ("/vendor/addon-fit.js", "javascript"),
+        ("/vendor/addon-webgl.js", "javascript"),
     ] {
         let app = build_app_with_terminals(Vec::new(), noop_listener(), TerminalRegistry::new());
         let response = app

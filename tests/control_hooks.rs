@@ -558,3 +558,207 @@ fn 마지막_프롬프트_뒤에_답변이_아직_없으면_이전_답변을_가
         Some("새 답변")
     );
 }
+
+// ---- 턴 도중 끊기(Esc, 허락 창에서 거절) ----
+
+/// 받은 이벤트를 모아 두는 수신기와 그 세션의 토큰.
+fn interrupt_target(registry: &HookRegistry) -> (String, Arc<Mutex<Vec<AgentEvent>>>) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let token = registry.register(
+        "s1",
+        Arc::new(move |event: &AgentEvent| sink.lock().unwrap().push(event.clone())),
+    );
+    (token, events)
+}
+
+fn append(path: &Path, text: &str) {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+}
+
+fn completed_messages(events: &Mutex<Vec<AgentEvent>>) -> Vec<String> {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TurnCompleted { final_message, .. } => Some(final_message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn claude_line(kind: &str, content: Value) -> String {
+    format!(
+        "{}\n",
+        json!({ "type": kind, "isSidechain": false, "message": { "role": kind, "content": content } })
+    )
+}
+
+#[test]
+fn claude가_턴_도중_끊었다고_기록하면_그_턴을_끝낸다() {
+    let dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(dir.path().to_path_buf());
+    let (token, events) = interrupt_target(&registry);
+    // 지난 턴에 끊은 기록은 이번 턴과 상관없다.
+    let path = transcript(
+        dir.path(),
+        &[
+            json!({ "type": "user", "message": { "content": [{ "type": "text", "text": "[Request interrupted by user]" }] } }),
+        ],
+    );
+    append(Path::new(&path), "\n");
+    let prompt = hook("UserPromptSubmit", json!({ "transcript_path": path }));
+    registry.deliver("s1", &token, &prompt).unwrap();
+    registry.check_interrupts();
+    assert!(
+        completed_messages(&events).is_empty(),
+        "턴 시작 전 기록은 보지 않는다"
+    );
+
+    // 도구 결과에 같은 글이 들어 있거나, 덜 쓴 줄이면 아직 아니다.
+    append(
+        Path::new(&path),
+        &claude_line(
+            "user",
+            json!([{ "type": "tool_result", "content": "grep: [Request interrupted by user]" }]),
+        ),
+    );
+    append(
+        Path::new(&path),
+        &claude_line(
+            "assistant",
+            json!([{ "type": "text", "text": "이야기를 쓰는 중" }]),
+        ),
+    );
+    let interrupted = claude_line(
+        "user",
+        json!([{ "type": "text", "text": "[Request interrupted by user]" }]),
+    );
+    let (head, tail) = interrupted.split_at(20);
+    append(Path::new(&path), head);
+    registry.check_interrupts();
+    assert!(completed_messages(&events).is_empty());
+
+    append(Path::new(&path), tail);
+    registry.check_interrupts();
+    registry.check_interrupts();
+    assert_eq!(
+        completed_messages(&events),
+        vec!["답하는 중에 멈췄어요 (Esc). 터미널에서 다음 지시를 기다려요."],
+        "한 번만 끝낸다"
+    );
+
+    // 다음 턴에서 허락 창을 거절한다.
+    registry.deliver("s1", &token, &prompt).unwrap();
+    append(
+        Path::new(&path),
+        &claude_line(
+            "user",
+            json!([{ "type": "text", "text": "[Request interrupted by user for tool use]" }]),
+        ),
+    );
+    registry.check_interrupts();
+    assert_eq!(
+        completed_messages(&events).last().unwrap(),
+        "도구를 쓰려다 멈췄어요 (거절 또는 Esc). 터미널에서 다음 지시를 기다려요."
+    );
+}
+
+#[test]
+fn 턴이_끝난_뒤의_끊김_기록이나_하위_에이전트의_끊김은_보지_않는다() {
+    let dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(dir.path().to_path_buf());
+    let (token, events) = interrupt_target(&registry);
+    let path = transcript(dir.path(), &[]);
+    registry
+        .deliver(
+            "s1",
+            &token,
+            &hook("UserPromptSubmit", json!({ "transcript_path": path })),
+        )
+        .unwrap();
+    let sidechain = json!({ "type": "user", "isSidechain": true,
+        "message": { "content": [{ "type": "text", "text": "[Request interrupted by user]" }] } });
+    append(Path::new(&path), &format!("{sidechain}\n"));
+    registry.check_interrupts();
+    assert!(completed_messages(&events).is_empty());
+
+    // 응답 끝 hook(답을 담은 codex 방식)으로 턴이 끝난 뒤
+    registry
+        .deliver(
+            "s1",
+            &token,
+            &hook("Stop", json!({ "last_assistant_message": "끝" })),
+        )
+        .unwrap();
+    append(
+        Path::new(&path),
+        &claude_line(
+            "user",
+            json!([{ "type": "text", "text": "[Request interrupted by user]" }]),
+        ),
+    );
+    registry.check_interrupts();
+    assert_eq!(completed_messages(&events), vec!["끝"]);
+}
+
+#[test]
+fn agy가_단계를_취소하거나_허락을_거절했다고_기록하면_그_턴을_끝낸다() {
+    let dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(dir.path().to_path_buf());
+    let (token, events) = interrupt_target(&registry);
+    let path = transcript(
+        dir.path(),
+        &[
+            json!({ "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE" }),
+        ],
+    );
+    append(Path::new(&path), "\n");
+    // agy hook은 FIT 모양으로 바뀔 때 대화 기록 경로를 함께 가져온다.
+    let prompt = fit::control::hooks::agy_to_claude(&json!({
+        "hookEventName": "PreInvocation", "invocationNum": 0, "transcriptPath": path,
+    }))
+    .unwrap();
+    assert_eq!(prompt["transcript_path"], json!(path));
+    registry.deliver("s1", &token, &prompt).unwrap();
+
+    let step = |status: &str, kind: &str, content: &str| {
+        format!(
+            "{}\n",
+            json!({ "step_index": 1, "source": "MODEL", "type": kind, "status": status, "content": content })
+        )
+    };
+    append(
+        Path::new(&path),
+        &step("DONE", "PLANNER_RESPONSE", "Step was canceled 라는 글"),
+    );
+    registry.check_interrupts();
+    assert!(completed_messages(&events).is_empty());
+    append(
+        Path::new(&path),
+        &step("CANCELED", "PLANNER_RESPONSE", "등대지기 이야기"),
+    );
+    registry.check_interrupts();
+    assert_eq!(
+        completed_messages(&events),
+        vec!["답하는 중에 멈췄어요 (Esc). 터미널에서 다음 지시를 기다려요."]
+    );
+
+    registry.deliver("s1", &token, &prompt).unwrap();
+    append(
+        Path::new(&path),
+        &format!(
+            "{}\n",
+            json!({ "step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "ERROR",
+                "error": "permission check failed for run_command: user denied permission for run_command(git log)" })
+        ),
+    );
+    registry.check_interrupts();
+    assert_eq!(
+        completed_messages(&events).last().unwrap(),
+        "도구를 쓰려다 멈췄어요 (거절 또는 Esc). 터미널에서 다음 지시를 기다려요."
+    );
+}

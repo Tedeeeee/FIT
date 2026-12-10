@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use fit::control::adapter::{AgentAdapter, TerminalAgentAdapter};
+use fit::control::diff_store::DiffStore;
 use fit::control::hooks::{AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE, AGY_HOOKS_FILE};
 use fit::control::model::{SessionSnapshot, SessionStatus, WorkspaceKind};
 use fit::control::session_manager::{NewSession, SessionManager, noop_broadcaster};
@@ -546,4 +547,99 @@ fn 이름_붙인_워크트리_정리는_변경이_있으면_거절하고_합치�
     assert!(message.contains("브랜치 merged를 정리"), "{message}");
     assert!(!plain.path.exists());
     assert!(manager.named_worktrees().unwrap().is_empty());
+}
+
+/// 원본 폴더 세션 스냅샷 (바뀐 것 저장 테스트용).
+fn original_snapshot(repo: &Path, base: &str, status: SessionStatus) -> SessionSnapshot {
+    serde_json::from_value(json!({
+        "id": "sess-diff",
+        "title": "바뀐 것 저장",
+        "adapterId": "claude",
+        "prompt": "파일 하나 만들어",
+        "status": status,
+        "autonomyLevel": "AUTO",
+        "notificationLevel": "ERRORS_AND_APPROVALS",
+        "shouldNotify": false,
+        "createdAt": "2026-12-10T00:00:00Z",
+        "updatedAt": "2026-12-10T00:00:00Z",
+        "logs": [],
+        "workspace": "ORIGINAL",
+        "workspacePath": repo,
+        "baseCommit": base,
+    }))
+    .unwrap()
+}
+
+fn file_names(diff: &fit::control::worktree_service::WorktreeDiff) -> Vec<String> {
+    let mut names: Vec<String> = diff.files.iter().map(|f| f.path.clone()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn 원본_세션이_일을_마치면_그때의_바뀐_것을_저장해_뒤에_한_커밋이_섞이지_않는다() {
+    let repo = repo();
+    let data = TempDir::new().unwrap();
+    let base = git(&repo.repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let store = DiffStore::new(data.path().join("diffs"));
+
+    store.observe(&original_snapshot(
+        &repo.repo,
+        &base,
+        SessionStatus::Working,
+    ));
+    assert!(
+        store.load("sess-diff").is_none(),
+        "일하는 동안은 저장하지 않는다"
+    );
+    fs::write(repo.repo.join("mine.txt"), "세션이 만든 파일\n").unwrap();
+    store.observe(&original_snapshot(&repo.repo, &base, SessionStatus::Unread));
+    let deadline = Instant::now() + WAIT;
+    let saved = loop {
+        if let Some(saved) = store.load("sess-diff") {
+            break saved;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "일을 마친 순간의 바뀐 것이 저장되지 않았다"
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(file_names(&saved), vec!["mine.txt"]);
+
+    // 세션이 끝난 뒤 다른 세션(또는 사람)이 같은 폴더에서 커밋한다.
+    fs::write(repo.repo.join("other.txt"), "다른 세션의 파일\n").unwrap();
+    git(&repo.repo, &["add", "other.txt"]);
+    git(&repo.repo, &["commit", "-q", "-m", "다른 세션의 커밋"]);
+    let live = WorktreeService::original_diff(&repo.repo, &base).unwrap();
+    assert_eq!(
+        file_names(&live),
+        vec!["mine.txt", "other.txt"],
+        "그때그때 계산하면 남의 커밋이 섞인다"
+    );
+    assert_eq!(
+        file_names(&store.load("sess-diff").unwrap()),
+        vec!["mine.txt"],
+        "저장해 둔 것에는 섞이지 않는다"
+    );
+
+    store.remove("sess-diff");
+    assert!(store.load("sess-diff").is_none(), "목록에서 빼면 지운다");
+}
+
+#[test]
+fn 바뀐_것은_일을_마친_순간에만_저장하고_git이_아닌_폴더는_저장하지_않는다() {
+    let repo = repo();
+    let data = TempDir::new().unwrap();
+    let base = git(&repo.repo, &["rev-parse", "HEAD"]).trim().to_string();
+    let store = DiffStore::new(data.path().join("diffs"));
+
+    // 처음 본 상태가 이미 끝난 상태면(FIT를 다시 켜서 불러온 세션 등) 마친 "순간"이 아니다.
+    store.observe(&original_snapshot(&repo.repo, &base, SessionStatus::Done));
+    // git이 아닌 폴더는 시작 커밋이 빈 값이다.
+    store.observe(&original_snapshot(&repo.repo, "", SessionStatus::Working));
+    store.observe(&original_snapshot(&repo.repo, "", SessionStatus::Unread));
+    thread::sleep(Duration::from_millis(500));
+    assert!(store.load("sess-diff").is_none());
+    assert!(!data.path().join("diffs").exists());
 }

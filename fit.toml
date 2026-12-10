@@ -24,8 +24,10 @@ worktree_dir = ""
 
 [cli.claude]
 executable = "claude"
-models = ["fable", "opus", "sonnet", "haiku"]
-default_model = ""
+# 버전을 고정한 모델 ID (화면에는 "Opus 5.5"처럼 보인다). 새 버전이 나오면 여기에 더한다.
+# 별칭(opus·sonnet·haiku·fable)은 CLI는 받지만 이 목록에 없으면 FIT가 거절한다.
+models = ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"]
+default_model = "claude-opus-5-5"
 timeout_secs = 90
 
 [cli.agy]

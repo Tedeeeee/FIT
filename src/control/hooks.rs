@@ -5,6 +5,9 @@
 //!   - 프롬프트 보냄 → 작업 중, 승인 요청·질문·입력 요청 → 확인 필요, 응답 끝 → 안 읽음(마지막 답변을 결과로).
 //! - 사용자의 개인 `~/.claude` hook은 그대로 함께 돈다 (Claude Code는 설정별 hook을 합친다).
 //! - `fit.exe hook`은 아무것도 출력하지 않고 항상 정상 종료한다. 프롬프트 제출 hook의 출력은 대화에 끼어들기 때문이다.
+//! - 사람이 턴 도중에 끊으면(Esc, 허락 창에서 거절) claude는 응답 끝 hook을 부르지 않는다. 그래서 턴이 열려 있는 동안
+//!   대화 기록 파일(`transcript_path`)에 새로 붙는 줄을 [`INTERRUPT_POLL`]마다 읽어, 끊었다는 줄
+//!   (`[Request interrupted by user…]`)이 나오면 턴을 끝낸다 ([`HookRegistry::check_interrupts`]).
 
 use std::collections::HashMap;
 use std::fs;
@@ -31,6 +34,13 @@ const FINAL_MESSAGE_LIMIT: usize = 4000;
 /// 응답 끝 hook 뒤 마지막 답변이 대화 기록에 써질 때까지 기다리는 최대 시간.
 const FINAL_MESSAGE_WAIT: Duration = Duration::from_secs(3);
 const NO_FINAL_MESSAGE: &str = "응답을 마쳤어요. 터미널에서 내용을 확인하세요.";
+/// 턴 도중 끊었는지 대화 기록을 확인하는 간격.
+pub const INTERRUPT_POLL: Duration = Duration::from_secs(1);
+/// 사람이 끊어서 끝난 턴의 결과 글.
+pub const INTERRUPTED_MESSAGE: &str =
+    "답하는 중에 멈췄어요 (Esc). 터미널에서 다음 지시를 기다려요.";
+pub const INTERRUPTED_TOOL_MESSAGE: &str =
+    "도구를 쓰려다 멈췄어요 (거절 또는 Esc). 터미널에서 다음 지시를 기다려요.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookError {
@@ -44,6 +54,88 @@ struct HookTarget {
     token: String,
     listener: Arc<dyn AgentEventListener>,
     turns: AtomicU32,
+    /// 열려 있는 턴의 대화 기록 파일과 이미 읽은 위치 (턴이 끝나면 None)
+    watch: Mutex<Option<TurnWatch>>,
+}
+
+/// 턴 도중 끊었는지 지켜보는 대화 기록 파일.
+struct TurnWatch {
+    path: PathBuf,
+    /// 여기까지는 읽었다 (턴이 시작될 때의 파일 끝에서 시작)
+    offset: u64,
+}
+
+impl TurnWatch {
+    fn at_end(path: &str) -> Self {
+        let path = PathBuf::from(path);
+        let offset = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        Self { path, offset }
+    }
+
+    /// 지난번 이후 새로 붙은 줄에서 끊었다는 줄을 찾는다. 아직 덜 쓴 마지막 줄은 다음에 읽는다.
+    fn scan(&mut self) -> Option<&'static str> {
+        let mut file = fs::File::open(&self.path).ok()?;
+        let len = file.metadata().ok()?.len();
+        if len < self.offset {
+            // 파일이 새로 써졌다
+            self.offset = 0;
+        }
+        if len == self.offset {
+            return None;
+        }
+        file.seek(SeekFrom::Start(self.offset)).ok()?;
+        let mut bytes = Vec::new();
+        file.take(len - self.offset).read_to_end(&mut bytes).ok()?;
+        let complete = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        self.offset += complete as u64;
+        String::from_utf8_lossy(&bytes[..complete])
+            .lines()
+            .find_map(interrupt_note)
+    }
+}
+
+/// 대화 기록 한 줄이 "사람이 끊었다"는 표시면 결과 글을 돌려준다 (둘 다 실측).
+/// - claude: 사람 메시지로 `[Request interrupted by user]`(답하는 중 Esc) 또는
+///   `[Request interrupted by user for tool use]`(허락 창에서 거절, 도구 도중 Esc)를 남긴다.
+///   답을 쓰기 전(생각하는 중)에 Esc를 누르면 아무것도 남기지 않고 프롬프트를 입력칸에 되돌린다 — 이때는 못 알아챈다.
+/// - agy: 끊긴 단계를 `"status": "CANCELED"`로, 허락 창에서 거절한 도구 단계를 `ERROR`(`user denied permission`)로 남긴다.
+fn interrupt_note(line: &str) -> Option<&'static str> {
+    const MARKER: &str = "[Request interrupted by user";
+    const AGY_DENIED: &str = "user denied permission";
+    if !line.contains(MARKER) && !line.contains("\"CANCELED\"") && !line.contains(AGY_DENIED) {
+        return None;
+    }
+    let entry: Value = serde_json::from_str(line).ok()?;
+    if entry["source"] == "MODEL" {
+        return match entry["status"].as_str() {
+            Some("CANCELED") if entry["type"] == "PLANNER_RESPONSE" => Some(INTERRUPTED_MESSAGE),
+            Some("CANCELED") => Some(INTERRUPTED_TOOL_MESSAGE),
+            Some("ERROR") if line.contains(AGY_DENIED) => Some(INTERRUPTED_TOOL_MESSAGE),
+            _ => None,
+        };
+    }
+    if entry["type"] != "user" || entry["isSidechain"] == true {
+        return None;
+    }
+    let content = &entry["message"]["content"];
+    let texts: Vec<&str> = match content {
+        Value::String(text) => vec![text.as_str()],
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect(),
+        _ => Vec::new(),
+    };
+    texts.iter().find_map(|text| {
+        if text.starts_with("[Request interrupted by user for tool use") {
+            Some(INTERRUPTED_TOOL_MESSAGE)
+        } else if text.starts_with(MARKER) {
+            Some(INTERRUPTED_MESSAGE)
+        } else {
+            None
+        }
+    })
 }
 
 /// 터미널 세션별 hook 수신처. 세션이 시작될 때 등록하고 끝나면 지운다.
@@ -56,11 +148,25 @@ pub struct HookRegistry {
 impl HookRegistry {
     /// `settings_dir`: 세션별 claude 설정 파일(hook 포함)을 둘 폴더.
     pub fn new(settings_dir: PathBuf) -> Arc<Self> {
-        Arc::new(Self {
+        let registry = Arc::new(Self {
             targets: Mutex::new(HashMap::new()),
             base_url: Mutex::new(None),
             settings_dir,
-        })
+        });
+        // 끊었는지 지켜보는 스레드: 보관소가 사라지면 끝난다.
+        let weak = Arc::downgrade(&registry);
+        let _ = std::thread::Builder::new()
+            .name("fit-interrupt-watch".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(INTERRUPT_POLL);
+                    let Some(registry) = weak.upgrade() else {
+                        break;
+                    };
+                    registry.check_interrupts();
+                }
+            });
+        registry
     }
 
     /// 서버가 실제로 연 주소 (`http://127.0.0.1:<포트>`). 서버를 열기 전에는 hook을 넣지 않는다.
@@ -81,6 +187,7 @@ impl HookRegistry {
                 token: token.clone(),
                 listener,
                 turns: AtomicU32::new(0),
+                watch: Mutex::new(None),
             }),
         );
         token
@@ -113,6 +220,19 @@ impl HookRegistry {
         } else {
             target.turns.load(Ordering::SeqCst)
         };
+        let transcript = payload["transcript_path"]
+            .as_str()
+            .filter(|path| !path.is_empty());
+        {
+            let mut watch = lock(&target.watch);
+            match (event_name, transcript) {
+                ("Stop" | "StopFailure", _) => *watch = None,
+                ("UserPromptSubmit", Some(path)) => *watch = Some(TurnWatch::at_end(path)),
+                // 프롬프트 hook에 경로가 없었으면 턴 도중 hook에서 알게 된 때부터 지켜본다.
+                (_, Some(path)) if watch.is_none() => *watch = Some(TurnWatch::at_end(path)),
+                _ => {}
+            }
+        }
         if event_name == "Stop"
             && let Some(final_message) = payload_final_message(payload)
         {
@@ -147,6 +267,33 @@ impl HookRegistry {
             target.listener.on_event(&event);
         }
         Ok(())
+    }
+
+    /// 턴이 열린 세션들의 대화 기록에서 사람이 끊었다는 줄을 찾아, 있으면 그 턴을 끝낸다 (안 읽음, 멈춘 까닭을 결과로).
+    /// 지켜보는 스레드가 [`INTERRUPT_POLL`]마다 부른다.
+    pub fn check_interrupts(&self) {
+        let targets: Vec<(String, Arc<HookTarget>)> = lock(&self.targets)
+            .iter()
+            .map(|(id, target)| (id.clone(), target.clone()))
+            .collect();
+        for (session_id, target) in targets {
+            let note = {
+                let mut watch = lock(&target.watch);
+                let note = watch.as_mut().and_then(TurnWatch::scan);
+                if note.is_some() {
+                    *watch = None;
+                }
+                note
+            };
+            if let Some(note) = note {
+                target.listener.on_event(&AgentEvent::TurnCompleted {
+                    session_id,
+                    final_message: note.to_string(),
+                    turn_count: target.turns.load(Ordering::SeqCst),
+                    timestamp: Utc::now(),
+                });
+            }
+        }
     }
 
     /// claude 설정 파일을 써서 그 경로를 돌려준다. 서버 주소를 아직 모르면 None (hook 없이 실행).
@@ -306,6 +453,10 @@ pub fn agy_to_claude(payload: &Value) -> Option<Value> {
     };
     if let Some(cwd) = payload["cwd"].as_str() {
         out["cwd"] = json!(cwd);
+    }
+    // 모든 agy hook에 들어 있다. FIT는 턴 도중 끊었는지 이 파일에서 찾는다 ([`HookRegistry::check_interrupts`]).
+    if let Some(transcript) = payload["transcriptPath"].as_str() {
+        out["transcript_path"] = json!(transcript);
     }
     // agy 대화 ID: FIT가 세션에 남겨 두었다가 이어 가기에서 이 대화를 연다 (`agy --conversation`).
     if let Some(conversation) = payload["conversationId"].as_str() {
