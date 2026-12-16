@@ -1132,6 +1132,10 @@ fn 작업이_멈추면_리더_조언을_받아_붙이고_사람이_따르면_조
     let advice = task(&advised, "t2").advice.clone().unwrap();
     assert_eq!(advice.action, Some(AdviceAction::Retry));
     assert_eq!(advice.note, "src/cart.txt만 고치라고 다시 시키세요");
+    assert!(
+        advised.updated_at >= advice.at,
+        "조언이 붙은 것도 흐름이 바뀐 때로 친다 (화면이 다시 그린다)"
+    );
     assert_eq!(
         task(&advised, "t1").advice,
         None,

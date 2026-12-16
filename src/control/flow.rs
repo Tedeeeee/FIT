@@ -1096,10 +1096,15 @@ impl FlowManager {
             if state.snapshot.stage.is_finished() {
                 return;
             }
-            let before = (state.snapshot.stage, state.snapshot.attention.clone());
+            let before = state.snapshot.clone();
             self.step(&mut state);
-            if (state.snapshot.stage, state.snapshot.attention.clone()) != before {
+            // 작업 상태·리더 조언·미룬 명령처럼 단계가 그대로인 변화도 "마지막으로 바뀐 때"로 친다 (화면이 이걸 보고 다시 그린다).
+            if state.snapshot != before {
                 state.snapshot.updated_at = Utc::now();
+            }
+            if (state.snapshot.stage, &state.snapshot.attention)
+                != (before.stage, &before.attention)
+            {
                 tracing::info!(
                     "흐름 {}: {:?}{}",
                     state.snapshot.id,
