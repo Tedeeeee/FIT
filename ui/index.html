@@ -358,7 +358,6 @@
     .hello h1 em { font-style: normal; color: var(--acc); }
     .hello p { margin-top: 6px; color: var(--t2); font-size: 13.5px; }
     .hgrid { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 24px; margin-top: 26px; align-items: start; }
-    .hgrid.one { grid-template-columns: minmax(0, 1fr); }
     /* 홈 세션 카드 (상황 파악): 사이드바 한 줄보다 자세하게 */
     .sec-h.tog { width: 100%; text-align: left; color: var(--t2); }
     .sec-h.tog:hover { color: var(--text); }
@@ -376,6 +375,12 @@
     .scard.unread .ttl { font-weight: 750; }
     .scard .where { flex-shrink: 1; max-width: 45%; color: var(--t3); font-family: var(--mono); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .scard .meta { color: var(--t3); font-size: 12px; }
+    /* 에이전트가 돌린 테스트 결과 (세션 카드·세션 머리 줄) */
+    .tst { display: inline-flex; align-items: center; gap: 3px; color: var(--t3); white-space: nowrap; }
+    .tst .svg { width: 12px; height: 12px; stroke-width: 2.4; }
+    .tst.ok { color: var(--add); }
+    .tst.fail { color: var(--fail); }
+    .tst .again { color: var(--t2); white-space: pre; }
     .scard .say { color: var(--t2); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .scard .say.acc { color: var(--acc); } .scard .say.fail { color: var(--fail); }
     /* 같은 폴더에서 다른 세션도 도는 중: 홈 카드 제목 줄·세션 머리 줄의 작은 꼬리표 (자세한 건 title과 기록에) */
@@ -398,6 +403,12 @@
     .mrow .ag .st { border-color: var(--bg); }
     .mrow.dim .t { color: var(--t2); }
     .mini-empty { color: var(--t3); font-size: 12px; padding: 6px 8px; }
+    /* 프로젝트 기록 (홈 왼쪽, 확인할 것 아래): [종류] 글 … 시간 / 세션 제목 */
+    .jsec { margin-top: 26px; }
+    .mrow.jrow { grid-template-columns: 40px minmax(0, 1fr) auto; }
+    div.mrow.jrow:hover { background: none; }
+    .jrow .jk { font-size: 11px; font-weight: 650; color: var(--t2); white-space: nowrap; }
+    .jrow .jk.fail { color: var(--fail); }
     /* 홈 세션 목록: 한 줄에 제목·상태·할 일 */
     .hrow { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 2px 9px; align-items: center; padding: 8px; border-radius: 8px; cursor: pointer; }
     .hrow:hover, .hrow.ctx-on { background: var(--hover); }
@@ -577,6 +588,28 @@
     .dialog h2 { font-size: 15px; font-weight: 700; }
     .dialog p { color: var(--t2); line-height: 1.6; white-space: pre-wrap; }
     .dialog .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+    /* 지시 되돌리기 창 */
+    .dialog.rb { width: min(560px, 100%); max-height: min(640px, 100%); overflow-y: auto; }
+    .rb-list { display: flex; flex-direction: column; gap: 2px; margin: 2px -8px 0; }
+    .rb-pt { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px; border-radius: 8px; text-align: left; width: 100%; }
+    .rb-pt:hover { background: var(--hover); }
+    .rb-pt .n { font-weight: 650; white-space: nowrap; }
+    .rb-pt .t { color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .rb-pt .t.none { color: var(--t3); }
+    .rb-pt .r { color: var(--t3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+    .dialog p.rb-q { color: var(--t2); margin-top: -4px; }
+    .rb-files { display: flex; flex-direction: column; gap: 1px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; max-height: 240px; overflow-y: auto; }
+    .rb-files .f { display: flex; gap: 10px; align-items: baseline; padding: 2px 0; min-width: 0; }
+    .rb-files .k { flex-shrink: 0; width: 42px; font-size: 11.5px; font-weight: 650; color: var(--t2); }
+    .rb-files .k.del { color: var(--fail); }
+    .rb-files .p { display: flex; min-width: 0; font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+    .rb-files .p .d { color: var(--t3); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .rb-files .p .fn { flex-shrink: 0; }
+    .rb-note { color: var(--t2); font-size: 12.5px; line-height: 1.6; }
+    .rb-note b { display: block; font-weight: 600; margin-bottom: 2px; }
+    .rb-note .c { font-family: var(--mono); font-size: 11.5px; color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dialog p.rb-warn { color: var(--t2); font-size: 12.5px; }
+    .dialog p.rb-err { color: var(--fail); }
     .diff-modal { width: min(1100px, 100%); height: min(760px, 100%); background: var(--bg); border: 1px solid var(--line-2); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; }
     .diff-modal .mh { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); font-weight: 650; }
     .diff-modal .mh .btn { margin-left: auto; }
@@ -916,6 +949,7 @@
       sparkle: '<path d="M12 4l1.8 4.6L18 10l-4.2 1.4L12 16l-1.8-4.6L6 10l4.2-1.4z"/>',
       play: '<path d="M8 5.5v13l10-6.5z"/>',
       archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
+      undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
       // 흐름: 하나가 여럿으로 갈라진다
       flow: '<circle cx="5" cy="12" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 12h2c2.4 0 2.6-6 5-6h3M9 12c2.4 0 2.6 6 5 6h3"/>',
       merge: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10"/><path d="M18 11c0 4.5-5 5-11 6.5"/>'
@@ -1712,6 +1746,12 @@
       if (!res.ok) throw new Error(data.error || `처리하지 못했어요 (${res.status})`);
       return data;
     }
+    async function getJson(url) {
+      const res = await fetch(url);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `불러오지 못했어요 (${res.status})`);
+      return data;
+    }
 
     async function startSession() {
       const prompt = C.prompt.value.trim();
@@ -2331,9 +2371,10 @@
       if (sub) hello.appendChild(el('p', null, sub));
 
       const grid = el('div', 'hgrid');
-      // 왼쪽: 확인할 것 (세션이 하나도 없으면 비워 둔다). 오케스트레이션의 계획 승인·합칠지 결정이 맨 위 (오래 기다린 것부터)
+      // 칸은 비어도 늘 그린다 (사용자: "없으면 없는채로 없다고 나와있으면 좋겠다") — 0과 "없어요"로 보여 준다.
+      // 왼쪽: 확인할 것. 오케스트레이션의 계획 승인·합칠지 결정이 맨 위 (오래 기다린 것부터)
       const left = el('div');
-      if (!nothing) {
+      {
         const head = el('div', 'sec-h', '확인할 것 ');
         head.appendChild(el('span', 'n', String(gates.length + check.length)));
         const box = el('div', 'scards');
@@ -2348,10 +2389,12 @@
         }
         left.append(head, box);
       }
+      // 프로젝트 기록: 이 프로젝트에서 막힌 일·멈춘 일·실패·되돌린 일 (고른 프로젝트 홈에만, 세션 화면에는 안 넣는다)
+      if (scopeProject()) left.appendChild(journalSection(scopeProject()));
 
       // 오른쪽: 지금 상태 — 돌고 있는 세션 · 돌고 있는 오케스트레이션 · 지난 세션(접어 둠) · 정리할 워크트리
       const right = el('div');
-      if (!nothing) {
+      {
         const rh = el('div', 'sec-h', '돌고 있는 세션 ');
         rh.appendChild(el('span', 'n', String(running.length)));
         const box = el('div', 'mini');
@@ -2366,8 +2409,14 @@
         activeFlows.slice(0, 4).forEach(f => fbox.appendChild(flowMiniRow(f)));
         right.append(fh, fbox);
       }
-      // 지난 세션: 터미널이 닫혔고 볼 것도 없는 세션 + 끝난 오케스트레이션 (최근 것부터)
-      if (past.length || pastFlows.length) {
+      // 지난 세션: 터미널이 닫혔고 볼 것도 없는 세션 + 끝난 오케스트레이션 (최근 것부터). 없으면 접기 없이 "없어요"
+      if (!past.length && !pastFlows.length) {
+        const ph = el('div', 'sec-h', '지난 세션 ');
+        ph.appendChild(el('span', 'n', '0'));
+        const box = el('div', 'mini');
+        box.appendChild(el('div', 'mini-empty', '없어요'));
+        right.append(ph, box);
+      } else {
         const open = ui.homePastOpen;
         const ph = button('sec-h tog', '지난 세션 ', () => { ui.homePastOpen = !ui.homePastOpen; writePref('fit.homePastOpen', ui.homePastOpen ? '1' : ''); renderMain(); });
         ph.append(el('span', 'n', String(past.length + pastFlows.length)), icon(open ? 'down' : 'right'));
@@ -2394,13 +2443,66 @@
       }
 
       grid.append(left, right);
-      // 오른쪽에 보여 줄 게 없으면 왼쪽을 넓게
-      grid.classList.toggle('one', !right.childNodes.length);
       page.appendChild(grid);
       helloBox.replaceChildren(...hello.childNodes);
       restBox.replaceChildren(...page.childNodes);
     }
 
+
+    // ---------- 프로젝트 기록 ----------
+    // GET /api/projects/{id}/journal → { entries(최근 것부터), often(같은 일이 2번 넘게, 많은 순) }
+    // 기록은 세션 일(막힘·멈춤·실패·되돌림)에서 생기므로, 그 프로젝트 세션이 바뀌었을 때만 다시 불러온다.
+    const journals = new Map(); // 프로젝트 ID → { sig, loading, data, error }
+    const JOURNAL_KIND = { BLOCKED: ['막힘', 'fail'], STOPPED: ['멈춤', ''], FAILED: ['실패', 'fail'], ROLLED_BACK: ['되돌림', ''] };
+    function journalOf(projectId) {
+      const sig = String([...sessions.values()].filter(s => s.projectId === projectId)
+        .reduce((m, s) => Math.max(m, new Date(s.updatedAt).getTime() || 0), 0));
+      const j = journals.get(projectId);
+      if (!j || (!j.loading && j.sig !== sig)) loadJournal(projectId, sig);
+      return journals.get(projectId);
+    }
+    async function loadJournal(projectId, sig) {
+      const prev = journals.get(projectId);
+      journals.set(projectId, { sig, loading: true, data: prev?.data });
+      let next;
+      try { next = { sig, data: await getJson(`/api/projects/${encodeURIComponent(projectId)}/journal`) }; }
+      catch (e) { next = { sig, data: prev?.data, error: e.message }; }
+      journals.set(projectId, next);
+      if (ui.view === 'home') renderMain();
+    }
+    function journalSection(p) {
+      const j = journalOf(p.id);
+      const entries = j?.data?.entries || [];
+      const often = j?.data?.often || [];
+      const sec = el('div', 'jsec');
+      const head = el('div', 'sec-h', '프로젝트 기록 ');
+      head.appendChild(el('span', 'n', j?.data ? String(entries.length) : ''));
+      head.title = '이 프로젝트에서 안전장치가 막은 일 · 사람이 멈춘 턴 · 실패한 세션 · 되돌린 지시';
+      const box = el('div', 'mini');
+      if (!j?.data) box.appendChild(el('div', 'mini-empty', j?.error ? `기록을 읽지 못했어요 — ${j.error}` : '불러오는 중…'));
+      else if (!entries.length) box.appendChild(el('div', 'mini-empty', '없어요'));
+      entries.slice(0, 5).forEach(e => box.appendChild(journalRow(e.kind, e.summary, ago(e.at), e.sessionTitle, e.sessionId)));
+      if (entries.length > 5) box.appendChild(el('div', 'mini-empty', `그 전 기록 ${entries.length - 5}개`));
+      sec.append(head, box);
+      // 자주 있었던 일: 같은 종류·같은 글이 여러 번 (있을 때만)
+      if (often.length) {
+        const oh = el('div', 'sec-h', '자주 있었던 일 ');
+        oh.appendChild(el('span', 'n', String(often.length)));
+        const ob = el('div', 'mini');
+        often.forEach(o => ob.appendChild(journalRow(o.kind, o.summary, `${o.count}번`, `마지막 ${agoText(o.lastAt)}`)));
+        sec.append(oh, ob);
+      }
+      return sec;
+    }
+    // 기록 한 줄: [종류] 글 … 오른쪽 / 아래 줄. 세션이 아직 목록에 있으면 눌러서 그 세션으로 간다.
+    function journalRow(kind, summary, right, sub, sessionId) {
+      const s = sessionId && sessions.get(sessionId);
+      const row = s ? button('mrow jrow', null, () => openSession(s.id)) : el('div', 'mrow jrow');
+      const [label, cls] = JOURNAL_KIND[kind] || [kind, ''];
+      row.append(el('span', `jk${cls ? ` ${cls}` : ''}`, label), el('span', 't', summary), el('span', 'r', right), el('span', 'sb', sub || ''));
+      row.title = summary;
+      return row;
+    }
 
     // 홈 오른쪽의 세션 한 줄: [에이전트] 제목 … 시간 / 상태 · 한 줄 설명. 누르면 세션 화면
     function sessionMiniRow(s, dim) {
@@ -2447,7 +2549,7 @@
       const turns = s.logs.filter(l => l.eventType === 'TurnStarted').length;
       const agent = shortAgentName(adapterById.get(s.adapterId) || { displayName: s.adapterId });
       const meta = el('div', 'meta');
-      [agent, s.model ? modelChip(s.model) : null, turns ? `${turns}턴` : null, agoText(s.updatedAt)].filter(Boolean)
+      [agent, s.model ? modelChip(s.model) : null, turns ? `${turns}턴` : null, testTag(s), agoText(s.updatedAt)].filter(Boolean)
         .forEach((part, k) => { if (k) meta.append(' · '); meta.append(part); });
       card.append(h, meta);
       let say = null;
@@ -2460,6 +2562,26 @@
       else if (s.status === 'CANCELLED' && !closedByFit(s)) say = s.attentionReason;
       if (say) card.appendChild(el('div', `say ${sayCls}`, say));
       return card;
+    }
+
+    // 에이전트가 이 세션에서 돌린 테스트 (세션 카드 · 세션 머리 줄). FIT가 따로 돌리지 않고 기록만 본다.
+    //   통과 / 실패 / 결과 모름(출력을 잘라 봐서 알 수 없음) [· 테스트 뒤에 또 고침], 고쳤는데 안 돌렸으면 "테스트 안 돌림".
+    //   파일도 안 고치고 테스트도 안 돌린 세션(질문·답만)은 아무것도 안 보인다.
+    function testTag(s) {
+      const t = s.tests;
+      if (!t || (!t.last && !t.editedAfter)) return null;
+      const last = t.last;
+      const [cls, text] = !last ? ['', '테스트 안 돌림']
+        : last.passed === true ? ['ok', '테스트 통과']
+        : last.passed === false ? ['fail', '테스트 실패'] : ['', '테스트 결과 모름'];
+      const tag = el('span', `tst${cls ? ` ${cls}` : ''}`);
+      if (cls) tag.appendChild(icon(cls === 'ok' ? 'check' : 'x'));
+      tag.append(text);
+      if (last && t.editedAfter) tag.append(el('span', 'again', ' · 테스트 뒤에 또 고침'));
+      tag.title = last
+        ? `마지막 테스트: ${last.command}\n${agoText(last.at)} · 이 세션에서 ${t.runs}번 돌림${t.editedAfter ? '\n그 뒤에 파일을 또 고쳤어요' : ''}`
+        : '파일을 고쳤는데 에이전트가 테스트를 돌리지 않았어요';
+      return tag;
     }
 
     // 정리하기 (세션 기록 없이 남은 워크트리): 남기기(브랜치에 커밋하고 폴더 정리) · 버리기(폴더와 브랜치 삭제)
@@ -2574,6 +2696,8 @@
       const branch = w?.branch || s.branch;
       if (branch) sub.append('·', el('span', 'mono', `⎇ ${branch}`));
       else if (isOriginal(s) && !sessionInGit(s)) sub.append('·', el('span', null, '이 폴더'));
+      const tests = testTag(s);
+      if (tests) sub.append('·', tests);
       sub.append('·', el('span', null, `${agoText(s.createdAt)} 시작`));
       const shared = sharedTag(s);
       if (shared) sub.append('·', shared);
@@ -2604,6 +2728,13 @@
       // 본문에 닫힘 줄(이어 가기 단추)이 보이면 여기서는 뺀다.
       const gone = terminalGone(s) || terminalEnded(s);
       if (canResume(s) && !gone) acts.appendChild(button('btn', '이어 가기', () => resumeSession(s.id), 'play'));
+      // 지시 되돌리기: git 폴더가 남아 있는 터미널 세션만. 에이전트가 일하는 중(작업 중·확인 필요)에는 막는다.
+      if (isTerminalSession(s) && sessionInGit(s) && (isOriginal(s) || w?.exists)) {
+        const rb = button('btn', '되돌리기', () => openRollback(s.id), 'undo');
+        rb.disabled = live;
+        rb.title = live ? '에이전트가 일하는 중이라 되돌릴 수 없어요. 멈춘 뒤에 해 주세요.' : '지시를 보내기 직전 모습으로 파일을 되돌려요 (커밋은 그대로)';
+        acts.appendChild(rb);
+      }
       if (w && !w.running) {
         if (w.exists) acts.appendChild(button('btn', '남기기', () => worktreeAction(s.id, 'keep'), 'keep'));
         acts.appendChild(button('btn', '버리기', () => worktreeAction(s.id, 'discard'), 'trash'));
@@ -2828,6 +2959,113 @@
       document.body.appendChild(back);
       diffCache.delete(id);
       body.appendChild(changesBody(id, false));
+    }
+
+    // ---------- 지시 되돌리기 ----------
+    // 세션 머리 줄 "되돌리기" → 지점 목록(몇 번째 지시·지시 글·시각) → 미리 보기(지울·되살릴 파일, 그사이 커밋) → 되돌리기
+    // → 결과와 "되돌리기 취소". 파일만 되돌리고 커밋은 그대로 둔다.
+    // API: GET /api/sessions/{id}/restore-points · GET …/rollback?point=N · POST …/rollback {point}
+    function openRollback(id) {
+      const api = `/api/sessions/${encodeURIComponent(id)}`;
+      const back = el('div', 'scrim');
+      const box = el('div', 'dialog rb');
+      box.setAttribute('role', 'dialog');
+      const close = () => back.remove();
+      back.closeScrim = close;
+      back.onclick = (e) => { if (e.target === back) close(); };
+      back.appendChild(box);
+      document.body.appendChild(back);
+
+      const show = (title, ...body) => box.replaceChildren(el('h2', null, title), ...body);
+      const acts = (...btns) => { const a = el('div', 'acts'); a.append(...btns.filter(Boolean)); return a; };
+      const closeBtn = (label = '닫기') => button('btn', label, close);
+      const errLine = (e) => el('p', 'rb-err', e.message);
+      const pointName = (p) => p.kind === 'BEFORE_ROLLBACK' ? '되돌리기 전 모습' : `${p.turn}번째 지시 전`;
+      // A: 그 뒤에 생겨서 지울 파일, M: 그때 내용으로 되돌릴 파일, D: 그 뒤에 지워져서 되살릴 파일
+      const fileList = (files) => {
+        const list = el('div', 'rb-files');
+        files.forEach(f => {
+          const [cls, label, tip] = f.status.startsWith('A') ? ['del', '지움', '그 뒤에 생긴 파일이라 지워요']
+            : f.status.startsWith('D') ? ['', '되살림', '그 뒤에 지워진 파일을 그때 내용으로 다시 만들어요']
+            : ['', '되돌림', '그때 내용으로 되돌려요'];
+          const row = el('div', 'f');
+          row.title = `${tip}\n${f.path}`;
+          // 길면 폴더 쪽을 줄이고 파일 이름은 남긴다
+          const dirs = f.path.split('/');
+          const file = dirs.pop();
+          const p = el('span', 'p');
+          p.append(el('span', 'd', dirs.length ? `${dirs.join('/')}/` : ''), el('span', 'fn', file));
+          row.append(el('span', `k${cls ? ` ${cls}` : ''}`, label), p);
+          list.appendChild(row);
+        });
+        return list;
+      };
+      const commitsNote = (commits) => {
+        const note = el('div', 'rb-note');
+        note.append(el('b', null, `그사이 커밋 ${commits.length}개는 그대로 남아요`));
+        commits.slice(0, 5).forEach(c => note.appendChild(el('div', 'c', c)));
+        if (commits.length > 5) note.appendChild(el('div', 'c', `… 외 ${commits.length - 5}개`));
+        return note;
+      };
+      const changed = () => { diffCache.delete(id); renderMain(); };
+
+      async function list() {
+        show('되돌리기', el('p', null, '불러오는 중…'));
+        let points;
+        try { points = (await getJson(`${api}/restore-points`)).points || []; }
+        catch (e) { return show('되돌리기', errLine(e), acts(button('btn', '다시 시도', list, 'refresh'), closeBtn())); }
+        if (!points.length) return show('되돌리기', el('p', null, '되돌릴 지점이 없어요. 지시를 보낼 때마다 그 직전 폴더 모습을 남겨요.'), acts(closeBtn()));
+        const rows = el('div', 'rb-list');
+        points.forEach(p => {
+          const row = button('rb-pt', null, () => preview(p));
+          const said = p.prompt ? el('span', 't', `“${p.prompt}”`) : el('span', 't none', p.kind === 'TURN' ? '지시 글은 안 남아요' : '');
+          row.append(el('span', 'n', pointName(p)), said, el('span', 'r', agoText(p.at)));
+          row.title = new Date(p.at).toLocaleString('ko-KR');
+          rows.appendChild(row);
+        });
+        show('어느 지시 전으로 되돌릴까요?', el('p', null, '고른 지시를 보내기 직전 모습으로 파일을 되돌려요. 커밋은 그대로 둬요.'), rows, acts(closeBtn()));
+      }
+
+      async function preview(p) {
+        const title = `${pointName(p)}으로 되돌릴까요?`;
+        show(title, el('p', null, '바뀔 파일을 보는 중…'));
+        let pv;
+        try { pv = await getJson(`${api}/rollback?point=${p.id}`); }
+        catch (e) { return show(title, errLine(e), acts(button('btn', '뒤로', list), closeBtn())); }
+        const parts = [];
+        if (p.prompt) parts.push(el('p', 'rb-q', `“${p.prompt}”`));
+        parts.push(pv.files.length ? fileList(pv.files) : el('p', null, '그 뒤로 바뀐 파일이 없어요.'));
+        if (pv.commitsSince.length) parts.push(commitsNote(pv.commitsSince));
+        if (pv.sharedFolder) parts.push(el('p', 'rb-warn', '원본 폴더에서 일한 세션이라 다른 세션·사람의 변경도 섞일 수 있어요.'));
+        const ok = button('btn danger-fill', pv.files.length ? `파일 ${pv.files.length}개 되돌리기` : '되돌리기', () => run(p, title));
+        ok.disabled = !pv.files.length;
+        show(title, ...parts, acts(button('btn', '뒤로', list), ok));
+      }
+
+      async function run(p, title) {
+        show(title, el('p', null, '되돌리는 중…'));
+        let r;
+        try { r = await postJson(`${api}/rollback`, 'POST', { point: p.id }); }
+        catch (e) { return show(title, errLine(e), acts(button('btn', '뒤로', () => preview(p)), closeBtn())); }
+        changed();
+        const parts = [el('p', null, `파일 ${r.restored.length}개를 ${pointName(r.point)} 모습으로 되돌렸어요.`)];
+        if (r.restored.length) parts.push(fileList(r.restored));
+        if (r.commitsSince.length) parts.push(commitsNote(r.commitsSince));
+        const undo = button('btn', '되돌리기 취소', () => cancelRun(r.undoPoint), 'undo');
+        undo.title = '되돌리기 바로 전 모습으로 다시 돌려놓아요';
+        show('되돌렸어요', ...parts, acts(undo, closeBtn()));
+      }
+
+      async function cancelRun(undoPoint) {
+        show('되돌리기 취소', el('p', null, '돌려놓는 중…'));
+        let r;
+        try { r = await postJson(`${api}/rollback`, 'POST', { point: undoPoint.id }); }
+        catch (e) { return show('되돌리기 취소', errLine(e), acts(button('btn', '다시 시도', () => cancelRun(undoPoint), 'refresh'), closeBtn())); }
+        changed();
+        show('되돌리기를 취소했어요', el('p', null, `파일 ${r.restored.length}개를 되돌리기 전 모습으로 돌려놨어요.`), acts(closeBtn()));
+      }
+
+      list();
     }
 
     // ================= 멀티 에이전트 흐름 =================
