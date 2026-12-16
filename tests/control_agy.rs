@@ -167,6 +167,29 @@ fn agy_도구가_실패하면_실패_hook으로_바꿔_실패_기록이_된다()
 }
 
 #[test]
+fn agy_테스트_명령은_결과_글로_통과_실패를_본다() {
+    let test_call = json!({ "id": "c2", "name": "run_command", "args": { "CommandLine": "npm test 2>&1 | Select-Object -Last 5" } });
+    let piped = agy_to_claude(&json!({
+        "hookEventName": "PostToolUse",
+        "toolCall": test_call,
+        "error": "",
+        "result": "Command exited with code 0.\n\nCommand output:\nTests:       1 failed, 2 passed, 3 total",
+    }))
+    .unwrap();
+    assert_eq!(piped["hook_event_name"], "PostToolUse");
+    match map_hook("s1", &piped, 1) {
+        Some(AgentEvent::ToolExecuted {
+            test: Some(run), ..
+        }) => assert_eq!(
+            run.passed,
+            Some(false),
+            "종료 코드는 0이지만 출력에 실패가 보인다"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn 턴_끝에는_대화_기록의_마지막_답을_담는다() {
     let dir = TempDir::new().unwrap();
     let transcript = dir.path().join("transcript_full.jsonl");

@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use super::adapter::{AdapterRun, AgentAdapter, WorkspaceInfo};
 use super::model::{
-    AutonomyLevel, NotificationLevel, SessionLogEntry, SessionSnapshot, SessionStatus,
-    WorkspaceKind,
+    AutonomyLevel, NotificationLevel, SessionLogEntry, SessionSnapshot, SessionStatus, TestRecord,
+    TestReport, WorkspaceKind,
 };
 use super::state_machine;
 use crate::harness::agent_loop::{AgentLoopResult, LoopStatus};
@@ -542,7 +542,11 @@ struct SessionState {
     branch: Option<String>,
     base_commit: Option<String>,
     conversation_id: Option<String>,
+    tests: TestReport,
 }
+
+/// 파일을 고치는 도구 (테스트 뒤에 또 고쳤는지 볼 때). agy 파일 도구는 hook에서 `Write`로 바뀌어 온다.
+const FILE_WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch"];
 
 impl ManagedSession {
     #[allow(clippy::too_many_arguments)] // 세션 하나를 만드는 데 필요한 값을 그대로 받는 내부 생성자
@@ -583,6 +587,7 @@ impl ManagedSession {
                 branch: None,
                 base_commit: None,
                 conversation_id: None,
+                tests: TestReport::default(),
             }),
         }
     }
@@ -632,6 +637,7 @@ impl ManagedSession {
                 branch: saved.branch,
                 base_commit: saved.base_commit,
                 conversation_id: saved.conversation_id,
+                tests: saved.tests,
             }),
         }
     }
@@ -700,6 +706,7 @@ impl ManagedSession {
             base_commit: state.base_commit.clone(),
             conversation_id: state.conversation_id.clone(),
             running: self.running.load(Ordering::SeqCst),
+            tests: state.tests.clone(),
         }
     }
 
@@ -732,6 +739,26 @@ impl ManagedSession {
             AgentEvent::TurnCompleted { final_message, .. } => {
                 state.final_message = Some(final_message.clone())
             }
+            AgentEvent::ToolExecuted {
+                test: Some(run),
+                timestamp,
+                ..
+            } => {
+                state.tests = TestReport {
+                    last: Some(TestRecord {
+                        command: run.command.clone(),
+                        passed: run.passed,
+                        at: *timestamp,
+                    }),
+                    runs: state.tests.runs + 1,
+                    edited_after: false,
+                };
+            }
+            AgentEvent::ToolExecuted {
+                tool_name,
+                is_error: false,
+                ..
+            } if FILE_WRITE_TOOLS.contains(&tool_name.as_str()) => state.tests.edited_after = true,
             _ => {}
         }
         self.snapshot_of(&state)

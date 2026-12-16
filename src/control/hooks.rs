@@ -18,14 +18,16 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use chrono::Utc;
+use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use super::guard;
 use super::model::SessionStatus;
-use crate::harness::event::{AgentEvent, AgentEventListener};
+use crate::harness::event::{AgentEvent, AgentEventListener, TestRun};
 
 /// FIT 서버에 hook을 보낼 때 쓰는 헤더 이름.
 pub const TOKEN_HEADER: &str = "x-fit-hook-token";
@@ -485,11 +487,13 @@ pub fn agy_to_claude(payload: &Value) -> Option<Value> {
                 "error": error,
                 "is_interrupt": false,
             }),
+            // 결과 글은 테스트 출력의 실패 표시를 보는 데 쓴다.
             None => json!({
                 "hook_event_name": "PostToolUse",
                 "tool_name": tool_name,
                 "tool_input": tool_input,
                 "tool_use_id": payload["toolCall"]["id"],
+                "tool_response": payload["result"],
             }),
         },
         "PreToolUse" => json!({
@@ -677,18 +681,42 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
         timestamp,
     };
     // 도구 하나가 끝났다는 소식 (성공·실패·차단)
-    let executed = |output: String, is_error: bool| AgentEvent::ToolExecuted {
-        session_id: session_id.clone(),
-        tool_call_id: payload["tool_use_id"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
-        tool_name: tool.to_string(),
-        output,
-        is_error,
-        duration_ms: 0,
-        call_key: Some(tool_call_key(tool, input)),
-        timestamp,
+    let executed =
+        |output: String, is_error: bool, test: Option<TestRun>| AgentEvent::ToolExecuted {
+            session_id: session_id.clone(),
+            tool_call_id: payload["tool_use_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            tool_name: tool.to_string(),
+            output,
+            is_error,
+            duration_ms: 0,
+            call_key: Some(tool_call_key(tool, input)),
+            test,
+            timestamp,
+        };
+    // 테스트 명령이었으면 그 결과: 출력에 실패가 보이면 실패, 종료 코드가 테스트 것이면 그대로,
+    // 아니면(`| tail`로 가려짐) 출력에 통과 표시가 있을 때만 통과, 없으면 모름.
+    let test_run = |exit_ok: bool| {
+        let command = input["command"].as_str().filter(|_| tool == "Bash")?;
+        let exit = guard::test_command(command)?;
+        let output = format!(
+            "{}\n{}",
+            response_text(payload),
+            payload["error"].as_str().unwrap_or_default()
+        );
+        let passed = if test_output_failed(&output) {
+            Some(false)
+        } else if exit == guard::TestExit::Counts {
+            Some(exit_ok)
+        } else {
+            test_output_passed(&output).then_some(true)
+        };
+        Some(TestRun {
+            command: tool_brief(input),
+            passed,
+        })
     };
     match payload["hook_event_name"].as_str()? {
         "UserPromptSubmit" => Some(AgentEvent::TurnStarted {
@@ -706,9 +734,25 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
                 payload["fit_reason"].as_str().unwrap_or("안전장치 규칙")
             ),
             true,
+            None,
         )),
-        "PostToolUse" => Some(executed(tool_brief(input), false)),
-        "PostToolUseFailure" => Some(executed(failure_brief(input, payload), true)),
+        // 종료 코드가 0이어도(`cargo test | tail`) 출력에 실패가 보이면 테스트 실패로 본다.
+        "PostToolUse" => {
+            let test = test_run(true);
+            let output = match test.as_ref().map(|t| t.passed) {
+                Some(Some(false)) => format!("{} — 테스트 실패", tool_brief(input)),
+                Some(None) => format!("{} — 테스트 결과 모름", tool_brief(input)),
+                _ => tool_brief(input),
+            };
+            let failed = test.as_ref().is_some_and(|t| t.passed == Some(false));
+            Some(executed(output, failed, test))
+        }
+        // 사람이 끊은 테스트는 돌렸다고 치지 않는다.
+        "PostToolUseFailure" => {
+            let interrupted = payload["is_interrupt"].as_bool() == Some(true);
+            let test = test_run(false).filter(|_| !interrupted);
+            Some(executed(failure_brief(input, payload), true, test))
+        }
         // 선택지 질문은 PreToolUse에서 질문 내용으로 이미 알렸다.
         "PermissionRequest" if tool == "AskUserQuestion" => None,
         "PermissionRequest" => Some(needs_for_tool(format!(
@@ -766,6 +810,46 @@ fn tool_brief(input: &Value) -> String {
     .find_map(|key| input[*key].as_str())
     .map(|text| abbreviate(text.lines().next().unwrap_or_default(), 160))
     .unwrap_or_default()
+}
+
+/// 도구 결과 글 (claude `tool_response`의 `stdout`·`stderr`, agy는 `result` 글 그대로).
+fn response_text(payload: &Value) -> String {
+    match &payload["tool_response"] {
+        Value::String(text) => text.clone(),
+        Value::Object(fields) => ["stdout", "stderr", "output", "result"]
+            .iter()
+            .filter_map(|key| fields.get(*key).and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// 테스트 출력에 실패가 보이는지. 흔한 테스트 도구의 실패 표시만 본다:
+/// `FAILED`(cargo·pytest·unittest·gradle), 줄 앞 `FAIL`(go·jest·vitest), `1 failed`·`2 failing`(jest·pytest·mocha),
+/// `Failed!`(dotnet), `BUILD FAILURE`(maven), `could not compile`(cargo 컴파일 오류),
+/// `ℹ fail 1`·`# fail 1`·`not ok 1`(node 기본 테스트·TAP). `0 failed`·`fail 0`은 실패가 아니다.
+pub fn test_output_failed(output: &str) -> bool {
+    static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?m)\bFAILED\b|^\s*(?:--- )?FAIL\b|(?i:\b[1-9]\d* (?:failed|failing)\b)|Failed!|BUILD FAILURE|could not compile|^\s*(?:ℹ |# )?fail [1-9]|^\s*not ok \d",
+        )
+        .expect("테스트 실패 표시 정규식")
+    });
+    FAILURE.is_match(output)
+}
+
+/// 테스트 출력에 통과 표시가 보이는지 (실패 표시는 [`test_output_failed`]로 먼저 본다):
+/// `test result: ok`(cargo), `5 passed`(pytest·jest·vitest), 줄 앞 `ok`(go·TAP), `ℹ pass 1`(node), `3 passing`(mocha),
+/// `Passed!`(dotnet), `BUILD SUCCESS`(maven·gradle), 줄 앞 `OK`(unittest).
+pub fn test_output_passed(output: &str) -> bool {
+    static PASS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?m)test result: ok\b|\b[1-9]\d* (?:passed|passing)\b|^ok\s|^\s*(?:ℹ |# )?pass [1-9]|Passed!|BUILD SUCCESS|^OK(?:\s|$)",
+        )
+        .expect("테스트 통과 표시 정규식")
+    });
+    PASS.is_match(output)
 }
 
 /// 실패한 도구 한 줄: 무엇을 하다가(`tool_brief`) 왜 실패했는지(오류 첫 줄, 예: `Exit code 1`).

@@ -201,6 +201,12 @@ sequenceDiagram
   - claude: 사람 메시지 `[Request interrupted by user]` · `[Request interrupted by user for tool use]`
   - agy: 단계의 `"status": "CANCELED"`, 거절한 도구 단계의 `ERROR`(`user denied permission`)
   - 대화 기록에 안 남는 것: claude에서 답을 쓰기 전(생각하는 중)이나 프롬프트 hook이 도는 중에 Esc — claude가 hook도 기록도 남기지 않고 프롬프트를 입력칸에 되돌린다(1분이 지나도 `idle_prompt` 알림도 안 옴, 실제 확인).
+- **테스트 결과** (세션의 `tests`, 사용자 결정: FIT가 따로 돌리지 않고 **에이전트가 돌린 것을 기록**): 도구 끝 hook의 Bash 명령이 테스트 명령(`guard::test_command` — `cargo test`·`npm test`·`npm run test:*`·`pytest`·`python -m pytest/unittest`·`go test`·`dotnet test`·`mvn test/verify`·`gradle test/check`·`jest`·`vitest`·`mocha`)이면 결과를 도구 이벤트(`ToolExecuted::test`)에 담는다.
+  - 판단 순서: ① 출력(claude `tool_response.stdout/stderr`, agy `result`, 실패면 `error`)에 실패 표시(`FAILED`, 줄 앞 `FAIL`, `1 failed`, `2 failing`, `Failed!`, `BUILD FAILURE`, `could not compile`, `ℹ fail 1`, `not ok 1`)가 보이면 **실패** ② 종료 코드가 테스트 것이면(테스트가 마지막이거나 뒤에 `&&`만) 그대로 ③ 뒤의 `|`·`;`·`||`가 종료 코드를 가리면 출력에 통과 표시(`test result: ok`, `5 passed`, 줄 앞 `ok`, `ℹ pass 1`, `Passed!`, `BUILD SUCCESS` …)가 있을 때만 **통과**, 없으면 **모름**(`passed: null`, 기록 "— 테스트 결과 모름"). 사람이 끊은 테스트(`is_interrupt`)는 안 돌린 것으로 친다.
+  - 세션 `tests` = `{ last: { command, passed: true|false|null, at } | null, runs, editedAfter }`. 테스트가 오면 `last`를 바꾸고 `editedAfter = false`, 그 뒤 파일 도구(`Write`·`Edit`·`MultiEdit`·`NotebookEdit`·`apply_patch`, agy 파일 도구는 `Write`로 옴)가 성공하면 `editedAfter = true`. 세션 기록 파일에도 남는다.
+  - 화면: `last` 없음 + `editedAfter` → "테스트 안 돌림", `last`가 있으면 통과·실패·모름, `editedAfter`면 "테스트 뒤에 또 고침". 파일을 안 고친 세션(질문·답만)은 아무것도 안 보인다.
+  - 한계: Bash로 파일을 고친 것(`sed -i`, `cat > f`)은 "또 고침"으로 안 센다. 사람이 터미널에서 직접 돌린 테스트는 모른다.
+  - 실제 확인(2026-12-16, 일부러 실패하는 `node --test` 저장소): claude haiku `npm test 2>&1 | tail -40` → "— 테스트 실패"(종료 코드 0인데 출력으로) → Edit → `npm test` 통과(`runs: 2`, `editedAfter: false`). agy `npm test` → "실패: Exit code 1" → 고침 → 통과, 다음 턴에 주석만 넣게 하니 `editedAfter: true`.
 - **Esc 키**: 세션이 `작업 중`일 때 사람이 FIT 터미널에서 Esc를 누르면(키 입력이 `\x1b` 하나 — 방향키·Alt 조합은 뒤에 글자가 붙어 다르다) 그 턴을 바로 `안 읽음`으로 끝낸다(결과 글 "Esc로 멈췄어요. 터미널에서 다음 지시를 기다려요.", `HookRegistry::escape_pressed`). 위 대화 기록 감시보다 먼저 알고, 같은 턴을 두 번 끝내지 않게 감시를 닫는다.
   - Esc가 메뉴만 닫고 CLI가 계속 일했다면 다음 hook(도구 끝 → `작업 중`, 응답 끝 → 진짜 답으로 `안 읽음`)이 다시 맞춘다.
   - `확인 필요`(허락 창·질문 창)에서의 Esc는 건드리지 않는다 — claude가 대화 기록에 끊김 줄을 남겨 위 감시가 잡는다(질문 창 Esc 실제 확인).

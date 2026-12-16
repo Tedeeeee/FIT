@@ -46,6 +46,8 @@ pub enum AgentEvent {
         /// 어떤 호출이었는지 (도구 이름 + 입력으로 만든 키, CLI hook에서 온 것만).
         /// 허락을 기다리던 바로 그 호출이 끝났는지 가려낼 때 쓴다 (`NeedsUserInput::waiting_tool`과 비교).
         call_key: Option<String>,
+        /// 이 호출이 테스트 명령이었으면 그 결과 (CLI hook에서 본 것만).
+        test: Option<TestRun>,
         timestamp: Timestamp,
     },
     NeedsUserInput {
@@ -68,6 +70,14 @@ pub enum AgentEvent {
         reason: String,
         timestamp: Timestamp,
     },
+}
+
+/// 에이전트가 돌린 테스트 명령 하나의 결과.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestRun {
+    pub command: String,
+    /// 통과면 true, 실패면 false. 모르면 None (출력을 잘라 봐서 종료 코드도 실패·통과 표시도 없을 때).
+    pub passed: Option<bool>,
 }
 
 impl AgentEvent {

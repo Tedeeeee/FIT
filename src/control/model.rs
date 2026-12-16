@@ -122,4 +122,28 @@ pub struct SessionSnapshot {
     /// 저장 기록에서 다시 불러온 세션은 늘 false (FIT와 함께 꺼졌다).
     #[serde(default)]
     pub running: bool,
+    /// 에이전트가 이 세션에서 돌린 테스트 (세션 카드의 테스트 결과).
+    #[serde(default)]
+    pub tests: TestReport,
+}
+
+/// 에이전트가 세션에서 돌린 테스트 요약. FIT가 테스트를 따로 돌리지 않고, 에이전트가 돌린 명령을 기록만 한다.
+/// - `last`가 없으면 테스트를 안 돌렸다. `edited_after`면 마지막 테스트 뒤에(안 돌렸으면 처음부터) 파일을 고쳤다.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestReport {
+    pub last: Option<TestRecord>,
+    /// 이 세션에서 테스트 명령을 돌린 횟수
+    pub runs: u32,
+    pub edited_after: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestRecord {
+    /// 돌린 명령 (첫 줄, 길면 줄임)
+    pub command: String,
+    /// 통과 true, 실패 false, 모름 None (`cargo test | tail -5`처럼 출력을 잘라 봐서 종료 코드도 실패·통과 표시도 없을 때)
+    pub passed: Option<bool>,
+    pub at: Timestamp,
 }

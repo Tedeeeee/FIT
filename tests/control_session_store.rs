@@ -534,6 +534,7 @@ fn saved_snapshot(id: &str, status: SessionStatus) -> SessionSnapshot {
         base_commit: None,
         conversation_id: None,
         running: false,
+        tests: Default::default(),
     }
 }
 

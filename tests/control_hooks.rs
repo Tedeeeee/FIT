@@ -12,14 +12,15 @@ use axum::http::{Request, StatusCode};
 use fit::control::adapter::{AdapterRun, AgentAdapter};
 use fit::control::hooks::{
     ESCAPE_MESSAGE, HookError, HookRegistry, TOKEN_HEADER, claude_hook_settings, forward_hook,
-    is_escape_key, last_assistant_text, map_hook, tool_call_key,
+    is_escape_key, last_assistant_text, map_hook, test_output_failed, test_output_passed,
+    tool_call_key,
 };
 use fit::control::model::{SessionSnapshot, SessionStatus};
 use fit::control::session_manager::{NewSession, SessionManager, noop_broadcaster};
 use fit::control::terminal::TerminalRegistry;
 use fit::control::web::build_app_full;
 use fit::harness::agent_loop::{AgentLoopResult, LoopStatus};
-use fit::harness::event::{AgentEvent, noop_listener};
+use fit::harness::event::{AgentEvent, TestRun, noop_listener};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -183,6 +184,140 @@ fn 도구가_실패하면_실패_이유를_담은_오류_도구_이벤트가_된
     match map_hook("s1", &interrupted, 1) {
         Some(AgentEvent::ToolExecuted { output, .. }) => assert_eq!(output, "sleep 60 — 중단됨"),
         other => panic!("{other:?}"),
+    }
+}
+
+fn test_of(payload: &Value) -> (Option<TestRun>, bool, String) {
+    match map_hook("s1", payload, 1) {
+        Some(AgentEvent::ToolExecuted {
+            test,
+            is_error,
+            output,
+            ..
+        }) => (test, is_error, output),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn 테스트_명령이_끝나면_통과_실패를_도구_이벤트에_담는다() {
+    let bash = |event: &str, command: &str, extra: Value| {
+        let mut payload = hook(
+            event,
+            json!({ "tool_name": "Bash", "tool_input": { "command": command } }),
+        );
+        for (key, value) in extra.as_object().unwrap() {
+            payload[key] = value.clone();
+        }
+        payload
+    };
+    let passed = bash(
+        "PostToolUse",
+        "cargo test",
+        json!({ "tool_response": { "stdout": "test result: ok. 5 passed; 0 failed", "stderr": "" } }),
+    );
+    let (test, is_error, _) = test_of(&passed);
+    assert_eq!(
+        test,
+        Some(TestRun {
+            command: "cargo test".into(),
+            passed: Some(true)
+        })
+    );
+    assert!(!is_error);
+    let quiet = bash("PostToolUse", "cd shop && npm test", json!({}));
+    assert_eq!(
+        test_of(&quiet).0.unwrap().passed,
+        Some(true),
+        "종료 코드가 테스트 것이면 출력이 없어도 통과"
+    );
+
+    // `| tail`로 종료 코드가 0이어도 출력에 실패가 보이면 실패
+    let piped = bash(
+        "PostToolUse",
+        "cargo test 2>&1 | tail -5",
+        json!({ "tool_response": { "stdout": "test result: FAILED. 4 passed; 1 failed", "stderr": "" } }),
+    );
+    let (test, is_error, output) = test_of(&piped);
+    assert_eq!(test.unwrap().passed, Some(false));
+    assert!(is_error);
+    assert_eq!(output, "cargo test 2>&1 | tail -5 — 테스트 실패");
+
+    // 종료 코드가 가려졌는데 잘린 출력에 실패도 통과도 안 보이면 모름
+    let cut = bash(
+        "PostToolUse",
+        "npm test 2>&1 | tail -3",
+        json!({ "tool_response": { "stdout": "    expected: 5,\n    operator: 'strictEqual'\n  }", "stderr": "" } }),
+    );
+    let (test, is_error, output) = test_of(&cut);
+    assert_eq!(test.unwrap().passed, None);
+    assert!(!is_error);
+    assert_eq!(output, "npm test 2>&1 | tail -3 — 테스트 결과 모름");
+    let cut_pass = bash(
+        "PostToolUse",
+        "npm test 2>&1 | tail -3",
+        json!({ "tool_response": { "stdout": "ℹ tests 1\nℹ pass 1\nℹ fail 0", "stderr": "" } }),
+    );
+    assert_eq!(test_of(&cut_pass).0.unwrap().passed, Some(true));
+
+    let failed = bash(
+        "PostToolUseFailure",
+        "npm test",
+        json!({ "error": "Exit code 1", "is_interrupt": false }),
+    );
+    assert_eq!(test_of(&failed).0.unwrap().passed, Some(false));
+
+    let interrupted = bash(
+        "PostToolUseFailure",
+        "pytest",
+        json!({ "error": "", "is_interrupt": true }),
+    );
+    assert_eq!(
+        test_of(&interrupted).0,
+        None,
+        "사람이 끊은 테스트는 안 돌린 것"
+    );
+
+    let build = bash("PostToolUse", "cargo build", json!({}));
+    assert_eq!(test_of(&build).0, None, "빌드는 테스트가 아니다");
+    let write = hook(
+        "PostToolUse",
+        json!({ "tool_name": "Write", "tool_input": { "file_path": "a.rs" } }),
+    );
+    assert_eq!(test_of(&write).0, None);
+}
+
+#[test]
+fn 테스트_출력의_실패_표시를_알아본다() {
+    for failed in [
+        "test result: FAILED. 4 passed; 1 failed",
+        "error: could not compile `shop` (lib test) due to 2 previous errors",
+        "FAILED tests/test_a.py::test_x - assert 1 == 2\n==== 1 failed, 3 passed in 0.2s ====",
+        "--- FAIL: TestAdd (0.00s)\nFAIL\tshop/calc\t0.01s",
+        " FAIL  src/a.test.ts > adds",
+        "Tests:       1 failed, 4 passed, 5 total",
+        "  2 failing",
+        "Failed!  - Failed:     1, Passed:     4",
+        "[INFO] BUILD FAILURE",
+        "BUILD FAILED in 3s",
+        "ℹ tests 1\nℹ pass 0\nℹ fail 1",
+        "not ok 1 - adds\n# fail 1",
+    ] {
+        assert!(test_output_failed(failed), "{failed}");
+    }
+    for passed in [
+        "test result: ok. 5 passed; 0 failed; 0 ignored",
+        "==== 3 passed in 0.12s ====",
+        "ok  \tshop/calc\t0.01s",
+        "Tests:       5 passed, 5 total",
+        "Passed!  - Failed:     0, Passed:     5",
+        "BUILD SUCCESSFUL in 2s",
+        "ℹ tests 1\nℹ pass 1\nℹ fail 0",
+        "ok 1 - adds\n# fail 0",
+        "",
+    ] {
+        assert!(!test_output_failed(passed), "{passed}");
+        assert_eq!(test_output_passed(passed), !passed.is_empty(), "{passed}");
     }
 }
 

@@ -488,6 +488,7 @@ impl Conn<'_> {
                         is_error: status == "failed",
                         duration_ms: 0,
                         call_key: None,
+                        test: None,
                         timestamp: Utc::now(),
                     });
                 }

@@ -788,6 +788,71 @@ fn is_auto_allowed(words: &[String]) -> bool {
     }
 }
 
+/// 명령 전체의 종료 코드가 테스트의 종료 코드인지.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestExit {
+    /// 테스트가 마지막이거나 뒤에 `&&`로만 이어진다 (`cargo test`, `cd x && npm test`).
+    Counts,
+    /// 뒤의 명령이 종료 코드를 가린다 (`cargo test | tail`, `npm test; echo`, `pytest || true`).
+    Hidden,
+}
+
+/// 테스트를 돌리는 명령이면 그 종료 코드를 믿을 수 있는지. 테스트가 아니면 None.
+pub fn test_command(command: &str) -> Option<TestExit> {
+    let parts = split_with_operators(command);
+    let last_test = parts
+        .iter()
+        .rposition(|(segment, _)| is_test_segment(segment))?;
+    let counts = parts[last_test..]
+        .iter()
+        .all(|(_, operator)| matches!(*operator, "&&" | ""));
+    Some(if counts {
+        TestExit::Counts
+    } else {
+        TestExit::Hidden
+    })
+}
+
+/// 테스트를 돌리는 명령인지 (`&&`·`|`로 이은 명령 중 하나라도). 빌드·검사(`cargo build`, `clippy`)는 테스트가 아니다.
+pub fn is_test_command(command: &str) -> bool {
+    test_command(command).is_some()
+}
+
+fn is_test_segment(segment: &str) -> bool {
+    let words = strip_command_prefix(command_words(segment).0);
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let program = Path::new(first)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    // 옵션(`-q`, `+nightly`)을 건너뛴 하위 명령
+    let mut plain = args.iter().copied().filter(|a| !a.starts_with(['-', '+']));
+    let (sub, next) = (
+        plain.next().unwrap_or_default(),
+        plain.next().unwrap_or_default(),
+    );
+    match program.as_str() {
+        "cargo" => matches!(sub, "test" | "t" | "nextest"),
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            matches!(sub, "test" | "t" | "jest" | "vitest" | "mocha")
+                || (sub == "run" && next.starts_with("test"))
+        }
+        "npx" | "pnpx" | "bunx" => matches!(sub, "jest" | "vitest" | "mocha"),
+        "jest" | "vitest" | "mocha" | "pytest" => true,
+        "go" => sub == "test",
+        "python" | "python3" | "py" => args
+            .windows(2)
+            .any(|w| w[0] == "-m" && matches!(w[1], "pytest" | "unittest")),
+        "dotnet" => sub == "test",
+        "mvn" | "mvnw" => matches!(sub, "test" | "verify"),
+        "gradle" | "gradlew" => matches!(sub, "test" | "check"),
+        _ => false,
+    }
+}
+
 /// Bash 명령 검사: 비밀 파일 언급, 위험한 git push.
 pub fn check_command(command: &str) -> Option<String> {
     for segment in split_commands(command) {
@@ -938,12 +1003,29 @@ pub fn is_within(path: &Path, root: &Path) -> bool {
     !root.is_empty() && path.len() >= root.len() && path[..root.len()] == root[..]
 }
 
-/// `&&`, `||`, `;`, `|`, 줄바꿈으로 명령을 나눈다 (따옴표 안은 나누지 않는다).
+/// `&&`, `||`, `;`, `|`, `&`, 줄바꿈으로 명령을 나눈다 (따옴표 안은 나누지 않는다).
 fn split_commands(command: &str) -> Vec<String> {
-    let mut parts = Vec::new();
+    split_with_operators(command)
+        .into_iter()
+        .map(|(segment, _)| segment)
+        .collect()
+}
+
+/// [`split_commands`]처럼 나누고, 토막마다 뒤에 온 이음 기호를 같이 돌려준다 (마지막은 `""`).
+/// 내보내기의 `2>&1`·`>&2`·`&>`·`>|`는 이음 기호가 아니다.
+fn split_with_operators(command: &str) -> Vec<(String, &'static str)> {
+    let mut parts: Vec<(String, &'static str)> = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
-    for c in command.chars() {
+    let mut chars = command.chars().peekable();
+    // 빈 토막(`a &&` 다음 줄바꿈)은 버리고 앞 토막의 기호를 그대로 둔다.
+    let mut finish = |current: &mut String, operator: &'static str| {
+        if !current.trim().is_empty() {
+            parts.push((std::mem::take(current), operator));
+        }
+        current.clear();
+    };
+    while let Some(c) = chars.next() {
         match (quote, c) {
             (Some(q), _) if c == q => {
                 quote = None;
@@ -954,18 +1036,20 @@ fn split_commands(command: &str) -> Vec<String> {
                 quote = Some(c);
                 current.push(c);
             }
-            (None, ';' | '|' | '&' | '\n') => {
-                if !current.trim().is_empty() {
-                    parts.push(std::mem::take(&mut current));
-                }
-                current.clear();
+            (None, '&') if current.ends_with('>') || chars.peek() == Some(&'>') => current.push(c),
+            (None, '|') if current.ends_with('>') => current.push(c),
+            (None, '&' | '|') if chars.peek() == Some(&c) => {
+                chars.next();
+                finish(&mut current, if c == '&' { "&&" } else { "||" });
             }
+            (None, '&') => finish(&mut current, "&"),
+            (None, '|') => finish(&mut current, "|"),
+            (None, ';') => finish(&mut current, ";"),
+            (None, '\n') => finish(&mut current, "\n"),
             (None, _) => current.push(c),
         }
     }
-    if !current.trim().is_empty() {
-        parts.push(current);
-    }
+    finish(&mut current, "");
     parts
 }
 

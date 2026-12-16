@@ -14,7 +14,7 @@ use fit::control::session_manager::{
     NewSession, SessionBroadcaster, SessionError, SessionManager, noop_broadcaster,
 };
 use fit::harness::agent_loop::{AgentLoopResult, LoopStatus};
-use fit::harness::event::{AgentEvent, AgentEventListener, ToolArgs, noop_listener};
+use fit::harness::event::{AgentEvent, AgentEventListener, TestRun, ToolArgs, noop_listener};
 use serde_json::json;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -742,6 +742,7 @@ fn 제목을_비우면_프롬프트를_한_줄로_접어_36자까지_쓰고_타�
                 is_error: false,
                 duration_ms: 7,
                 call_key: None,
+                test: None,
                 timestamp: now,
             },
             AgentEvent::NeedsUserInput {
@@ -843,6 +844,7 @@ fn 허락을_기다리는_동안_같이_돌던_다른_호출이_끝나도_확인
         is_error,
         duration_ms: 0,
         call_key: Some(key(name, command)),
+        test: None,
         timestamp: Utc::now(),
     };
     let needs = |waiting: Option<String>, reason: &str| AgentEvent::NeedsUserInput {
@@ -892,6 +894,77 @@ fn 허락을_기다리는_동안_같이_돌던_다른_호출이_끝나도_확인
     send_and_wait(needs(None, "응답 중 오류"), base + 7);
     let unknown = send_and_wait(tool_done("Glob", "*.rs", false), base + 8);
     assert_eq!(unknown.status, SessionStatus::Working);
+
+    step_tx.send(completed_event("", "끝")).unwrap();
+    await_session(&manager, &session.id, |s| s.status == SessionStatus::Unread);
+}
+
+#[test]
+fn 에이전트가_돌린_테스트와_그_뒤에_또_고쳤는지가_세션에_남는다() {
+    let (step_tx, step_rx) = mpsc::channel::<AgentEvent>();
+    let step_rx = Mutex::new(step_rx);
+    let stub = StubAdapter::arc("stub", move |run| {
+        loop {
+            let mut event = step_rx.lock().unwrap().recv_timeout(WAIT).unwrap();
+            set_session(&mut event, &run.session_id);
+            run.listener.on_event(&event);
+            if matches!(event, AgentEvent::TurnCompleted { .. }) {
+                return Ok(result(LoopStatus::Completed, "끝", 1));
+            }
+        }
+    });
+    let manager = manager(vec![stub]);
+    let session = manager
+        .start_session(request("stub", None, None, "테스트 기록"))
+        .unwrap();
+    assert_eq!(session.tests.last, None, "처음에는 테스트를 안 돌렸다");
+    let tool = |name: &str, test: Option<(&str, bool)>| AgentEvent::ToolExecuted {
+        session_id: String::new(),
+        tool_call_id: String::new(),
+        tool_name: name.into(),
+        output: String::new(),
+        is_error: test.is_some_and(|(_, passed)| !passed),
+        duration_ms: 0,
+        call_key: None,
+        test: test.map(|(command, passed)| TestRun {
+            command: command.into(),
+            passed: Some(passed),
+        }),
+        timestamp: Utc::now(),
+    };
+    let mut logs = manager.get_session(&session.id).unwrap().logs.len();
+    let mut send = |event: AgentEvent| {
+        logs += 1;
+        step_tx.send(event).unwrap();
+        await_session(&manager, &session.id, |s| s.logs.len() >= logs).tests
+    };
+
+    let edited = send(tool("Edit", None));
+    assert_eq!(edited.last, None);
+    assert!(edited.edited_after, "테스트 없이 고쳤다");
+
+    let passed = send(tool("Bash", Some(("cargo test", true))));
+    let last = passed.last.clone().unwrap();
+    assert_eq!(
+        (last.command.as_str(), last.passed),
+        ("cargo test", Some(true))
+    );
+    assert_eq!(passed.runs, 1);
+    assert!(!passed.edited_after, "테스트가 고친 것을 확인했다");
+
+    assert!(
+        !send(tool("Read", None)).edited_after,
+        "읽기는 고친 게 아니다"
+    );
+    assert!(
+        send(tool("Write", None)).edited_after,
+        "테스트 뒤에 또 고침"
+    );
+
+    let failed = send(tool("Bash", Some(("npm test", false))));
+    assert_eq!(failed.last.unwrap().passed, Some(false));
+    assert_eq!(failed.runs, 2);
+    assert!(!failed.edited_after);
 
     step_tx.send(completed_event("", "끝")).unwrap();
     await_session(&manager, &session.id, |s| s.status == SessionStatus::Unread);

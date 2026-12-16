@@ -318,6 +318,64 @@ fn 폴더_밖_쓰기_명령은_사람_확인이_아니라_막음이다() {
     assert!(matches!(decision, GuardDecision::Ask(_)), "{decision:?}");
 }
 
+#[test]
+fn 테스트를_돌리는_명령을_알아본다() {
+    use fit::control::guard::is_test_command;
+    for command in [
+        "cargo test",
+        "cargo test -p fit 2>&1 | tail -20",
+        "cargo +nightly test",
+        "cd shop && npm test",
+        "npm run test:unit",
+        "pnpm vitest run",
+        "npx jest src",
+        "pytest -q",
+        "python -m pytest tests",
+        "go test ./...",
+        "dotnet test",
+        "mvn -q test",
+        "./gradlew check",
+        "FOO=1 cargo nextest run",
+    ] {
+        assert!(is_test_command(command), "{command}");
+    }
+    for command in [
+        "cargo build",
+        "cargo clippy --all-targets",
+        "npm install",
+        "npm run build",
+        "echo cargo test",
+        "git log",
+        "python script.py",
+    ] {
+        assert!(!is_test_command(command), "{command}");
+    }
+}
+
+#[test]
+fn 테스트_명령의_종료_코드를_믿을_수_있는지_가린다() {
+    use fit::control::guard::{TestExit, test_command};
+    for command in [
+        "cargo test",
+        "cargo test 2>&1",
+        "cd shop && npm test",
+        "cargo test && echo done",
+        "cargo build; cargo test",
+        "cargo test &&\necho done",
+    ] {
+        assert_eq!(test_command(command), Some(TestExit::Counts), "{command}");
+    }
+    for command in [
+        "cargo test 2>&1 | tail -20",
+        "npm test; echo done",
+        "pytest || true",
+        "go test ./... | Select-Object -Last 5",
+    ] {
+        assert_eq!(test_command(command), Some(TestExit::Hidden), "{command}");
+    }
+    assert_eq!(test_command("cargo build"), None);
+}
+
 // ---- git ----
 
 #[test]
