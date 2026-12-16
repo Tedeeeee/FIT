@@ -8,6 +8,7 @@ pub mod guard;
 pub mod hooks;
 pub mod model;
 pub mod projects;
+pub mod rollback;
 pub mod session_manager;
 pub mod session_store;
 pub mod state_machine;

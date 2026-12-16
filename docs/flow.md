@@ -228,6 +228,21 @@ sequenceDiagram
 - 이어 가기 (`POST /api/sessions/{id}/resume`): 실행이 끝났고 작업 폴더가 남아 있을 때만. 끝난 옛 터미널을 보관소에서 내린 뒤 같은 작업 폴더에서 `claude --continue [--model]` / `codex resume --last [-m]`(+ hook 옵션)을 띄운다. 작업 폴더가 세션마다 따로라 그 폴더의 가장 최근 대화가 곧 이 세션의 대화다. 기록은 이어 붙인다(`Resumed`).
 - 목록에서 빼기 (`DELETE /api/sessions/{id}`): 실행이 끝난 세션만. 저장 파일을 지우고 `/ws/sessions`로 `{"removedId": …}`를 알린다. 작업 폴더·브랜치는 남는다.
 
+**지시 되돌리기** (`control::rollback`, [ADR-0005](adr/0005-turn-rollback.md), claude·agy·codex 공통)
+- 지점 남기기: 프롬프트 hook(`UserPromptSubmit`, agy는 첫 모델 호출 전 `PreInvocation`을 이 이름으로 바꿔 받음)이 오면, FIT가 hook에 응답하기 **전에** 세션 폴더(`workspacePath`)를 git tree로 찍는다. CLI는 hook이 끝나야 일을 시작하므로 일하기 전 모습이다.
+  - 찍는 법: 사람의 index를 임시 파일로 복사 → `git add -A` → `git write-tree`. 사람의 스테이징·브랜치·ref·stash는 그대로다.
+  - 지점 목록은 `%LOCALAPPDATA%\FIT\rollback\<세션ID>.json` (세션당 최근 50개). 저장소에 ref를 만들지 않아(사용자 결정) git 정리(`gc`)가 약 2주 뒤 내용을 지울 수 있고, 그러면 되돌리기가 "git 정리(gc)로 지워져 되돌릴 수 없습니다"로 실패한다.
+  - git이 아닌 폴더는 지점을 만들지 않는다. 찍지 못하면 경고 로그만 남기고 지시는 그대로 진행한다.
+- API
+  - `GET /api/sessions/{id}/restore-points` → `{ points: [{ id, kind: "TURN"|"BEFORE_ROLLBACK", turn, prompt, at, tree, head }] }` (최근 것부터). `turn`은 이 세션의 몇 번째 지시인지(`TURN`만), `prompt`는 지시 첫 줄 80자(claude만, agy는 `null`).
+  - `GET /api/sessions/{id}/rollback?point=N` → 미리 보기 `{ point, files: [{status, path}], commitsSince: ["abc123 메시지"], sharedFolder }`. `files`의 `A`는 지점 뒤에 생겨 지울 파일, `M`·`D`는 그때 내용으로 되살릴 파일. `sharedFolder`는 원본 폴더 세션이라 다른 사람·세션의 변경도 섞일 수 있다는 뜻.
+  - `POST /api/sessions/{id}/rollback {point, paths?}` → `{ point, restored, undoPoint, commitsSince }`. `paths`를 주면 그 파일만. 브라우저(Origin 헤더)에서 온 요청은 403.
+  - 에이전트가 일하는 중(`작업 중`·`확인 필요`)이면 409 "에이전트가 일하는 중이라 되돌릴 수 없어요. 멈춘 뒤에 해 주세요.", 폴더가 없는 세션은 409, 없는 지점은 404.
+- 되돌리기: 지점 뒤에 바뀐 파일만 그때 모습으로(임시 index에 `read-tree` → `checkout-index`), 지점 뒤에 생긴 파일은 지우고 비게 된 폴더도 지운다. **커밋은 그대로** 두고 그사이 커밋을 알려 준다. 먼저 지금 모습을 `BEFORE_ROLLBACK` 지점으로 남겨, 그 지점으로 다시 되돌리면 되돌리기가 취소된다. 세션 기록에 `RolledBack` "1번째 지시 전으로 되돌림 — 파일 3개 (되돌리기 전 모습은 지점 #2)[, 그사이 커밋 N개는 그대로]"을 남기고, 파일이 바뀌었으면 `tests.editedAfter = true`.
+- 화면(디자인 담당 몫): 세션 머리 줄에 "되돌리기" → 지점 목록(몇 번째 지시·지시 글·시각) → 고르면 미리 보기(파일 목록, 그사이 커밋, `sharedFolder`면 "다른 변경도 섞일 수 있어요") → 확인 → 결과와 "되돌리기 취소"(`undoPoint`). 일하는 중에는 버튼을 막는다.
+- 한계: 무시된 파일(`.gitignore`)은 찍지도 되돌리지도 않는다(빌드 결과물 등). `core.autocrlf=true` 저장소에선 되살린 파일 줄 끝이 CRLF로 나온다(`git checkout`과 같음). 저장소 밖 파일은 모른다. 지시마다 `git add -A`를 하므로 무시되지 않은 큰 파일이 많으면 지시 시작이 조금 늦어질 수 있다.
+- 실제 확인(2026-12-16, 임시 저장소, 원본 폴더 세션): claude haiku가 `a.txt` 고침·`b.txt` 지움·`new/n.txt`·`build/out.txt`(무시됨) 만듦 → 일하는 중 미리 보기 409 → 지점 #1(1번째 지시) 미리 보기 `M a.txt`·`D b.txt`·`A new/n.txt` → 되돌리기 후 세 파일이 원래대로, `build/out.txt`와 사람의 추적 안 된 `c.txt`는 그대로, 기록 `RolledBack` → 지점 #2로 되돌리기 취소 → 다음 지시에 지점 #4(2번째 지시). 저장소 ref·stash·index 그대로. agy hydrogen-low도 쓰기 전에 지점이 생김(미리 보기 `M a.txt`). codex는 실제로 안 해 봄(같은 `UserPromptSubmit` hook).
+
 **시작 질문 감시** (claude·codex 공통): 첫 프롬프트 hook이 오기 전(최대 120초) 터미널 화면에 폴더 신뢰 질문이 보이면 `확인 필요`로 올린다. 답은 사람이 터미널에서 한다.
 
 **claude 폴더 신뢰 미리 넣기**: claude는 처음 보는 폴더에서 "이 폴더를 믿을까요?"를 묻고 기본 선택이 "No, exit"라 새 워크트리(이름 붙인 것·세션용·오케스트레이션 작업자)마다 사람이 막혔다. FIT가 claude를 FIT 워크트리 보관 폴더 안에서 띄울 때 그 워크트리를 claude 설정(`~/.claude.json`, `CLAUDE_CONFIG_DIR`이 있으면 그 안)의 `projects["<폴더, / 구분>"].hasTrustDialogAccepted = true`로 넣고, 보관 폴더 바로 아래에서 이미 지워진 항목은 그때 뺀다(`trust_claude_folder`). 사람이 고른 원본 폴더는 건드리지 않는다. claude 신뢰는 아래 폴더에 이어지지 않는다(보관 폴더만 신뢰해 봤더니 다시 물음 — 실제 확인). 이미 신뢰돼 있으면 파일을 쓰지 않는다. 사용자 승인(2026-12-10). 신뢰를 써 넣을 설정 파일은 실제 CLI 어댑터(`TerminalAgentAdapter::claude`·`antigravity`)만 정하고(`with_trust_config`), 테스트·시험용 어댑터는 기본값(없음)이라 실제 사용자 설정을 건드리지 않는다.
@@ -369,6 +384,7 @@ src/
     worktree_service.rs   작업 폴더 목록·남기기·버리기·자동 정리 (6-1절)
     hooks.rs              CLI hook으로 터미널 세션 상태 읽기 (6-2절)
     guard.rs              안전장치: 도구 쓰기 직전 규칙 검사 (6-2절)
+    rollback.rs           지시 되돌리기: 지시마다 폴더 모습을 git tree로 찍고 파일만 되돌림 (6-2절)
     flow.rs               멀티 에이전트 흐름: 계획→검토→Gate 1→작업자→합치기→검토→Gate 2 (6-3절)
     projects.rs           프로젝트(세션을 띄울 저장소) 목록 (6-1절)
     terminal.rs           PTY 터미널 · 터미널 보관소 (6-2절)

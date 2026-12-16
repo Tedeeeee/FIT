@@ -26,8 +26,11 @@ use super::flow::{
     FlowError, FlowManager, FlowSnapshot, Gate1Decision, Gate2Decision, NewFlow, RoleDefaults,
 };
 use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
-use super::model::{AutonomyLevel, NotificationLevel, SessionSnapshot, WorkspaceKind};
+use super::model::{
+    AutonomyLevel, NotificationLevel, SessionSnapshot, SessionStatus, WorkspaceKind,
+};
 use super::projects::{FoundRepo, Project, ProjectError, ProjectRegistry};
+use super::rollback::{RestorePoint, RollbackPreview, RollbackResult, RollbackStore};
 use super::session_manager::{NewSession, SessionBroadcaster, SessionError, SessionManager};
 use super::session_store::SessionStore;
 use super::terminal::{Terminal, TerminalEvent, TerminalRegistry};
@@ -56,6 +59,8 @@ pub struct AppState {
     session_store: Option<Arc<SessionStore>>,
     /// 원본 폴더 세션이 일을 마친 순간의 "바뀐 것". FIT 데이터 폴더가 없으면 None — 그때는 늘 그때그때 계산한다.
     diffs: Option<Arc<DiffStore>>,
+    /// 지시마다 남기는 되돌리기 지점. FIT 데이터 폴더가 없으면 None — 그때는 되돌리기를 못 한다.
+    rollback: Option<Arc<RollbackStore>>,
 }
 
 /// 어댑터와 이벤트 영구 기록기로 SessionManager와 WebSocket 브로드캐스트를 묶어 라우터를 만든다.
@@ -104,6 +109,10 @@ pub fn build_app_full(
         .as_ref()
         .and_then(|p| p.data_dir())
         .map(|dir| DiffStore::new(dir.join("diffs")));
+    let rollback = projects
+        .as_ref()
+        .and_then(|p| p.data_dir())
+        .map(|dir| RollbackStore::new(dir.join("rollback")));
     let dirty = session_store.clone();
     let finished = diffs.clone();
     let broadcaster: Arc<dyn SessionBroadcaster> = Arc::new(move |snapshot: &SessionSnapshot| {
@@ -141,6 +150,9 @@ pub fn build_app_full(
         if let Some(diffs) = &diffs {
             diffs.prune(&keep);
         }
+        if let Some(rollback) = &rollback {
+            rollback.prune(&keep);
+        }
     }
     let flows = projects.as_ref().map(|projects| {
         let flows = FlowManager::new(
@@ -169,6 +181,7 @@ pub fn build_app_full(
         flows,
         session_store,
         diffs,
+        rollback,
     })
 }
 
@@ -183,6 +196,14 @@ pub fn router(state: AppState) -> Router {
             get(get_session).delete(remove_session),
         )
         .route("/api/sessions/{id}/resume", post(resume_session))
+        .route(
+            "/api/sessions/{id}/restore-points",
+            get(list_restore_points),
+        )
+        .route(
+            "/api/sessions/{id}/rollback",
+            get(preview_rollback).post(rollback_session),
+        )
         .route("/api/flows", get(list_flows).post(start_flow))
         .route("/api/flows/defaults", get(flow_defaults))
         .route("/api/flows/{id}", get(get_flow))
@@ -837,6 +858,144 @@ async fn resume_session(
     }
 }
 
+// ---- 지시 되돌리기 ----
+
+#[derive(Debug, serde::Serialize)]
+struct RestorePoints {
+    points: Vec<RestorePoint>,
+}
+
+/// 세션의 되돌리기 지점 (최근 것부터). 지점이 없으면 빈 목록.
+async fn list_restore_points(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<RestorePoints> {
+    state.manager.get_session(&id)?;
+    let points = state
+        .rollback
+        .as_ref()
+        .map(|store| store.points(&id))
+        .unwrap_or_default();
+    Ok(Json(RestorePoints { points }))
+}
+
+/// 되돌릴 세션의 지점 저장소와 폴더. 에이전트가 일하는 중(작업 중·확인 필요)이면 409.
+fn rollback_target(
+    state: &AppState,
+    id: &str,
+) -> Result<(Arc<RollbackStore>, SessionSnapshot, std::path::PathBuf), ApiError> {
+    let session = state.manager.get_session(id)?;
+    let store = state.rollback.clone().ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "되돌리기 지점을 남기지 않는 FIT입니다.".into(),
+        )
+    })?;
+    if matches!(
+        session.status,
+        SessionStatus::Working | SessionStatus::NeedsReview
+    ) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "에이전트가 일하는 중이라 되돌릴 수 없어요. 멈춘 뒤에 해 주세요.".into(),
+        ));
+    }
+    let folder = session
+        .workspace_path
+        .clone()
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::CONFLICT,
+                "이 세션은 되돌릴 폴더가 없어요.".into(),
+            )
+        })?;
+    Ok((store, session, folder))
+}
+
+#[derive(Debug, Deserialize)]
+struct RollbackQuery {
+    point: u32,
+}
+
+/// 지점으로 되돌리면 무엇이 바뀌는지 (파일 목록·그사이 커밋).
+async fn preview_rollback(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    query: Result<Query<RollbackQuery>, QueryRejection>,
+) -> ApiResult<RollbackPreview> {
+    let Query(query) = query?;
+    let (store, session, folder) = rollback_target(&state, &id)?;
+    let shared = session.workspace == WorkspaceKind::Original;
+    let preview =
+        tokio::task::spawn_blocking(move || store.preview(&id, query.point, &folder, shared))
+            .await
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(Json(preview))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RollbackRequest {
+    point: u32,
+    /// 이 파일만 (없으면 미리 보기의 모든 파일)
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+}
+
+/// 지점으로 되돌린다: 파일만 그때 모습으로, 커밋은 그대로. 세션 기록에 남긴다.
+async fn rollback_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<RollbackRequest>, JsonRejection>,
+) -> Response {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
+    }
+    let result = async {
+        let Json(request) = body?;
+        let (store, _, folder) = rollback_target(&state, &id)?;
+        let session = id.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            store.restore(&session, request.point, &folder, request.paths.as_deref())
+        })
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+        state
+            .manager
+            .record_rollback(&id, &rollback_summary(&result), !result.restored.is_empty());
+        Ok::<_, ApiError>(result)
+    }
+    .await;
+    match result {
+        Ok(result) => Json(result).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// 세션 기록 한 줄: "2번째 지시 전으로 되돌림 — 파일 3개 (되돌리기 전 모습은 지점 #5), 그사이 커밋 1개는 그대로".
+fn rollback_summary(result: &RollbackResult) -> String {
+    let target = match result.point.kind {
+        super::rollback::PointKind::Turn => format!("{}번째 지시 전으로", result.point.turn),
+        super::rollback::PointKind::BeforeRollback => {
+            format!("되돌리기 전(지점 #{})으로", result.point.id)
+        }
+    };
+    let mut summary = format!(
+        "{target} 되돌림 — 파일 {}개 (되돌리기 전 모습은 지점 #{})",
+        result.restored.len(),
+        result.undo_point.id
+    );
+    if !result.commits_since.is_empty() {
+        summary.push_str(&format!(
+            ", 그사이 커밋 {}개는 그대로",
+            result.commits_since.len()
+        ));
+    }
+    summary
+}
+
 /// 끝난 세션을 목록(과 저장된 기록)에서 뺀다. 작업 폴더·브랜치는 그대로 남는다.
 async fn remove_session(
     State(state): State<AppState>,
@@ -854,6 +1013,9 @@ async fn remove_session(
     }
     if let Some(diffs) = &state.diffs {
         diffs.remove(&id);
+    }
+    if let Some(rollback) = &state.rollback {
+        rollback.remove(&id);
     }
     state.terminals.remove_record(&id);
     let _ = state.events.send(json!({ "removedId": id }).to_string());
@@ -951,6 +1113,7 @@ async fn receive_hook(
             .into_response();
     };
     let manager = state.manager.clone();
+    let rollback = state.rollback.clone();
     let delivered = tokio::task::spawn_blocking(move || {
         let delivered = hooks.deliver(&id, &token, &payload);
         // CLI 대화 ID(claude·codex `session_id`, agy는 FIT가 같은 이름으로 바꿔 보냄)를 세션에 남겨 이어 가기에 쓴다.
@@ -958,6 +1121,20 @@ async fn receive_hook(
             && let Some(conversation) = payload["session_id"].as_str()
         {
             manager.link_conversation(&id, conversation);
+        }
+        // 지시를 보냈으면 되돌리기 지점을 남긴다. CLI는 이 응답(hook 끝)을 기다린 뒤 일을 시작하므로 일하기 전 모습이다.
+        if delivered.is_ok()
+            && payload["hook_event_name"] == "UserPromptSubmit"
+            && let Some(store) = &rollback
+            && let Ok(session) = manager.get_session(&id)
+            && let Some(folder) = &session.workspace_path
+            && let Err(e) = store.take_turn_point(
+                &id,
+                std::path::Path::new(folder),
+                payload["prompt"].as_str(),
+            )
+        {
+            tracing::warn!("세션 {id}의 되돌리기 지점을 남기지 못했습니다: {e}");
         }
         delivered
     })

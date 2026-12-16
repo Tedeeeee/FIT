@@ -295,6 +295,29 @@ impl SessionManager {
         safe_broadcast(&self.broadcaster, &snapshot);
     }
 
+    /// 사람이 되돌리기를 한 것을 세션 기록에 남긴다. 파일이 바뀌었으니 마지막 테스트 결과는 "그 뒤에 또 고침"이 된다.
+    pub fn record_rollback(&self, id: &str, summary: &str, files_changed: bool) {
+        let Ok(managed) = self.require(id) else {
+            return;
+        };
+        let snapshot = {
+            let mut state = managed.lock();
+            state.updated_at = Utc::now();
+            let at = state.updated_at;
+            state.logs.push(SessionLogEntry {
+                event_type: "RolledBack".into(),
+                summary: summary.into(),
+                is_error: false,
+                timestamp: at,
+            });
+            if files_changed {
+                state.tests.edited_after = true;
+            }
+            managed.snapshot_of(&state)
+        };
+        safe_broadcast(&self.broadcaster, &snapshot);
+    }
+
     /// 끝난 세션을 목록에서 뺀다. 작업 폴더와 브랜치는 그대로 남는다 (작업 폴더 화면에서 정리).
     pub fn remove_session(&self, id: &str) -> Result<(), SessionError> {
         let mut sessions = self.lock_sessions();

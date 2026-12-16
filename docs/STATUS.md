@@ -207,7 +207,7 @@
   - 작은 것(안 고침): 확인 필요였다가 턴이 끝나 `안 읽음`이 돼도 세션의 `attentionReason`에 옛 이유가 남는다. 화면은 확인 필요·실패·취소일 때만 이유를 보여 줘서 지금은 안 보임
 
 ## 다음 세션에서 바로 할 일
-0. **새 PC 준비**: Rust 설치(`rustup` → `stable-x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 필요) 후 저장소 루트에서 `cargo test`(283건) → `cargo run --release`. `cargo`를 못 찾으면 `%USERPROFILE%\.cargo\bin`을 PATH에 추가. 실제 CLI를 쓰려면 그 PC에 `claude`·`agy`·`codex`(npm 설치본, `codex.cmd`)가 설치·로그인돼 있어야 한다. 작업 방식·테스트 규칙은 [`AGENTS.md`](../AGENTS.md) 5절.
+0. **새 PC 준비**: Rust 설치(`rustup` → `stable-x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 필요) 후 저장소 루트에서 `cargo test`(287건) → `cargo run --release`. `cargo`를 못 찾으면 `%USERPROFILE%\.cargo\bin`을 PATH에 추가. 실제 CLI를 쓰려면 그 PC에 `claude`·`agy`·`codex`(npm 설치본, `codex.cmd`)가 설치·로그인돼 있어야 한다. 작업 방식·테스트 규칙은 [`AGENTS.md`](../AGENTS.md) 5절.
 1. **지금 상태 (2026-12-10 끝)**: 아래는 모두 커밋됨.
    - 단일 세션 = 프로젝트 원본 폴더·지금 브랜치에서 바로 / 이름 붙인 워크트리(프로젝트 줄 `+`, 브랜치 이름은 적은 그대로)에서 세션 여러 개 / 오케스트레이션 = 시작하자마자 `fit/flow-…` 워크트리, 작업자마다 담당 이름("리더", "○○ 담당")
    - 기본 프로젝트 없음 — 모든 프로젝트를 똑같이 다루고 어느 것이든 뺄 수 있다. git이 아닌 폴더도 프로젝트로(단일 세션만)
@@ -230,8 +230,9 @@
      - [x] 문제 4. 안전장치 빈틈 (2026-12-16): 셸 명령이 작업 폴더 밖에 쓰거나 지우면(`>`·`rm`·`cp`·`mv`·`tee`·`Remove-Item`·`Set-Content`·`Out-File`·`sed -i` …) 사람 확인이 아니라 **막음**(flow.md 6-2 "셸 명령도 ①을 본다"). `cd`·`bash -c`·`powershell -Command`·`cmd /c`·Git Bash 경로(`/c/…`)·`~`·홈/임시 변수까지 풀고, heredoc 본문은 명령으로 안 봄. agy가 명령에 `Cwd`를 주면 그 기준. 테스트 5건 추가(**277건 통과**). 실제 확인(따로 띄운 서버·임시 저장소): claude `claude-haiku-5-5` `echo hi > ~/…` → `차단됨`, agy `gemini-4-hydrogen-low` `Set-Content -Path ~/… -Value hi` → `차단됨`, 둘 다 파일 안 생김. 첫 시도는 시험 데이터 폴더가 임시 폴더 안이라 `../` 대상이 허용 범위(임시 폴더)여서 사람 확인으로 갔음 — 시험은 홈 폴더 대상으로
        - 따져 보니 빈틈이 아니었던 것: "FIT를 다시 빌드하는 동안 hook 실패" — 세션의 CLI는 FIT와 함께 꺼지고(`KILL_ON_JOB_CLOSE`) 실행 중인 `fit.exe`는 잠겨 덮어쓸 수 없다. "서버 주소를 모르는 동안 hook 꺼짐" — 주소를 정한 뒤에 요청을 받기 시작한다. 그래서 hook용 실행 파일 복사본은 만들지 않음
      - [x] 문제 2. 테스트 결과 — 서버 (2026-12-16): 에이전트가 돌린 테스트 명령을 hook에서 알아보고 세션 `tests`(`last{command, passed: true/false/null, at}`·`runs`·`editedAfter`)에 남김(flow.md 6-2 "테스트 결과"). `cargo test | tail`처럼 종료 코드가 가려지면 출력의 실패·통과 표시로 보고, 둘 다 없으면 "모름". 테스트 명령을 나눌 때 `2>&1`의 `&`를 이음 기호로 잘못 자르던 것도 같이 고침. 테스트 6건 추가(**283건 통과**). 실제 확인(claude haiku·agy hydrogen-low, 일부러 실패하는 `node --test` 저장소): 실패 → 고침 → 통과, `runs: 2`, 테스트 없이 고친 뒤 `editedAfter: true`
-       - [ ] 화면(세션 카드·세션 머리 줄에 테스트 결과)은 디자인 담당에게 넘김
-     - [ ] 문제 3. 턴 되돌리기 (스냅샷은 FIT 데이터 폴더에, 사용자 저장소에 ref를 만들지 않음)
+       - [ ] 화면(세션 카드·세션 머리 줄에 테스트 결과)은 디자인 담당에게 넘김 — 2026-12-16 "디자인 담당" 세션이 없어 아직 못 넘김(스펙은 flow.md 6-2 "테스트 결과")
+     - [x] 문제 3. 지시 되돌리기 — 서버 (2026-12-16, [ADR-0005](adr/0005-turn-rollback.md)): 지시를 보낼 때마다(프롬프트 hook) 일하기 전 폴더 모습을 git tree로 찍어 `%LOCALAPPDATA%\FIT\rollback\<세션ID>.json`에 남기고(사용자 저장소에 ref 안 만듦, gc가 약 2주 뒤 지울 수 있음), 고른 지점으로 **파일만** 되돌림(커밋은 그대로, 되돌리기 직전 모습도 지점으로 남겨 취소 가능). 일하는 중엔 409. API `GET restore-points`·`GET/POST rollback`(flow.md 6-2 "지시 되돌리기"). 테스트 4건 추가(`tests/control_rollback.rs`, **287건 통과**). 실제 확인(따로 띄운 서버·임시 저장소): claude haiku가 고침·지움·새 파일 → 미리 보기 `M`·`D`·`A` → 되돌리기 → 원래대로(무시된 `build/`·사람의 추적 안 된 파일은 그대로) → 취소 → 다음 지시에 새 지점, 저장소 ref·stash·index 그대로. agy hydrogen-low도 쓰기 전에 지점 생김
+       - [ ] 화면(세션 머리 줄 "되돌리기" → 지점 목록 → 미리 보기 → 확인 → 취소)은 디자인 담당에게 넘김 (스펙은 flow.md 6-2 "지시 되돌리기")
      - [ ] 문제 7. 배우기 (같은 일을 반복해서 막으면 확인 필요로 올리고, 프로젝트별 기록은 화면에만)
 3. **다음 후보** (사용자와 정할 것):
    - FIT를 매일 쓰면서 나오는 불편 고치기 (사용자가 화면을 보며 하나씩 지적하는 방식으로 진행 중)

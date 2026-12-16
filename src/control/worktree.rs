@@ -761,22 +761,7 @@ fn mark_untracked(worktree: &Worktree) -> Result<(), String> {
 /// - 사람이 쓰는 원본 저장소의 스테이징(index)을 건드리지 않도록 index를 임시로 복사해 그 위에서 새 파일을 표시한다.
 /// - 사람이 직접 고친 것도 섞여 보인다 (폴더를 같이 쓰므로 구분할 수 없다).
 pub fn changes_since(dir: &Path, base_commit: &str) -> Result<(Vec<ChangedFile>, String), String> {
-    let index = git(dir, &["rev-parse", "--git-path", "index"])
-        .map_err(|e| format!("git 폴더를 찾지 못했습니다: {e}"))?;
-    let index = PathBuf::from(index.trim());
-    let index = if index.is_absolute() {
-        index
-    } else {
-        dir.join(index)
-    };
-    let temp = std::env::temp_dir().join(format!(
-        "fit-index-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    if index.is_file() {
-        fs::copy(&index, &temp).map_err(|e| format!("임시 index를 만들지 못했습니다: {e}"))?;
-    }
+    let temp = temp_index_copy(dir)?;
     let env = [("GIT_INDEX_FILE", temp.as_os_str())];
     let result = (|| {
         // FIT 파일을 여기서 pathspec으로 빼면, 그 파일이 무시 목록(.git/info/exclude)에 있을 때 git이
@@ -805,11 +790,38 @@ pub fn changes_since(dir: &Path, base_commit: &str) -> Result<(Vec<ChangedFile>,
     result
 }
 
-fn git<S: AsRef<std::ffi::OsStr>>(dir: &Path, args: &[S]) -> Result<String, String> {
+/// 임시 index 파일 경로 (아직 없는 파일). 쓰고 나면 지운다.
+pub(crate) fn temp_index_path() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "fit-index-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ))
+}
+
+/// `dir` 저장소의 index를 임시 파일로 복사한다 (사람의 스테이징을 건드리지 않고 그 위에서 `add` 하려고).
+/// index가 아직 없으면(빈 저장소) 빈 임시 경로만 돌려준다. 쓰고 나면 지운다.
+pub(crate) fn temp_index_copy(dir: &Path) -> Result<PathBuf, String> {
+    let index = git(dir, &["rev-parse", "--git-path", "index"])
+        .map_err(|e| format!("git 폴더를 찾지 못했습니다: {e}"))?;
+    let index = PathBuf::from(index.trim());
+    let index = if index.is_absolute() {
+        index
+    } else {
+        dir.join(index)
+    };
+    let temp = temp_index_path();
+    if index.is_file() {
+        fs::copy(&index, &temp).map_err(|e| format!("임시 index를 만들지 못했습니다: {e}"))?;
+    }
+    Ok(temp)
+}
+
+pub(crate) fn git<S: AsRef<std::ffi::OsStr>>(dir: &Path, args: &[S]) -> Result<String, String> {
     git_env(dir, args, &[])
 }
 
-fn git_env<S: AsRef<std::ffi::OsStr>>(
+pub(crate) fn git_env<S: AsRef<std::ffi::OsStr>>(
     dir: &Path,
     args: &[S],
     env: &[(&str, &std::ffi::OsStr)],
