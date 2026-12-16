@@ -243,6 +243,17 @@ sequenceDiagram
 - 한계: 무시된 파일(`.gitignore`)은 찍지도 되돌리지도 않는다(빌드 결과물 등). `core.autocrlf=true` 저장소에선 되살린 파일 줄 끝이 CRLF로 나온다(`git checkout`과 같음). 저장소 밖 파일은 모른다. 지시마다 `git add -A`를 하므로 무시되지 않은 큰 파일이 많으면 지시 시작이 조금 늦어질 수 있다.
 - 실제 확인(2026-12-16, 임시 저장소, 원본 폴더 세션): claude haiku가 `a.txt` 고침·`b.txt` 지움·`new/n.txt`·`build/out.txt`(무시됨) 만듦 → 일하는 중 미리 보기 409 → 지점 #1(1번째 지시) 미리 보기 `M a.txt`·`D b.txt`·`A new/n.txt` → 되돌리기 후 세 파일이 원래대로, `build/out.txt`와 사람의 추적 안 된 `c.txt`는 그대로, 기록 `RolledBack` → 지점 #2로 되돌리기 취소 → 다음 지시에 지점 #4(2번째 지시). 저장소 ref·stash·index 그대로. agy hydrogen-low도 쓰기 전에 지점이 생김(미리 보기 `M a.txt`). codex는 실제로 안 해 봄(같은 `UserPromptSubmit` hook).
 
+**프로젝트 기록** (`control::journal`, [ADR-0006](adr/0006-learning-journal.md), "배우기" — 사용자 결정: 기록하고 화면에만, 에이전트에게는 안 넣음)
+- 프로젝트가 있는 세션에서 다음 일이 있으면 그 프로젝트 기록에 한 줄씩 남긴다(`<FIT 데이터>\journal\<프로젝트ID>.json`, 최근 200개):
+  - `BLOCKED` 안전장치가 막음 → 막은 이유
+  - `STOPPED` 사람이 멈춘 턴 → "Esc로 멈췄어요" / "답하는 중에 멈췄어요 (Esc)" / "도구를 쓰려다 멈췄어요 (거절 또는 Esc)", 허락 창에서 멈췄으면 뒤에 "— 승인 대기: …"(무엇을 거절했는지)
+  - `FAILED` 세션이 실패로 끝남 → 실패 이유
+  - `ROLLED_BACK` 사람이 지시를 되돌림 → "1번째 지시(\"…\") 전으로 되돌림 — 파일 N개 …"
+- `GET /api/projects/{id}/journal` → `{ entries: [{ at, kind, summary, sessionId, sessionTitle }] (최근 것부터), often: [{ kind, summary, count, lastAt }] }`. `often`은 같은 종류·같은 글이 2번 이상인 것, 많은 순 5개. 없는 프로젝트는 404. 프로젝트를 목록에서 빼면 기록도 지운다.
+- 화면(디자인 담당 몫): 프로젝트 화면에 "최근에 막힌 일·멈춘 일·되돌린 일" 목록과 "자주 있었던 일"(`often`). 홈·세션 화면에는 넣지 않는다.
+- 한계: `often`은 글이 똑같아야 묶인다 — 같은 규칙이라도 경로가 다르면 따로 센다. 에이전트가 돌린 테스트 실패는 남기지 않는다(고치는 중에 흔해서).
+- 실제 확인(2026-12-16, claude haiku, 임시 저장소): 한 지시에서 `echo … > ~/…` 3번 → 3번째에 `확인 필요`("3번 막았어요"), 파일 안 생김 → 다음 지시 중 Esc → `STOPPED` → 되돌리기 → 기록에 `ROLLED_BACK`·`STOPPED`·`BLOCKED`×3이 최근 것부터.
+
 **시작 질문 감시** (claude·codex 공통): 첫 프롬프트 hook이 오기 전(최대 120초) 터미널 화면에 폴더 신뢰 질문이 보이면 `확인 필요`로 올린다. 답은 사람이 터미널에서 한다.
 
 **claude 폴더 신뢰 미리 넣기**: claude는 처음 보는 폴더에서 "이 폴더를 믿을까요?"를 묻고 기본 선택이 "No, exit"라 새 워크트리(이름 붙인 것·세션용·오케스트레이션 작업자)마다 사람이 막혔다. FIT가 claude를 FIT 워크트리 보관 폴더 안에서 띄울 때 그 워크트리를 claude 설정(`~/.claude.json`, `CLAUDE_CONFIG_DIR`이 있으면 그 안)의 `projects["<폴더, / 구분>"].hasTrustDialogAccepted = true`로 넣고, 보관 폴더 바로 아래에서 이미 지워진 항목은 그때 뺀다(`trust_claude_folder`). 사람이 고른 원본 폴더는 건드리지 않는다. claude 신뢰는 아래 폴더에 이어지지 않는다(보관 폴더만 신뢰해 봤더니 다시 물음 — 실제 확인). 이미 신뢰돼 있으면 파일을 쓰지 않는다. 사용자 승인(2026-12-10). 신뢰를 써 넣을 설정 파일은 실제 CLI 어댑터(`TerminalAgentAdapter::claude`·`antigravity`)만 정하고(`with_trust_config`), 테스트·시험용 어댑터는 기본값(없음)이라 실제 사용자 설정을 건드리지 않는다.
@@ -251,6 +262,9 @@ sequenceDiagram
 - claude 설정의 PreToolUse hook(도구: `Write|Edit|MultiEdit|NotebookEdit|Read|Bash|Glob|Grep`)으로 실행된다. FIT 서버를 거치지 않고 규칙 코드가 바로 판단한다 (LLM 판단 아님).
 - 규칙: ① 작업 폴더 밖 파일 수정 금지(`~/.claude`·세션 임시 폴더·시스템 임시 폴더 허용, 읽기는 허용) ② 비밀 파일(`.env`·`.env.*`(`.env.example` 등 제외)·`*.pem`·`*.key`·`id_rsa*`·`id_ed25519*`·`credentials.json`·`.netrc`) 읽기·수정·Bash 명령 금지 ③ `main`/`master`로 직접 push·강제 push 금지.
 - 막을 때: stdout에 `permissionDecision: deny` JSON(이유 포함) → claude는 도구를 실행하지 않고 이유를 읽는다. 동시에 FIT에 `FitGuardBlocked`를 보내 세션 기록에 `차단됨 — 이유`(오류 표시)로 남는다. 통과면 아무것도 쓰지 않는다.
+- **되풀이 막힘** (`HookRegistry::deliver`, [ADR-0006](adr/0006-learning-journal.md)): 한 지시(프롬프트 하나) 안에서 안전장치가 **3번** 막으면(`REPEATED_BLOCK_LIMIT`, 규칙은 달라도 셈) `확인 필요`로 올린다 — "이번 지시에서 안전장치가 3번 막았어요 — 막힌 일을 되풀이하는 것 같아요. 터미널에서 방향을 알려 주세요 (마지막: 이유)". 4번째부터는 막을 때마다 이유를 새로 바꾼다. 에이전트에게는 아무것도 넣지 않는다(사람이 방향을 잡는다).
+  - 기다리는 것을 `fit:repeated-block`(`REPEATED_BLOCK_WAIT`)으로 두어, 에이전트가 계속 다른 도구를 써도 `작업 중`으로 덮이지 않는다. 사람이 다음 지시를 보내면(`작업 중`, 수를 0부터 다시 셈) 또는 턴이 끝나면(`안 읽음`) 풀린다.
+  - 한계: 이 `확인 필요` 동안 생각 중에 Esc를 누르면(claude가 아무것도 안 남기는 경우) 다음 지시를 보낼 때까지 `확인 필요`로 남는다 — Esc 키로 턴을 끝내는 건 `작업 중`일 때만이라서.
 - 셸 명령도 ①을 본다 (`find_outside_write`): `>`·`>>` 내보내기 대상, 쓰기 명령의 경로 인자(`rm`·`del`·`mkdir`·`touch`·`mv`·`tee`·`Remove-Item`·`New-Item`·`Move-Item`은 모두, `Set-Content`·`Add-Content`·`Out-File`·`Rename-Item`은 첫 경로, `cp`·`copy`·`Copy-Item`은 대상만, `sed -i`는 파일들)가 허용 폴더 밖이면 **막는다**(사람 확인이 아니라).
   - 경로 풀기: 같은 명령 안의 `cd`를 따라가고, `bash -c`·`powershell -Command`·`cmd /c` 안도 본다. `~`·`$HOME`·`$env:USERPROFILE`·`%USERPROFILE%` → 홈, `$TMPDIR`·`$env:TEMP`·`%TEMP%` → 임시 폴더, Windows에서 Git Bash 경로 `/c/…` → `C:/…`, `/tmp` → 임시 폴더. `*` 같은 이름 패턴은 그 앞 폴더까지만 본다. `/dev/null`·`nul`·`$null`은 뺀다. heredoc 본문(`<<EOF` … `EOF`)은 파일에 쓸 글이라 명령으로 보지 않는다.
   - agy가 명령에 실행 폴더(`Cwd`)를 주면 그 기준으로 푼다 (2026-12-16 실측에선 `Cwd` 없이 `CommandLine`만 왔다).
@@ -385,6 +399,7 @@ src/
     hooks.rs              CLI hook으로 터미널 세션 상태 읽기 (6-2절)
     guard.rs              안전장치: 도구 쓰기 직전 규칙 검사 (6-2절)
     rollback.rs           지시 되돌리기: 지시마다 폴더 모습을 git tree로 찍고 파일만 되돌림 (6-2절)
+    journal.rs            프로젝트 기록: 막힘·멈춤·실패·되돌리기를 프로젝트마다 모음 (6-2절)
     flow.rs               멀티 에이전트 흐름: 계획→검토→Gate 1→작업자→합치기→검토→Gate 2 (6-3절)
     projects.rs           프로젝트(세션을 띄울 저장소) 목록 (6-1절)
     terminal.rs           PTY 터미널 · 터미널 보관소 (6-2절)

@@ -8,13 +8,14 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::adapter::{AdapterRun, AgentAdapter, WorkspaceInfo};
+use super::journal::{self, JournalKind, ProjectJournal};
 use super::model::{
     AutonomyLevel, NotificationLevel, SessionLogEntry, SessionSnapshot, SessionStatus, TestRecord,
     TestReport, WorkspaceKind,
@@ -104,6 +105,8 @@ pub struct SessionManager {
     sessions: Mutex<HashMap<String, Arc<ManagedSession>>>,
     persistence: Arc<dyn AgentEventListener>,
     broadcaster: Arc<dyn SessionBroadcaster>,
+    /// 프로젝트별 기록 (FIT 데이터 폴더가 있을 때만, [`Self::set_journal`])
+    journal: OnceLock<Arc<ProjectJournal>>,
 }
 
 impl SessionManager {
@@ -117,7 +120,13 @@ impl SessionManager {
             sessions: Mutex::new(HashMap::new()),
             persistence,
             broadcaster,
+            journal: OnceLock::new(),
         }
+    }
+
+    /// 프로젝트별 기록을 연결한다 (한 번만). 그 뒤 시작하는 세션의 막힘·멈춤·실패·되돌리기가 남는다.
+    pub fn set_journal(&self, journal: Arc<ProjectJournal>) {
+        let _ = self.journal.set(journal);
     }
 
     /// 등록 순서 그대로 (= UI 어댑터 목록 순서).
@@ -315,6 +324,15 @@ impl SessionManager {
             }
             managed.snapshot_of(&state)
         };
+        if let (Some(journal), Some(project)) = (self.journal.get(), &managed.project_id) {
+            journal.record(
+                project,
+                JournalKind::RolledBack,
+                summary,
+                &managed.id,
+                &managed.title,
+            );
+        }
         safe_broadcast(&self.broadcaster, &snapshot);
     }
 
@@ -410,10 +428,20 @@ impl SessionManager {
     ) {
         let persistence = self.persistence.clone();
         let broadcaster = self.broadcaster.clone();
+        let journal = self.journal.get().cloned();
         let thread_session = managed.clone();
         let spawned = thread::Builder::new()
             .name(format!("fit-{}", managed.id))
-            .spawn(move || run_adapter(thread_session, adapter, persistence, broadcaster, resume));
+            .spawn(move || {
+                run_adapter(
+                    thread_session,
+                    adapter,
+                    persistence,
+                    broadcaster,
+                    journal,
+                    resume,
+                )
+            });
         if let Err(e) = spawned {
             managed.running.store(false, Ordering::SeqCst);
             let failed = managed
@@ -440,10 +468,14 @@ fn run_adapter(
     adapter: Arc<dyn AgentAdapter>,
     persistence: Arc<dyn AgentEventListener>,
     broadcaster: Arc<dyn SessionBroadcaster>,
+    journal: Option<Arc<ProjectJournal>>,
     resume: bool,
 ) {
+    // 프로젝트 없는 세션(체험 어댑터 등)은 프로젝트 기록이 없다.
+    let journal = journal.filter(|_| managed.project_id.is_some());
     let listener_session = managed.clone();
     let listener_broadcaster = broadcaster.clone();
+    let listener_journal = journal.clone();
     let listener = move |event: &AgentEvent| {
         if let Err(detail) = catch_panic(|| persistence.on_event(event)) {
             tracing::warn!(
@@ -451,7 +483,30 @@ fn run_adapter(
                 "이벤트 영구 기록 오류를 격리했습니다: {detail}"
             );
         }
+        let note = listener_journal
+            .as_ref()
+            .and_then(|_| journal::notable(event))
+            .map(|(kind, summary)| {
+                // 허락 창에서 멈췄으면 무엇을 기다리다 멈췄는지 붙인다.
+                match listener_session.waiting_reason() {
+                    Some(waiting) if kind == JournalKind::Stopped => {
+                        (kind, format!("{summary} — {waiting}"))
+                    }
+                    _ => (kind, summary),
+                }
+            });
         let snapshot = listener_session.on_event(event);
+        if let (Some(journal), Some(project), Some((kind, summary))) =
+            (&listener_journal, &listener_session.project_id, note)
+        {
+            journal.record(
+                project,
+                kind,
+                &summary,
+                &listener_session.id,
+                &listener_session.title,
+            );
+        }
         safe_broadcast(&listener_broadcaster, &snapshot);
     };
     let workspace_session = managed.clone();
@@ -491,10 +546,21 @@ fn run_adapter(
         conversation_id,
         on_workspace: Arc::new(on_workspace),
     };
-    match catch_panic(|| adapter.execute(run)) {
+    let finished = match catch_panic(|| adapter.execute(run)) {
         Ok(Ok(result)) => managed.reconcile(&result),
         Ok(Err(reason)) | Err(reason) => managed.mark_unexpected_failure(&reason),
     };
+    if finished.status == SessionStatus::Failed
+        && let (Some(journal), Some(project)) = (&journal, &managed.project_id)
+    {
+        journal.record(
+            project,
+            JournalKind::Failed,
+            finished.attention_reason.as_deref().unwrap_or("실패"),
+            &managed.id,
+            &managed.title,
+        );
+    }
     // 터미널이 꺼진 뒤의 모습(running: false)으로 알린다.
     managed.running.store(false, Ordering::SeqCst);
     safe_broadcast(&broadcaster, &managed.snapshot());
@@ -697,6 +763,14 @@ impl ManagedSession {
 
     fn lock(&self) -> MutexGuard<'_, SessionState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 확인 필요면 무엇을 기다리는지 (허락 요청·질문 글).
+    fn waiting_reason(&self) -> Option<String> {
+        let state = self.lock();
+        (state.status == SessionStatus::NeedsReview)
+            .then(|| state.attention_reason.clone())
+            .flatten()
     }
 
     fn snapshot(&self) -> SessionSnapshot {

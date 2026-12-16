@@ -67,6 +67,8 @@ struct HookTarget {
     token: String,
     listener: Arc<dyn AgentEventListener>,
     turns: AtomicU32,
+    /// 이번 지시에서 안전장치가 막은 수 (프롬프트가 오면 0부터)
+    blocks: AtomicU32,
     /// 열려 있는 턴의 대화 기록 파일과 이미 읽은 위치 (턴이 끝나면 None)
     watch: Mutex<Option<TurnWatch>>,
 }
@@ -201,6 +203,7 @@ impl HookRegistry {
                 token: token.clone(),
                 listener,
                 turns: AtomicU32::new(0),
+                blocks: AtomicU32::new(0),
                 watch: Mutex::new(None),
             }),
         );
@@ -230,6 +233,7 @@ impl HookRegistry {
         }
         let event_name = payload["hook_event_name"].as_str().unwrap_or_default();
         let turn = if event_name == "UserPromptSubmit" {
+            target.blocks.store(0, Ordering::SeqCst);
             target.turns.fetch_add(1, Ordering::SeqCst) + 1
         } else {
             target.turns.load(Ordering::SeqCst)
@@ -279,6 +283,22 @@ impl HookRegistry {
         }
         if let Some(event) = map_hook(session_id, payload, turn) {
             target.listener.on_event(&event);
+        }
+        if event_name == GUARD_BLOCKED_EVENT {
+            // 에이전트가 막힌 일을 되풀이하면 사람이 방향을 잡아 주도록 확인 필요로 올린다 (에이전트에게는 아무것도 넣지 않는다).
+            let blocks = target.blocks.fetch_add(1, Ordering::SeqCst) + 1;
+            if blocks >= REPEATED_BLOCK_LIMIT {
+                target.listener.on_event(&AgentEvent::NeedsUserInput {
+                    session_id: session_id.to_string(),
+                    reason: format!(
+                        "이번 지시에서 안전장치가 {blocks}번 막았어요 — 막힌 일을 되풀이하는 것 같아요. 터미널에서 방향을 알려 주세요 (마지막: {})",
+                        guard_reason(payload)
+                    ),
+                    attempt_count: blocks,
+                    waiting_tool: Some(REPEATED_BLOCK_WAIT.to_string()),
+                    timestamp: Utc::now(),
+                });
+            }
         }
         Ok(())
     }
@@ -657,6 +677,17 @@ pub const GUARDED_TOOLS: &str = "Write|Edit|MultiEdit|NotebookEdit|Read|Bash|Glo
 
 /// 안전장치가 막은 일을 FIT에 알릴 때 쓰는 hook 이름 (claude가 아니라 `fit guard`가 보낸다).
 pub const GUARD_BLOCKED_EVENT: &str = "FitGuardBlocked";
+/// 안전장치가 막은 도구 기록(`ToolExecuted::output`)의 머리글. 뒤에 막은 이유가 붙는다.
+pub const BLOCKED_PREFIX: &str = "차단됨 — ";
+/// 한 지시(프롬프트 하나) 안에서 안전장치가 이만큼 막으면 `확인 필요`로 올린다.
+pub const REPEATED_BLOCK_LIMIT: u32 = 3;
+/// 되풀이해서 막혀 올린 `확인 필요`가 기다리는 것. 어떤 도구 호출과도 맞지 않아, 에이전트가 계속 다른 도구를 써도
+/// `작업 중`으로 덮이지 않는다 (사람이 다음 지시를 보내거나 턴이 끝나면 풀린다).
+pub const REPEATED_BLOCK_WAIT: &str = "fit:repeated-block";
+
+fn guard_reason(payload: &Value) -> &str {
+    payload["fit_reason"].as_str().unwrap_or("안전장치 규칙")
+}
 
 /// hook JSON → 하네스 이벤트. 상태와 상관없는 hook이면 None.
 pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEvent> {
@@ -729,10 +760,7 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
             question_text(input).unwrap_or("에이전트가 선택지를 물어봤어요")
         ))),
         GUARD_BLOCKED_EVENT => Some(executed(
-            format!(
-                "차단됨 — {}",
-                payload["fit_reason"].as_str().unwrap_or("안전장치 규칙")
-            ),
+            format!("{BLOCKED_PREFIX}{}", guard_reason(payload)),
             true,
             None,
         )),

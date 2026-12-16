@@ -670,6 +670,67 @@ fn hook을_따라_작업_중_확인_필요_안_읽음_완료가_차례로_바뀐
     }
 }
 
+#[test]
+fn 한_지시에서_안전장치가_세_번_막으면_확인_필요로_올리고_다음_지시에서_다시_센다() {
+    let dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(dir.path().to_path_buf());
+    let (manager, id, token) = start_waiting_session(&registry, "정리해 줘");
+    let send = |payload: Value| registry.deliver(&id, &token, &payload).unwrap();
+    let block = |reason: &str| {
+        hook(
+            "FitGuardBlocked",
+            json!({ "tool_name": "Bash", "tool_input": { "command": "rm -rf ../x" }, "fit_reason": reason }),
+        )
+    };
+
+    send(hook("UserPromptSubmit", json!({})));
+    send(block("폴더 밖"));
+    send(block("폴더 밖"));
+    let twice = wait_until(&manager, &id, |s| {
+        s.logs
+            .iter()
+            .filter(|l| l.summary.contains("차단됨"))
+            .count()
+            == 2
+    });
+    assert_eq!(twice.status, SessionStatus::Working, "두 번까지는 그대로");
+
+    send(block("비밀 파일"));
+    let stuck = wait_until(&manager, &id, |s| s.status == SessionStatus::NeedsReview);
+    let reason = stuck.attention_reason.unwrap();
+    assert!(
+        reason.contains("3번 막았어요") && reason.contains("(마지막: 비밀 파일)"),
+        "{reason}"
+    );
+
+    // 에이전트가 다른 도구를 계속 써도 확인 필요가 덮이지 않는다.
+    send(hook(
+        "PostToolUse",
+        json!({ "tool_name": "Read", "tool_input": { "file_path": "a.txt" } }),
+    ));
+    send(block("폴더 밖"));
+    let still = wait_until(&manager, &id, |s| {
+        s.attention_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("4번"))
+    });
+    assert_eq!(still.status, SessionStatus::NeedsReview);
+
+    // 사람이 다음 지시를 보내면 풀리고 처음부터 센다.
+    send(hook("UserPromptSubmit", json!({})));
+    send(block("폴더 밖"));
+    let fresh = wait_until(&manager, &id, |s| {
+        s.logs
+            .iter()
+            .filter(|l| l.summary.contains("차단됨"))
+            .count()
+            == 5
+    });
+    assert_eq!(fresh.status, SessionStatus::Working);
+
+    manager.cancel_session(&id).unwrap();
+}
+
 // ---- HTTP 수신 · fit hook 전송 ----
 
 fn app_with(registry: &Arc<HookRegistry>) -> axum::Router {

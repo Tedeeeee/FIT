@@ -6,6 +6,7 @@ pub mod diff_store;
 pub mod flow;
 pub mod guard;
 pub mod hooks;
+pub mod journal;
 pub mod model;
 pub mod projects;
 pub mod rollback;

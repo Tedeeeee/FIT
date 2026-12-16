@@ -26,6 +26,7 @@ use super::flow::{
     FlowError, FlowManager, FlowSnapshot, Gate1Decision, Gate2Decision, NewFlow, RoleDefaults,
 };
 use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
+use super::journal::{JournalView, ProjectJournal};
 use super::model::{
     AutonomyLevel, NotificationLevel, SessionSnapshot, SessionStatus, WorkspaceKind,
 };
@@ -61,6 +62,8 @@ pub struct AppState {
     diffs: Option<Arc<DiffStore>>,
     /// 지시마다 남기는 되돌리기 지점. FIT 데이터 폴더가 없으면 None — 그때는 되돌리기를 못 한다.
     rollback: Option<Arc<RollbackStore>>,
+    /// 프로젝트별 기록. FIT 데이터 폴더가 없으면 None — 그때는 빈 기록.
+    journal: Option<Arc<ProjectJournal>>,
 }
 
 /// 어댑터와 이벤트 영구 기록기로 SessionManager와 WebSocket 브로드캐스트를 묶어 라우터를 만든다.
@@ -133,6 +136,13 @@ pub fn build_app_full(
         }
     });
     let manager = Arc::new(SessionManager::new(adapters, persistence, broadcaster));
+    let journal = projects
+        .as_ref()
+        .and_then(|p| p.data_dir())
+        .map(|dir| ProjectJournal::new(dir.join("journal")));
+    if let Some(journal) = &journal {
+        manager.set_journal(journal.clone());
+    }
     if let Some(store) = &session_store {
         let restored = manager.restore(store.load());
         if !restored.is_empty() {
@@ -182,6 +192,7 @@ pub fn build_app_full(
         session_store,
         diffs,
         rollback,
+        journal,
     })
 }
 
@@ -223,6 +234,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/discover", get(discover_projects))
         .route("/api/projects/create", post(create_project))
         .route("/api/projects/{id}", axum::routing::delete(remove_project))
+        .route("/api/projects/{id}/journal", get(project_journal))
         .route("/api/projects/{id}/worktrees", post(create_named_worktree))
         .route(
             "/api/projects/{id}/worktrees/remove",
@@ -675,9 +687,34 @@ async fn remove_project(
         return forbidden;
     }
     match projects_of(&state).and_then(|p| p.remove(&id).map_err(ApiError::from)) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            if let Some(journal) = &state.journal {
+                journal.remove(&id);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => e.into_response(),
     }
+}
+
+/// 프로젝트 기록: 안전장치가 막은 일·사람이 멈춘 턴·실패한 세션·되돌린 지시 (최근 것부터) + 자주 있었던 일.
+async fn project_journal(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<JournalView> {
+    let projects = projects_of(&state)?;
+    if !projects.list().iter().any(|p| p.id == id) {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!("프로젝트를 찾을 수 없습니다: {id}"),
+        ));
+    }
+    let view = state
+        .journal
+        .as_ref()
+        .map(|journal| journal.view(&id))
+        .unwrap_or_default();
+    Ok(Json(view))
 }
 
 #[derive(serde::Deserialize)]
@@ -974,10 +1011,13 @@ async fn rollback_session(
     }
 }
 
-/// 세션 기록 한 줄: "2번째 지시 전으로 되돌림 — 파일 3개 (되돌리기 전 모습은 지점 #5), 그사이 커밋 1개는 그대로".
+/// 세션 기록 한 줄: "2번째 지시("로그인 고쳐 줘") 전으로 되돌림 — 파일 3개 (되돌리기 전 모습은 지점 #5), 그사이 커밋 1개는 그대로".
 fn rollback_summary(result: &RollbackResult) -> String {
     let target = match result.point.kind {
-        super::rollback::PointKind::Turn => format!("{}번째 지시 전으로", result.point.turn),
+        super::rollback::PointKind::Turn => match &result.point.prompt {
+            Some(prompt) => format!("{}번째 지시(\"{prompt}\") 전으로", result.point.turn),
+            None => format!("{}번째 지시 전으로", result.point.turn),
+        },
         super::rollback::PointKind::BeforeRollback => {
             format!("되돌리기 전(지점 #{})으로", result.point.id)
         }
