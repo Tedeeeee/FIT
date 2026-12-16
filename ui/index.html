@@ -648,6 +648,10 @@
     /* 멈춘 작업 다시 하기 창 */
     .dialog.retry { width: min(540px, 100%); max-height: min(720px, 100%); overflow-y: auto; gap: 12px; }
     .dialog p.rt-why { color: var(--fail); font-size: 12.5px; margin-top: -4px; }
+    .dialog .rt-adv { display: flex; gap: 9px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); cursor: pointer; }
+    .dialog .rt-adv input { margin-top: 3px; flex-shrink: 0; }
+    .dialog .rt-adv > span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    .dialog .rt-adv .an { color: var(--t2); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
     .dialog p.rb-err { color: var(--fail); }
     .diff-modal { width: min(1100px, 100%); height: min(760px, 100%); background: var(--bg); border: 1px solid var(--line-2); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; }
     .diff-modal .mh { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); font-weight: 650; }
@@ -800,6 +804,16 @@
     .wk.wait { border-style: dashed; }
     .wk.wait .say { color: var(--t3); }
     .wk .try, .wk .dfc { color: var(--t3); font-size: 11.5px; white-space: nowrap; cursor: default; }
+    /* 리더 조언 (멈춘 작업): 왼쪽 줄 하나로 묶고, 긴 말은 4줄까지 (누르면 펼침) */
+    .wk .adv { display: flex; flex-direction: column; gap: 6px; border-left: 2px solid var(--line-2); padding: 1px 0 1px 10px; }
+    .wk .adv .ah { display: flex; align-items: center; gap: 6px; color: var(--t2); font-size: 12px; font-weight: 650; }
+    .wk .adv .ah .svg { width: 13px; height: 13px; flex-shrink: 0; }
+    .wk .adv.dim .ah { color: var(--t3); font-weight: 600; }
+    .wk .adv.dim .ah .svg { animation: spin 1.2s linear infinite; }
+    .wk .adv .an { font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+    .wk .adv .an.open { display: block; }
+    .wk .adv.dim .an { color: var(--t3); cursor: default; }
+    .wk .adv .btn { align-self: flex-start; }
     .wk-head .prog i.skip { background: transparent; box-shadow: inset 0 0 0 1px var(--line-2); }
     .fl-more { margin-top: 22px; }
 
@@ -3519,7 +3533,11 @@
     const MAX_FLOW_TASKS = 6;
 
     // ---------- 데이터 ----------
-    function flowsSignature() { return [...flows.values()].map(f => `${f.id}:${f.stage}:${f.updatedAt}`).join(); }
+    // 바뀐 게 있을 때만 다시 그린다. 작업 상태·리더 조언·미룬 명령은 updatedAt이 그대로여도 바뀔 수 있어 같이 본다.
+    function flowsSignature() {
+      return [...flows.values()].map(f => [f.id, f.stage, f.updatedAt, f.attention || '', (f.deferred || []).length,
+        (f.tasks || []).map(t => `${t.state}/${t.advice?.state || ''}/${t.advice?.at || ''}`).join(',')].join(':')).join();
+    }
     async function loadFlows() {
       try {
         const res = await fetch('/api/flows');
@@ -4146,6 +4164,8 @@
       r.appendChild(el('span', `chip ${v.chip}`, v.label));
       h.appendChild(r);
       card.append(h, el('div', `say${v.sayCls ? ` ${v.sayCls}` : ''}`, v.say));
+      // 멈춘 작업에 리더 조언 (작업 단계에서만). 정하는 건 사람이고, 아래 다시 하기·빼고 계속은 그대로 쓸 수 있다.
+      if (isStopped(t) && f.stage === 'WORKING' && t.advice) card.appendChild(adviceBox(f, t, i));
       const files = t.changedFiles?.length ? t.changedFiles : t.task.files || [];
       if (files.length) {
         const chips = el('div', 'fchips');
@@ -4200,6 +4220,53 @@
       return card;
     }
 
+    // 리더 조언 (5-4): 작업이 멈추면 FIT가 리더에게 묻고, 리더가 다시 하기·빼기·기다리기 중 하나와 할 말을 남긴다.
+    const ADVICE_ACTION = { RETRY: '다시 하기', SKIP: '빼고 계속', WAIT: '기다리기' };
+    const readyRetry = (t) => t.advice?.state === 'READY' && t.advice.action === 'RETRY';
+    function adviceBox(f, t, i) {
+      const a = t.advice;
+      if (a.state === 'ASKING') {
+        const box = el('div', 'adv dim');
+        box.appendChild(el('div', 'ah', null));
+        box.firstChild.append(icon('loader'), '리더에게 묻는 중…');
+        return box;
+      }
+      if (a.state !== 'READY') {
+        const box = el('div', 'adv dim');
+        box.append(el('div', 'ah', '리더 조언 없음'), el('div', 'an', a.note || '조언을 받지 못했어요'));
+        return box;
+      }
+      const box = el('div', 'adv');
+      const head = el('div', 'ah');
+      head.append(icon('sparkle'), `리더 제안: ${ADVICE_ACTION[a.action] || a.action}`);
+      box.appendChild(head);
+      // 긴 말(600자까지)은 4줄까지만, 누르면 다 펼친다
+      if (a.note) {
+        const note = el('div', 'an', a.note);
+        note.title = '누르면 펼치거나 접어요';
+        note.onclick = () => note.classList.toggle('open');
+        box.appendChild(note);
+      }
+      // 따를 동작이 있는 제안만 단추 (기다리기는 글만)
+      if (a.action === 'RETRY') {
+        const b = button('btn sm', '그대로 따르기', async () => {
+          b.disabled = true;
+          try {
+            // AI·할 일은 그대로, 서버가 새 작업자 프롬프트 끝에 조언을 붙인다
+            const updated = await postJson(`/api/flows/${encodeURIComponent(f.id)}/tasks/${encodeURIComponent(t.task.id)}/retry`, 'POST', { followAdvice: true });
+            flows.set(updated.id, updated);
+            render();
+            toast(`${taskRole(t, i)} 작업을 리더 조언대로 다시 시작했어요.`);
+          } catch (e) { b.disabled = false; toast(e.message, true); }
+        }, 'check');
+        b.title = '맡을 AI·할 일은 그대로 두고, 리더 조언을 붙여 새 세션으로 다시 해요';
+        box.appendChild(b);
+      } else if (a.action === 'SKIP') {
+        box.appendChild(button('btn sm', '그대로 따르기', () => skipTask(f, t, i), 'check'));
+      }
+      return box;
+    }
+
     // 멈춘 작업 다시 하기: 맡을 AI·모델·할 일을 미리 채운 작은 창. 바꾼 것만 보낸다 (안 보낸 건 서버가 지난번 그대로 쓴다).
     // 새 세션은 지금 오케스트레이션 브랜치에서 시작하고, 이미 합친 작업은 그대로 둔다. 오류(409 등)는 창 안에 그대로.
     function openRetry(f, t, i) {
@@ -4220,11 +4287,19 @@
       const field = (tag, label, input) => { const x = el(tag, 'mf'); x.append(el('span', 'mk', label), input); return x; };
       const err = el('p', 'rb-err');
       err.hidden = true;
+      // 리더가 다시 하기를 권했으면 그 조언을 새 작업자에게 같이 넘길지 (기본은 넘김)
+      let follow = null;
+      if (readyRetry(t)) {
+        follow = el('input');
+        follow.type = 'checkbox';
+        follow.checked = true;
+      }
       const go = button('btn acc', '다시 하기', async () => {
         const body = {};
         if (agent && (agent.adapterId !== was.adapterId || (agent.model || null) !== was.model)) body.agent = resolveChoice(agent);
         const d = detail.value.trim();
         if (d && d !== (t.task.detail || '').trim()) body.detail = d;
+        if (follow?.checked) body.followAdvice = true;
         go.disabled = true;
         err.hidden = true;
         let updated;
@@ -4239,8 +4314,15 @@
       acts.append(button('btn', '그만두기', close), go);
       box.append(el('h2', null, `${role} 다시 하기`), el('p', 'rb-q', t.task.title));
       if (t.problem) box.appendChild(el('p', 'rt-why', `멈춘 이유: ${t.problem}`));
-      box.append(field('div', '맡을 AI', agentPicker(agent, false, (v) => { agent = v; })), field('label', '할 일', detail),
-        el('p', 'mem-note', '지금 오케스트레이션 브랜치에서 새 세션으로 시작해요. 이미 합친 작업은 그대로 두고, 멈춘 이유는 작업자에게 같이 알려요.'),
+      box.append(field('div', '맡을 AI', agentPicker(agent, false, (v) => { agent = v; })), field('label', '할 일', detail));
+      if (follow) {
+        const fl = el('label', 'rt-adv');
+        const txt = el('span');
+        txt.append(el('b', null, '리더 조언도 같이 넘기기'), el('span', 'an', t.advice.note));
+        fl.append(follow, txt);
+        box.appendChild(fl);
+      }
+      box.append(el('p', 'mem-note', '지금 오케스트레이션 브랜치에서 새 세션으로 시작해요. 이미 합친 작업은 그대로 두고, 멈춘 이유는 작업자에게 같이 알려요.'),
         err, acts);
       document.body.appendChild(back);
       detail.focus();
