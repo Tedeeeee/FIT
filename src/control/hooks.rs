@@ -8,6 +8,7 @@
 //! - 사람이 턴 도중에 끊으면(Esc, 허락 창에서 거절) claude는 응답 끝 hook을 부르지 않는다. 그래서 턴이 열려 있는 동안
 //!   대화 기록 파일(`transcript_path`)에 새로 붙는 줄을 [`INTERRUPT_POLL`]마다 읽어, 끊었다는 줄
 //!   (`[Request interrupted by user…]`)이 나오면 턴을 끝낸다 ([`HookRegistry::check_interrupts`]).
+//!   생각하는 중의 Esc는 기록에도 안 남아서, 작업 중에 FIT 터미널로 들어온 Esc 키로 안다 ([`HookRegistry::escape_pressed`]).
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -23,6 +24,7 @@ use std::time::Duration;
 use chrono::Utc;
 use serde_json::{Map, Value, json};
 
+use super::model::SessionStatus;
 use crate::harness::event::{AgentEvent, AgentEventListener};
 
 /// FIT 서버에 hook을 보낼 때 쓰는 헤더 이름.
@@ -43,6 +45,13 @@ pub const INTERRUPTED_MESSAGE: &str =
     "답하는 중에 멈췄어요 (Esc). 터미널에서 다음 지시를 기다려요.";
 pub const INTERRUPTED_TOOL_MESSAGE: &str =
     "도구를 쓰려다 멈췄어요 (거절 또는 Esc). 터미널에서 다음 지시를 기다려요.";
+/// 작업 중에 사람이 FIT 터미널에서 Esc를 눌러 끝낸 턴의 결과 글.
+pub const ESCAPE_MESSAGE: &str = "Esc로 멈췄어요. 터미널에서 다음 지시를 기다려요.";
+
+/// 터미널 키 입력이 Esc 한 번인지. 방향키·Alt 조합은 `\x1b[A`처럼 뒤에 글자가 붙어 함께 오므로 다르다.
+pub fn is_escape_key(data: &str) -> bool {
+    data == "\u{1b}"
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookError {
@@ -99,7 +108,8 @@ impl TurnWatch {
 /// 대화 기록 한 줄이 "사람이 끊었다"는 표시면 결과 글을 돌려준다 (둘 다 실측).
 /// - claude: 사람 메시지로 `[Request interrupted by user]`(답하는 중 Esc) 또는
 ///   `[Request interrupted by user for tool use]`(허락 창에서 거절, 도구 도중 Esc)를 남긴다.
-///   답을 쓰기 전(생각하는 중)에 Esc를 누르면 아무것도 남기지 않고 프롬프트를 입력칸에 되돌린다 — 이때는 못 알아챈다.
+///   답을 쓰기 전(생각하는 중)에 Esc를 누르면 아무것도 남기지 않고 프롬프트를 입력칸에 되돌린다
+///   — 이때는 키 입력으로 안다([`HookRegistry::escape_pressed`]).
 /// - agy: 끊긴 단계를 `"status": "CANCELED"`로, 허락 창에서 거절한 도구 단계를 `ERROR`(`user denied permission`)로 남긴다.
 fn interrupt_note(line: &str) -> Option<&'static str> {
     const MARKER: &str = "[Request interrupted by user";
@@ -296,6 +306,31 @@ impl HookRegistry {
                 });
             }
         }
+    }
+
+    /// 사람이 FIT 터미널에서 Esc를 눌렀다. 세션이 작업 중이면 그 턴을 멈춘 것으로 끝낸다 (안 읽음, [`ESCAPE_MESSAGE`]).
+    /// - claude는 답을 쓰기 전(생각하는 중)이나 프롬프트 hook이 도는 중에 끊기면 hook도 대화 기록도 남기지 않는다(실측).
+    ///   그래서 대화 기록 대신 사람의 키 입력으로 안다.
+    /// - Esc가 메뉴만 닫고 CLI가 계속 일했다면, 다음 hook(도구 끝·응답 끝)이 상태를 다시 맞춘다.
+    /// - 작업 중이 아니면(확인 필요의 허락 창 거절 등) 아무것도 하지 않는다 — 그건 대화 기록으로 안다.
+    ///
+    /// 턴을 끝냈으면 true.
+    pub fn escape_pressed(&self, session_id: &str, status: Option<SessionStatus>) -> bool {
+        if status != Some(SessionStatus::Working) {
+            return false;
+        }
+        let Some(target) = lock(&self.targets).get(session_id).cloned() else {
+            return false;
+        };
+        // 대화 기록에 끊김 줄이 뒤따라 와도 같은 턴을 두 번 끝내지 않는다. CLI가 계속하면 다음 hook에서 다시 지켜본다.
+        *lock(&target.watch) = None;
+        target.listener.on_event(&AgentEvent::TurnCompleted {
+            session_id: session_id.to_string(),
+            final_message: ESCAPE_MESSAGE.to_string(),
+            turn_count: target.turns.load(Ordering::SeqCst),
+            timestamp: Utc::now(),
+        });
+        true
     }
 
     /// claude 설정 파일을 써서 그 경로를 돌려준다. 서버 주소를 아직 모르면 None (hook 없이 실행).

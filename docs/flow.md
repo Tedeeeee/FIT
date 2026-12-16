@@ -200,7 +200,11 @@ sequenceDiagram
 - 턴 도중 사람이 끊으면(Esc, 허락 창에서 거절) claude·agy는 응답 끝 hook을 부르지 않는다. 그래서 턴이 열린 동안(`UserPromptSubmit` ~ `Stop`) hook의 대화 기록 파일(`transcript_path`, agy는 `transcriptPath`)에 새로 붙는 줄을 1초마다 읽고, 끊었다는 줄이 나오면 그 턴을 `안 읽음`으로 끝낸다(결과 글 "답하는 중에 멈췄어요 (Esc)…" / "도구를 쓰려다 멈췄어요 (거절 또는 Esc)…", `HookRegistry::check_interrupts`).
   - claude: 사람 메시지 `[Request interrupted by user]` · `[Request interrupted by user for tool use]`
   - agy: 단계의 `"status": "CANCELED"`, 거절한 도구 단계의 `ERROR`(`user denied permission`)
-  - 못 잡는 것: claude에서 답을 쓰기 전(생각하는 중)에 Esc — claude가 아무것도 남기지 않고 프롬프트를 입력칸에 되돌린다. 다음 지시를 보내면 다시 맞아진다.
+  - 대화 기록에 안 남는 것: claude에서 답을 쓰기 전(생각하는 중)이나 프롬프트 hook이 도는 중에 Esc — claude가 hook도 기록도 남기지 않고 프롬프트를 입력칸에 되돌린다(1분이 지나도 `idle_prompt` 알림도 안 옴, 실제 확인).
+- **Esc 키**: 세션이 `작업 중`일 때 사람이 FIT 터미널에서 Esc를 누르면(키 입력이 `\x1b` 하나 — 방향키·Alt 조합은 뒤에 글자가 붙어 다르다) 그 턴을 바로 `안 읽음`으로 끝낸다(결과 글 "Esc로 멈췄어요. 터미널에서 다음 지시를 기다려요.", `HookRegistry::escape_pressed`). 위 대화 기록 감시보다 먼저 알고, 같은 턴을 두 번 끝내지 않게 감시를 닫는다.
+  - Esc가 메뉴만 닫고 CLI가 계속 일했다면 다음 hook(도구 끝 → `작업 중`, 응답 끝 → 진짜 답으로 `안 읽음`)이 다시 맞춘다.
+  - `확인 필요`(허락 창·질문 창)에서의 Esc는 건드리지 않는다 — claude가 대화 기록에 끊김 줄을 남겨 위 감시가 잡는다(질문 창 Esc 실제 확인).
+  - claude 실제 확인(2026-12-16, haiku): 생각 중 Esc → 0.2초 뒤 `안 읽음`, 입력칸에 돌아온 프롬프트를 다시 보내면 턴 #2 → `작업 중` → 답과 함께 `안 읽음`. codex·agy는 실제로 안 눌러 봄.
 - 토큰이 틀리면 403, 끝난 세션이면 404, 브라우저(Origin 헤더)에서 온 요청은 403. 세션이 끝나면 등록과 설정 파일을 지운다.
 - worktree는 세션이 끝나도 남긴다 (변경 보기·남기기·버리기는 6-1절).
 - 상태는 아직 "작업 중 → 끝"뿐이다. 승인 대기·질문을 `확인 필요`로 올리는 건 3단계(CLI hook).

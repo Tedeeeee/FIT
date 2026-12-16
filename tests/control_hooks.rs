@@ -11,8 +11,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use fit::control::adapter::{AdapterRun, AgentAdapter};
 use fit::control::hooks::{
-    HookError, HookRegistry, TOKEN_HEADER, claude_hook_settings, forward_hook, last_assistant_text,
-    map_hook, tool_call_key,
+    ESCAPE_MESSAGE, HookError, HookRegistry, TOKEN_HEADER, claude_hook_settings, forward_hook,
+    is_escape_key, last_assistant_text, map_hook, tool_call_key,
 };
 use fit::control::model::{SessionSnapshot, SessionStatus};
 use fit::control::session_manager::{NewSession, SessionManager, noop_broadcaster};
@@ -752,6 +752,121 @@ fn claude가_턴_도중_끊었다고_기록하면_그_턴을_끝낸다() {
         completed_messages(&events).last().unwrap(),
         "도구를 쓰려다 멈췄어요 (거절 또는 Esc). 터미널에서 다음 지시를 기다려요."
     );
+}
+
+#[test]
+fn 터미널_키_입력_중_esc_한_번만_esc로_본다() {
+    assert!(is_escape_key("\u{1b}"));
+    assert!(!is_escape_key("\u{1b}[A"), "방향키");
+    assert!(!is_escape_key("\u{1b}b"), "Alt 조합");
+    assert!(!is_escape_key("\r"));
+}
+
+#[test]
+fn 작업_중에_esc를_누르면_그_턴을_한_번만_끝내고_작업_중이_아니면_그대로_둔다() {
+    let dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(dir.path().to_path_buf());
+    let (token, events) = interrupt_target(&registry);
+    let path = transcript(dir.path(), &[]);
+    let prompt = hook("UserPromptSubmit", json!({ "transcript_path": path }));
+    registry.deliver("s1", &token, &prompt).unwrap();
+
+    // 허락 창·끝난 세션·모르는 세션에서는 Esc로 턴을 끝내지 않는다 (허락 창 거절은 대화 기록으로 안다).
+    for status in [
+        Some(SessionStatus::NeedsReview),
+        Some(SessionStatus::Unread),
+        None,
+    ] {
+        assert!(!registry.escape_pressed("s1", status), "{status:?}");
+    }
+    assert!(!registry.escape_pressed("없는세션", Some(SessionStatus::Working)));
+    assert!(completed_messages(&events).is_empty());
+
+    // 생각하는 중 Esc: claude는 아무것도 남기지 않는다(실측) → 키 입력으로 끝낸다.
+    assert!(registry.escape_pressed("s1", Some(SessionStatus::Working)));
+    assert_eq!(completed_messages(&events), vec![ESCAPE_MESSAGE]);
+
+    // 답하는 중 Esc였다면 끊김 줄이 뒤따라 오지만 같은 턴을 두 번 끝내지 않는다.
+    append(
+        Path::new(&path),
+        &claude_line(
+            "user",
+            json!([{ "type": "text", "text": "[Request interrupted by user]" }]),
+        ),
+    );
+    registry.check_interrupts();
+    assert_eq!(completed_messages(&events).len(), 1);
+}
+
+#[test]
+fn esc가_메뉴만_닫고_claude가_계속_일하면_다음_hook이_상태를_다시_맞춘다() {
+    let dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(dir.path().to_path_buf());
+    let token = Arc::new(Mutex::new(None));
+    let adapter: Arc<dyn AgentAdapter> = Arc::new(WaitingAdapter {
+        registry: registry.clone(),
+        token: token.clone(),
+    });
+    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
+    let id = manager
+        .start_session(NewSession {
+            adapter_id: Some("waiting".into()),
+            project_id: None,
+            base_ref: None,
+            model: None,
+            title: None,
+            prompt: Some("오래 생각해 줘".into()),
+            autonomy_level: None,
+            notification_level: None,
+            workspace: None,
+            worktree: None,
+            folder: None,
+        })
+        .unwrap()
+        .id;
+    let deadline = Instant::now() + WAIT;
+    let token = loop {
+        if let Some(t) = token.lock().unwrap().clone() {
+            break t;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    };
+    let send = |payload: Value| registry.deliver(&id, &token, &payload).unwrap();
+    let press_escape = || {
+        let status = manager.get_session(&id).ok().map(|s| s.status);
+        registry.escape_pressed(&id, status)
+    };
+
+    send(hook("UserPromptSubmit", json!({})));
+    wait_until(&manager, &id, |s| s.status == SessionStatus::Working);
+    assert!(press_escape());
+    let stopped = wait_until(&manager, &id, |s| s.status == SessionStatus::Unread);
+    assert_eq!(stopped.final_message.as_deref(), Some(ESCAPE_MESSAGE));
+    assert!(
+        !press_escape(),
+        "이미 멈춘 세션에서 또 누르면 아무 일도 없다"
+    );
+
+    // 사실은 계속 일하고 있었다 → 도구 소식에 작업 중, 응답 끝에 진짜 답으로.
+    send(hook(
+        "PostToolUse",
+        json!({ "tool_name": "Read", "tool_input": { "file_path": "a.txt" } }),
+    ));
+    wait_until(&manager, &id, |s| s.status == SessionStatus::Working);
+    let path = transcript(
+        dir.path(),
+        &[
+            json!({ "type": "user", "message": { "content": "오래 생각해 줘" } }),
+            json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "다 생각했어요." }] } }),
+        ],
+    );
+    send(hook("Stop", json!({ "transcript_path": path })));
+    let done = wait_until(&manager, &id, |s| {
+        s.final_message.as_deref() == Some("다 생각했어요.")
+    });
+    assert_eq!(done.status, SessionStatus::Unread);
+    manager.cancel_session(&id).unwrap();
 }
 
 #[test]

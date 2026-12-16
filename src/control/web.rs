@@ -1127,8 +1127,17 @@ async fn terminal_socket(
             (Some(_), Err(rejection)) => rejection.into_response(),
         };
     };
+    // 작업 중에 사람이 Esc를 누르면 그 턴을 멈춘 것으로 본다 (터미널 ID = 세션 ID, `HookRegistry::escape_pressed`).
+    let on_escape = move || {
+        if let Some(hooks) = &state.hooks {
+            let status = state.manager.get_session(&id).ok().map(|s| s.status);
+            hooks.escape_pressed(&id, status);
+        }
+    };
     match upgrade {
-        Ok(upgrade) => upgrade.on_upgrade(move |socket| relay_terminal(socket, terminal)),
+        Ok(upgrade) => {
+            upgrade.on_upgrade(move |socket| relay_terminal(socket, terminal, on_escape))
+        }
         Err(rejection) => rejection.into_response(),
     }
 }
@@ -1158,7 +1167,8 @@ enum TerminalInput {
 }
 
 /// 지금까지의 화면을 먼저 보내고, 이후 출력과 종료 소식을 흘려보내며, 키 입력·크기 변경을 터미널에 전달한다.
-async fn relay_terminal(mut socket: WebSocket, terminal: Arc<Terminal>) {
+/// 키 입력이 Esc 한 번이면 `on_escape`를 부른다.
+async fn relay_terminal(mut socket: WebSocket, terminal: Arc<Terminal>, on_escape: impl Fn()) {
     let subscription = terminal.subscribe();
     let mut events = subscription.events;
     if !subscription.history.is_empty()
@@ -1189,7 +1199,11 @@ async fn relay_terminal(mut socket: WebSocket, terminal: Arc<Terminal>) {
                 }
             }
             incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => apply_terminal_input(&terminal, text.as_str()),
+                Some(Ok(Message::Text(text))) => {
+                    if apply_terminal_input(&terminal, text.as_str()) {
+                        on_escape();
+                    }
+                }
                 Some(Ok(_)) => {}
                 Some(Err(_)) | None => break,
             },
@@ -1197,14 +1211,22 @@ async fn relay_terminal(mut socket: WebSocket, terminal: Arc<Terminal>) {
     }
 }
 
-fn apply_terminal_input(terminal: &Terminal, text: &str) {
-    let result = match serde_json::from_str::<TerminalInput>(text) {
-        Ok(TerminalInput::Input { data }) => terminal.write_input(data.as_bytes()),
-        Ok(TerminalInput::Resize { cols, rows }) => terminal.resize(cols, rows),
-        Err(e) => Err(format!("터미널 메시지를 읽지 못했습니다: {e}")),
+/// 브라우저 메시지를 터미널에 전달한다. Esc 키 한 번을 전달했으면 true.
+fn apply_terminal_input(terminal: &Terminal, text: &str) -> bool {
+    let (result, escape) = match serde_json::from_str::<TerminalInput>(text) {
+        Ok(TerminalInput::Input { data }) => (
+            terminal.write_input(data.as_bytes()),
+            super::hooks::is_escape_key(&data),
+        ),
+        Ok(TerminalInput::Resize { cols, rows }) => (terminal.resize(cols, rows), false),
+        Err(e) => (Err(format!("터미널 메시지를 읽지 못했습니다: {e}")), false),
     };
-    if let Err(message) = result {
-        tracing::debug!("터미널 입력을 처리하지 못했습니다: {message}");
+    match result {
+        Ok(()) => escape,
+        Err(message) => {
+            tracing::debug!("터미널 입력을 처리하지 못했습니다: {message}");
+            false
+        }
     }
 }
 
