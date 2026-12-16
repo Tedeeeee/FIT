@@ -230,7 +230,12 @@ sequenceDiagram
 - claude 설정의 PreToolUse hook(도구: `Write|Edit|MultiEdit|NotebookEdit|Read|Bash|Glob|Grep`)으로 실행된다. FIT 서버를 거치지 않고 규칙 코드가 바로 판단한다 (LLM 판단 아님).
 - 규칙: ① 작업 폴더 밖 파일 수정 금지(`~/.claude`·세션 임시 폴더·시스템 임시 폴더 허용, 읽기는 허용) ② 비밀 파일(`.env`·`.env.*`(`.env.example` 등 제외)·`*.pem`·`*.key`·`id_rsa*`·`id_ed25519*`·`credentials.json`·`.netrc`) 읽기·수정·Bash 명령 금지 ③ `main`/`master`로 직접 push·강제 push 금지.
 - 막을 때: stdout에 `permissionDecision: deny` JSON(이유 포함) → claude는 도구를 실행하지 않고 이유를 읽는다. 동시에 FIT에 `FitGuardBlocked`를 보내 세션 기록에 `차단됨 — 이유`(오류 표시)로 남는다. 통과면 아무것도 쓰지 않는다.
-- 한계: Bash 명령의 파일 쓰기 경로는 해석하지 않는다. 입력이 깨졌으면 막지 않는다.
+- 셸 명령도 ①을 본다 (`find_outside_write`): `>`·`>>` 내보내기 대상, 쓰기 명령의 경로 인자(`rm`·`del`·`mkdir`·`touch`·`mv`·`tee`·`Remove-Item`·`New-Item`·`Move-Item`은 모두, `Set-Content`·`Add-Content`·`Out-File`·`Rename-Item`은 첫 경로, `cp`·`copy`·`Copy-Item`은 대상만, `sed -i`는 파일들)가 허용 폴더 밖이면 **막는다**(사람 확인이 아니라).
+  - 경로 풀기: 같은 명령 안의 `cd`를 따라가고, `bash -c`·`powershell -Command`·`cmd /c` 안도 본다. `~`·`$HOME`·`$env:USERPROFILE`·`%USERPROFILE%` → 홈, `$TMPDIR`·`$env:TEMP`·`%TEMP%` → 임시 폴더, Windows에서 Git Bash 경로 `/c/…` → `C:/…`, `/tmp` → 임시 폴더. `*` 같은 이름 패턴은 그 앞 폴더까지만 본다. `/dev/null`·`nul`·`$null`은 뺀다. heredoc 본문(`<<EOF` … `EOF`)은 파일에 쓸 글이라 명령으로 보지 않는다.
+  - agy가 명령에 실행 폴더(`Cwd`)를 주면 그 기준으로 푼다 (2026-12-16 실측에선 `Cwd` 없이 `CommandLine`만 왔다).
+  - 실제 확인(2026-12-16): claude haiku `echo hi > ~/…` → `차단됨`, agy `Set-Content -Path ~/… -Value hi` → `차단됨`, 둘 다 파일 안 생김.
+- 한계: 경로는 글자로만 푼다 — 모르는 변수(`$OUT`)·스크립트(`python x.py`)·다운로드(`curl -o`)가 쓰는 파일은 못 본다(그런 명령은 자동 허락이 아니라 사람 확인으로 간다). 입력이 깨졌으면 막지 않는다.
+- hook이 꺼지는 때: FIT 서버 주소는 서버가 요청을 받기 **전에** 정해져(`main.rs prepare` → `set_base_url`) 주소를 모르는 채 세션이 시작될 틈은 없다. 세션의 CLI는 FIT와 함께 꺼지고(`KILL_ON_JOB_CLOSE`) 실행 중인 `fit.exe`는 잠겨 덮어쓸 수 없어, "FIT를 다시 빌드하는 동안 hook이 실패"하는 때도 없다.
 
 
 ## 6-3. 멀티 에이전트 흐름 (작은 버전, `control::flow`)
@@ -272,7 +277,7 @@ agy hook (모두 `fit.exe agy-hook <작업 폴더> <주소> <토큰>`, stdin = a
 - agy 도구 실패(실측): agy는 실패해도 `PostToolUse` 하나만 보낸다. `error`가 비어 있지 않거나, 명령이면 `result`가 `Command exited with code N.`(N≠0)로 시작하면 실패로 본다 → "명령 — 실패: Exit code 1".
 - agy 실제 확인(2026-12-16, `gemini-4-hydrogen-low`, 사용자 agy 설정 = Auto mode): 안전장치 사람 확인 → `확인 필요` → 터미널 "1. Yes" → `작업 중` → `안 읽음` / FIT가 허락한 명령(`npm test`)은 agy도 따로 묻지 않음 / 생각 중 Esc → agy가 멈추고("Interrupted") 대화 기록엔 아무것도 안 남음 → FIT는 Esc 키로 0.1초 뒤 `안 읽음`. agy의 다른 권한 모드(매번 묻기 등)는 안 돌려 봄.
 
-- agy 도구 → Claude 모양: `CommandLine`이 있으면 Bash, 경로 인자가 있으면 이름에 write/edit/replace/delete/move/create가 들어가면 Write, 아니면 Read.
+- agy 도구 → Claude 모양: `CommandLine`이 있으면 Bash(`Cwd`가 있으면 `tool_input.cwd`로), 경로 인자가 있으면 이름에 write/edit/replace/delete/move/create가 들어가면 Write, 아니면 Read.
 - hook 파일은 `worktree::FIT_SESSION_FILES`로 변경 보기·커밋·작업 상태에서 뺀다.
 - agy는 hook이 **실패하면 그냥 진행**한다 — 명령 줄 따옴표가 깨지지 않게 주의(바깥은 agy가 감싼다).
 - 신뢰 안 한 폴더에서는 시작 때 작업 폴더 hook을 읽지 않는다(신뢰는 하위 폴더로 안 이어짐) → FIT가 띄우기 전에 작업 폴더를 agy `trustedWorkspaces`에 넣고, 지워진 FIT 작업 폴더 항목은 그때 뺀다(`trust_agy_workspace`).

@@ -4,12 +4,15 @@
 //! - 막을 때는 이유를 stderr에 쓰고 종료 코드 2로 끝난다 (claude는 도구를 실행하지 않고 그 이유를 읽는다).
 //! - 규칙
 //!   1. 작업 폴더(worktree) 밖 파일 수정 금지. 단 claude 자기 설정 폴더(`~/.claude`), 세션 임시 폴더, 시스템 임시 폴더는 허용.
+//!      파일 도구뿐 아니라 셸 명령도 본다: `>`·`>>` 내보내기, `rm`·`mkdir`·`cp`·`mv`·`tee`·`Remove-Item`·`Set-Content`·`Out-File`·`sed -i` 등.
 //!   2. 비밀 파일 접근 금지: `.env`·`.env.*`(예시 파일 `.env.example` 등 제외), `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`,
 //!      `credentials.json`, `.netrc` — 파일 도구(읽기 포함)와 Bash 명령 모두.
 //!   3. 위험한 git push 금지: `main`/`master`로 직접 push, 강제 push(`--force`, `-f`, `--force-with-lease`, `+refspec`).
 //!   4. 그 밖의 셸 명령 중 읽기·테스트·빌드가 아닌 것(삭제·설치·`>` 내보내기 등)은 사람 확인([`decide`]):
 //!      claude는 터미널에 허락 창을 띄우고(`permissionDecision: ask`), codex는 실행하지 않고 사람에게 물어보라고 돌려보낸다.
 //! - 한계: 명령은 이름과 모양으로만 나눈다. 자동 허락 명령(테스트·빌드)이 실행하는 스크립트 안까지는 보지 않는다.
+//!   셸 명령의 경로도 글자로만 푼다 — 모르는 변수(`$OUT`), 스크립트(`python x.py`)·다운로드(`curl -o`)가 쓰는 파일은 못 본다
+//!   (그런 명령은 자동 허락이 아니라 사람 확인으로 간다).
 
 use std::path::{Component, Path, PathBuf};
 
@@ -85,9 +88,509 @@ pub fn check(payload: &Value, worktree: &Path) -> Option<String> {
     if tool == "Bash"
         && let Some(command) = input["command"].as_str()
     {
-        return check_command(command);
+        if let Some(reason) = check_command(command) {
+            return Some(reason);
+        }
+        // agy는 명령마다 실행 폴더를 따로 줄 수 있다 (`Cwd` → `cwd`).
+        let cwd = input["cwd"].as_str().map(PathBuf::from).unwrap_or(cwd);
+        if let Some(target) = find_outside_write(command, &mut Some(cwd), worktree, payload, 0) {
+            return Some(format!(
+                "FIT 안전장치: 이 세션이 일하는 폴더 밖 파일을 바꾸는 명령은 실행할 수 없습니다 ({}). 이 세션의 폴더는 {} 입니다.",
+                target.display(),
+                worktree.display()
+            ));
+        }
     }
     None
+}
+
+/// 명령 안에서 다른 셸 명령을 부르는 깊이 한도 (`bash -c "powershell -Command …"`).
+const NESTED_LIMIT: usize = 3;
+
+/// Bash 명령이 만들거나 고치거나 지우는 파일 중 허용 폴더 밖인 첫 경로 (규칙 1의 명령판).
+/// - 보는 것: `>`·`>>` 내보내기, 지우기·만들기·옮기기·복사·쓰기 명령([`written_paths`])과 `sed -i`.
+/// - `cd`로 옮긴 폴더를 따라가고, `bash -c`·`powershell -Command`·`cmd /c` 안의 명령도 본다.
+/// - 변수로 된 경로는 홈·임시 폴더만 풀고 나머지는 판단하지 않는다 (그런 명령도 [`classify_command`]가 사람 확인으로 보낸다).
+/// - heredoc 본문(`<<EOF` 다음 줄부터 `EOF`까지)은 파일에 쓸 글이라 명령으로 보지 않는다.
+fn find_outside_write(
+    command: &str,
+    cwd: &mut Option<PathBuf>,
+    worktree: &Path,
+    payload: &Value,
+    depth: usize,
+) -> Option<PathBuf> {
+    for segment in split_commands(&strip_heredoc_bodies(command)) {
+        let (words, redirects) = command_words(&segment);
+        let words = strip_command_prefix(words);
+        let program = words
+            .first()
+            .and_then(|w| Path::new(w).file_stem())
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let args = words.get(1..).unwrap_or_default();
+        if depth < NESTED_LIMIT
+            && let Some(inner) = nested_command(&program, args)
+            && let Some(found) =
+                find_outside_write(&inner, &mut cwd.clone(), worktree, payload, depth + 1)
+        {
+            return Some(found);
+        }
+        let outside = redirects
+            .iter()
+            .chain(written_paths(&program, args).iter())
+            .filter_map(|word| target_path(cwd.as_deref(), word))
+            .find(|target| !is_allowed_write(target, worktree, payload));
+        if outside.is_some() {
+            return outside;
+        }
+        match program.as_str() {
+            "cd" | "chdir" | "pushd" | "set-location" | "sl" => {
+                *cwd = match args.iter().find(|a| !is_option(a, false)) {
+                    None => home_dir(),
+                    Some(dir) if dir == "-" => None,
+                    Some(dir) => target_path(cwd.as_deref(), dir),
+                }
+            }
+            "popd" => *cwd = None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 명령 한 토막을 단어와 내보내기(`>`, `>>`) 대상으로 나눈다. 따옴표는 벗기고 `$`·`%`는 그대로 둔다.
+/// `2>`·`*>`의 앞 숫자(파일 번호), `>&2`, `<` 입력 파일·heredoc 구분자는 단어로 치지 않는다.
+fn command_words(segment: &str) -> (Vec<String>, Vec<String>) {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Next {
+        Word,
+        Redirect,
+        Input,
+    }
+    fn push(word: &mut String, next: &mut Next, words: &mut Vec<String>, out: &mut Vec<String>) {
+        if word.is_empty() {
+            return;
+        }
+        let word = std::mem::take(word);
+        match *next {
+            Next::Word => words.push(word),
+            Next::Redirect => out.push(word),
+            Next::Input => {}
+        }
+        *next = Next::Word;
+    }
+    let (mut words, mut redirects) = (Vec::new(), Vec::new());
+    let mut current = String::new();
+    let mut next = Next::Word;
+    let mut quote: Option<char> = None;
+    let mut chars = segment.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => current.push(c),
+            None => match c {
+                '"' | '\'' => quote = Some(c),
+                '>' => {
+                    if current.chars().all(|d| d.is_ascii_digit() || d == '*') {
+                        current.clear();
+                    }
+                    push(&mut current, &mut next, &mut words, &mut redirects);
+                    while matches!(chars.peek(), Some('>' | '|')) {
+                        chars.next();
+                    }
+                    if chars.peek() == Some(&'&') {
+                        chars.next();
+                        while chars
+                            .peek()
+                            .is_some_and(|d| d.is_ascii_digit() || *d == '-')
+                        {
+                            chars.next();
+                        }
+                    } else {
+                        next = Next::Redirect;
+                    }
+                }
+                '<' => {
+                    push(&mut current, &mut next, &mut words, &mut redirects);
+                    while matches!(chars.peek(), Some('<' | '-')) {
+                        chars.next();
+                    }
+                    next = Next::Input;
+                }
+                c if c.is_whitespace() || matches!(c, '(' | ')' | '`') => {
+                    push(&mut current, &mut next, &mut words, &mut redirects)
+                }
+                c => current.push(c),
+            },
+        }
+    }
+    push(&mut current, &mut next, &mut words, &mut redirects);
+    (words, redirects)
+}
+
+/// 명령 앞에 붙는 것(`sudo`, `env`, `VAR=값` …)을 떼어 낸다.
+fn strip_command_prefix(words: Vec<String>) -> Vec<String> {
+    let skip = words
+        .iter()
+        .take_while(|w| {
+            matches!(
+                w.to_ascii_lowercase().as_str(),
+                "sudo" | "env" | "command" | "builtin" | "exec" | "nohup" | "time" | "nice"
+            ) || (!w.starts_with(['-', '=']) && w.contains('='))
+        })
+        .count();
+    words.into_iter().skip(skip).collect()
+}
+
+/// `bash -c "…"`, `powershell -Command …`, `cmd /c …` 안에 든 명령.
+fn nested_command(program: &str, args: &[String]) -> Option<String> {
+    let lower: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+    match program {
+        // `-c`, `-lc`처럼 붙여 쓴 것도. 명령은 바로 다음 단어 하나다.
+        "bash" | "sh" | "zsh" | "dash" => {
+            let at = lower
+                .iter()
+                .position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))?;
+            args.get(at + 1).cloned()
+        }
+        // PowerShell·cmd는 뒤의 단어를 모두 이어 한 명령으로 본다.
+        "powershell" | "pwsh" => {
+            let at = lower
+                .iter()
+                .position(|a| a.len() >= 2 && "-command".starts_with(a.as_str()))?;
+            Some(args[at + 1..].join(" ")).filter(|c| !c.is_empty())
+        }
+        "cmd" => {
+            let at = lower.iter().position(|a| a == "/c" || a == "/k")?;
+            Some(args[at + 1..].join(" ")).filter(|c| !c.is_empty())
+        }
+        _ => None,
+    }
+}
+
+/// 파일을 만들거나 고치거나 지우는 명령이 경로 인자를 어떻게 받는지.
+#[derive(Clone, Copy, PartialEq)]
+enum Writes {
+    /// 경로 인자 모두 (`rm a b`, `mkdir`, `mv`는 원래 파일도 지운다).
+    All,
+    /// 첫 경로 인자 (`Set-Content <파일> <내용>`).
+    First,
+    /// 복사해 넣을 곳: `-Destination` 또는 마지막 인자 (`cp <원본> <대상>`).
+    Last,
+    /// `sed -i`일 때만, 스크립트를 뺀 파일 인자.
+    SedInPlace,
+}
+
+fn write_kind(program: &str) -> Option<Writes> {
+    Some(match program {
+        "rm" | "del" | "erase" | "rmdir" | "rd" | "unlink" | "shred" | "truncate"
+        | "remove-item" | "ri" | "mkdir" | "md" | "touch" | "new-item" | "ni" | "mv" | "move"
+        | "move-item" | "mi" | "tee" => Writes::All,
+        "out-file" | "set-content" | "add-content" | "clear-content" | "tee-object"
+        | "rename-item" | "rni" | "ren" | "rename" => Writes::First,
+        "cp" | "copy" | "copy-item" | "cpi" | "xcopy" | "ln" => Writes::Last,
+        "sed" => Writes::SedInPlace,
+        _ => return None,
+    })
+}
+
+/// cmd 명령은 `/s`, `/q:a`처럼 `/`로 옵션을 받는다.
+fn is_cmd_program(program: &str) -> bool {
+    matches!(
+        program,
+        "del"
+            | "erase"
+            | "rd"
+            | "rmdir"
+            | "md"
+            | "mkdir"
+            | "copy"
+            | "xcopy"
+            | "move"
+            | "ren"
+            | "rename"
+    )
+}
+
+/// PowerShell 매개변수 중 경로를 받는 것과, 경로가 아닌 값을 받는 것 (값을 경로로 오해하지 않게).
+const PATH_PARAMS: &[&str] = &[
+    "-path",
+    "-literalpath",
+    "-lp",
+    "-pspath",
+    "-filepath",
+    "-destination",
+];
+const VALUE_PARAMS: &[&str] = &[
+    "-value",
+    "-inputobject",
+    "-itemtype",
+    "-type",
+    "-encoding",
+    "-filter",
+    "-include",
+    "-exclude",
+    "-name",
+    "-newname",
+    "-stream",
+    "-target",
+    "-erroraction",
+    "-ea",
+    "-width",
+    "-delimiter",
+    "-credential",
+];
+
+fn is_option(arg: &str, cmd_style: bool) -> bool {
+    (arg.len() > 1 && arg.starts_with('-'))
+        || (cmd_style && cfg!(windows) && {
+            let rest = arg.strip_prefix('/').unwrap_or_default();
+            let mut chars = rest.chars();
+            chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '?')
+                && matches!(chars.next(), None | Some(':'))
+        })
+}
+
+/// 명령이 만들거나 고치거나 지우는 경로 인자들 (경로로 풀기 전 글자 그대로).
+fn written_paths(program: &str, args: &[String]) -> Vec<String> {
+    let Some(kind) = write_kind(program) else {
+        return Vec::new();
+    };
+    let cmd_style = is_cmd_program(program);
+    let (mut positional, mut named) = (Vec::new(), Vec::new());
+    let mut destination = None;
+    let (mut in_place, mut script_given) = (false, false);
+    let mut options_done = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        i += 1;
+        if options_done || !is_option(arg, cmd_style) {
+            positional.push(arg.clone());
+            continue;
+        }
+        if arg == "--" {
+            options_done = true;
+            continue;
+        }
+        let (name, inline) = match arg.split_once([':', '=']) {
+            Some((name, value)) => (name.to_ascii_lowercase(), Some(value.to_string())),
+            None => (arg.to_ascii_lowercase(), None),
+        };
+        let path_param = PATH_PARAMS.contains(&name.as_str());
+        let sed_script = kind == Writes::SedInPlace
+            && matches!(name.as_str(), "-e" | "--expression" | "-f" | "--file");
+        if path_param || sed_script || VALUE_PARAMS.contains(&name.as_str()) {
+            let value = inline.or_else(|| {
+                i += 1;
+                args.get(i - 1).cloned()
+            });
+            script_given |= sed_script;
+            match value {
+                Some(value) if name == "-destination" => destination = Some(value),
+                Some(value) if path_param => named.push(value),
+                _ => {}
+            }
+            continue;
+        }
+        if kind == Writes::SedInPlace && (name.starts_with("-i") || name == "--in-place") {
+            in_place = true;
+        }
+    }
+    match kind {
+        Writes::All => named
+            .into_iter()
+            .chain(positional)
+            .chain(destination)
+            .collect(),
+        Writes::First => named
+            .into_iter()
+            .chain(positional.into_iter().take(1))
+            .collect(),
+        // `-Path`는 원본이다. 원본을 이름으로 주면 첫 위치 인자가 대상이다 (PowerShell).
+        Writes::Last => {
+            let target = match destination {
+                Some(destination) => Some(destination),
+                None if !named.is_empty() => positional.into_iter().next(),
+                None if positional.len() >= 2 => positional.pop(),
+                None => None,
+            };
+            target.into_iter().collect()
+        }
+        Writes::SedInPlace if in_place => positional
+            .into_iter()
+            .skip(if script_given { 0 } else { 1 })
+            .collect(),
+        Writes::SedInPlace => Vec::new(),
+    }
+}
+
+/// 명령 속 경로 글자를 실제 경로로. 판단할 수 없으면(모르는 변수, 지금 폴더를 모르는 상대 경로) None.
+/// - 버리는 곳(`/dev/null`, `nul`, `$null`)은 None.
+/// - `~`·`$HOME`·`$env:USERPROFILE`·`%USERPROFILE%` → 홈, `$TMPDIR`·`$env:TEMP`·`%TEMP%` 등 → 임시 폴더.
+/// - 이름 패턴(`*`, `?`, `[`)은 그 앞까지만 본다: `../out/*.txt` → `../out/`.
+/// - Windows: Git Bash 경로 `/c/…`(`/cygdrive/c/…`, `/mnt/c/…`) → `C:/…`, `/tmp` → 임시 폴더.
+fn target_path(cwd: Option<&Path>, word: &str) -> Option<PathBuf> {
+    let word = word.trim();
+    let lower = word.to_ascii_lowercase();
+    if word.is_empty()
+        || matches!(
+            lower.as_str(),
+            "/dev/null" | "/dev/stdout" | "/dev/stderr" | "nul" | "nul:" | "con" | "$null"
+        )
+    {
+        return None;
+    }
+    let expanded = expand_known_vars(word)?;
+    let cut = expanded
+        .find(['*', '?', '['])
+        .map_or(expanded.as_str(), |at| &expanded[..at]);
+    let mapped = unix_style_path(cut);
+    let path = Path::new(&mapped);
+    if path.has_root() || path.is_absolute() {
+        return Some(resolve(cwd.unwrap_or(Path::new("/")), &mapped));
+    }
+    Some(resolve(cwd?, &mapped))
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+/// 홈·임시 폴더 변수만 풀고, 그 밖의 변수·명령 끼워 넣기가 남으면 None.
+fn expand_known_vars(word: &str) -> Option<String> {
+    let home = home_dir();
+    let temp = Some(std::env::temp_dir());
+    // 긴 이름을 먼저 (`$tmpdir`이 `$tmp`보다 앞).
+    let table = [
+        ("${home}", &home),
+        ("$home", &home),
+        ("$env:userprofile", &home),
+        ("$env:home", &home),
+        ("%userprofile%", &home),
+        ("~", &home),
+        ("${tmpdir}", &temp),
+        ("$tmpdir", &temp),
+        ("$temp", &temp),
+        ("$tmp", &temp),
+        ("$env:temp", &temp),
+        ("$env:tmp", &temp),
+        ("%temp%", &temp),
+        ("%tmp%", &temp),
+    ];
+    let lower = word.to_ascii_lowercase();
+    let mut expanded = word.to_string();
+    for (var, base) in table {
+        if lower.starts_with(var)
+            && matches!(word[var.len()..].chars().next(), None | Some('/' | '\\'))
+        {
+            let base = base.as_ref()?;
+            expanded = format!("{}{}", base.to_string_lossy(), &word[var.len()..]);
+            break;
+        }
+    }
+    (!expanded.contains(['$', '%', '`'])).then_some(expanded)
+}
+
+/// Windows에서 Git Bash 꼴 경로를 Windows 경로로. 다른 운영체제는 그대로.
+fn unix_style_path(path: &str) -> String {
+    if !cfg!(windows) {
+        return path.to_string();
+    }
+    if path == "/tmp" || path.starts_with("/tmp/") {
+        return format!("{}{}", std::env::temp_dir().to_string_lossy(), &path[4..]);
+    }
+    for prefix in ["/cygdrive/", "/mnt/", "/"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            let mut chars = rest.chars();
+            if let Some(drive) = chars.next().filter(char::is_ascii_alphabetic) {
+                let after = chars.as_str();
+                if after.is_empty() || after.starts_with('/') {
+                    return format!(
+                        "{}:/{}",
+                        drive.to_ascii_uppercase(),
+                        after.trim_start_matches('/')
+                    );
+                }
+            }
+        }
+    }
+    path.to_string()
+}
+
+/// heredoc 본문(`<<EOF` 다음 줄부터 `EOF` 줄까지)을 뺀 명령.
+fn strip_heredoc_bodies(command: &str) -> String {
+    let mut out = String::new();
+    let mut waiting: Vec<String> = Vec::new();
+    for line in command.lines() {
+        if let Some(end) = waiting.first() {
+            if line.trim() == end {
+                waiting.remove(0);
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+        waiting = heredoc_delimiters(line);
+    }
+    out
+}
+
+/// 한 줄에서 여는 heredoc들의 끝 표시 (`<<EOF`, `<<-'EOF'`, `<< "END"`). `<<<`(here-string)는 아니다.
+fn heredoc_delimiters(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut found = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '<' && chars.get(i) == Some(&'<') => {
+                if chars.get(i + 1) == Some(&'<') {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                if chars.get(i) == Some(&'-') {
+                    i += 1;
+                }
+                while chars.get(i).is_some_and(|c| c.is_whitespace()) {
+                    i += 1;
+                }
+                let mut word = String::new();
+                let mut inner: Option<char> = None;
+                while let Some(&c) = chars.get(i) {
+                    match inner {
+                        Some(q) if c == q => inner = None,
+                        Some(_) => word.push(c),
+                        None if c == '"' || c == '\'' => inner = Some(c),
+                        None if c.is_whitespace() || ";|&<>()".contains(c) => break,
+                        None if c == '\\' => {}
+                        None => word.push(c),
+                    }
+                    i += 1;
+                }
+                let identifier = word
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || c == '_')
+                    && word.chars().all(|c| c.is_alphanumeric() || c == '_');
+                if identifier {
+                    found.push(word);
+                }
+            }
+            None => {}
+        }
+    }
+    found
 }
 
 /// codex `apply_patch` 패치가 건드리는 파일 경로들 (`*** Add/Update/Delete File:`, `*** Move to:`).
@@ -386,8 +889,7 @@ fn is_allowed_write(target: &Path, worktree: &Path, payload: &Value) -> bool {
     if let Some(scratch) = payload["scratchpad_dir"].as_str() {
         allowed.push(PathBuf::from(scratch));
     }
-    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        let home = PathBuf::from(home);
+    if let Some(home) = home_dir() {
         allowed.push(home.join(".claude"));
         // agy가 계획·메모(artifact)를 쓰는 대화별 폴더. hook 설정(`~/.gemini/config`)은 허용하지 않는다.
         allowed.push(home.join(".gemini").join("antigravity-cli").join("brain"));

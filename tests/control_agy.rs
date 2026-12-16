@@ -93,6 +93,16 @@ fn agy_hook_입력을_fit가_읽는_모양으로_바꾼다() {
     assert_eq!(command["tool_name"], "Bash");
     assert_eq!(command["tool_input"]["command"], "git status");
 
+    let elsewhere = agy_to_claude(&json!({
+        "hookEventName": "PreToolUse",
+        "toolCall": { "name": "run_command", "args": { "CommandLine": "rm a.txt", "Cwd": "C:/other" } }
+    }))
+    .unwrap();
+    assert_eq!(
+        elsewhere["tool_input"]["cwd"], "C:/other",
+        "명령을 돌릴 폴더도 넘겨 안전장치가 그 기준으로 본다"
+    );
+
     let write = agy_to_claude(&json!({
         "hookEventName": "PreToolUse",
         "toolCall": { "id": "t2", "name": "write_file", "args": { "Path": "C:/wt/a.txt", "Content": "x" } }
@@ -251,6 +261,14 @@ fn fit_agy_hook은_허락_막음_사람_확인을_agy_말로_답한다() {
     assert_eq!(
         decision(pre_tool("view_file", json!({ "AbsolutePath": ".env" }))),
         "deny"
+    );
+    assert_eq!(
+        decision(pre_tool(
+            "run_command",
+            json!({ "CommandLine": "rm -rf ../outside" })
+        )),
+        "deny",
+        "명령으로 작업 폴더 밖을 지우면 막는다"
     );
 
     let ask = run_agy_hook(&pre_tool(

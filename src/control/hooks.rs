@@ -449,7 +449,12 @@ pub fn agy_tool_as_claude(tool_call: &Value) -> (String, Value) {
     .find_map(|key| args[*key].as_str());
     let lower = name.to_ascii_lowercase();
     if let Some(command) = args["CommandLine"].as_str().or(args["command"].as_str()) {
-        return ("Bash".to_string(), json!({ "command": command }));
+        let mut input = json!({ "command": command });
+        // 명령을 돌릴 폴더 (안전장치가 상대 경로를 이 폴더 기준으로 푼다).
+        if let Some(cwd) = args["Cwd"].as_str().or(args["cwd"].as_str()) {
+            input["cwd"] = json!(cwd);
+        }
+        return ("Bash".to_string(), input);
     }
     if let Some(path) = path {
         let writes = ["write", "edit", "replace", "delete", "move", "create"]

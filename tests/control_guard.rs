@@ -197,6 +197,127 @@ fn 비밀_파일을_다루는_bash_명령은_막는다() {
     }
 }
 
+// ---- 셸 명령으로 작업 폴더 밖 쓰기 ----
+
+fn bash(command: &str) -> Option<String> {
+    check(&tool("Bash", json!({ "command": command })), &worktree())
+}
+
+#[test]
+fn 셸_명령으로_작업_폴더_밖에_쓰거나_지우면_막는다() {
+    let outside = outside();
+    for command in [
+        "echo hi > ../sess-2/x.txt".to_string(),
+        format!("echo hi >> \"{outside}\""),
+        "cargo test 2>&1 | tee ../../log.txt".to_string(),
+        "rm -rf ../sess-2".to_string(),
+        "cd .. && rm -rf sess-2".to_string(),
+        "Remove-Item -Recurse -Force ../sess-2".to_string(),
+        "Set-Content -Path ../x.txt -Value hi".to_string(),
+        "\"x\" | Out-File ../x.txt".to_string(),
+        "New-Item -ItemType Directory -Force -Path:../made".to_string(),
+        "cp src/lib.rs ../backup.rs".to_string(),
+        "Copy-Item src/lib.rs -Destination ../backup.rs".to_string(),
+        "mv ../other.txt .".to_string(),
+        "mkdir -p ~/fit-guard-test".to_string(),
+        "sed -i 's/a/b/' ../x.rs".to_string(),
+        "touch ../a.txt ../b.txt".to_string(),
+        "bash -c \"rm ../x\"".to_string(),
+        "powershell -NoProfile -Command \"New-Item -ItemType File -Path ../x.txt\"".to_string(),
+        "cmd /c del /q ../x.txt".to_string(),
+        "sudo rm ../x".to_string(),
+        "FOO=1 rm ../x".to_string(),
+        "rm ../out/*.txt".to_string(),
+    ] {
+        let reason = bash(&command).unwrap_or_else(|| panic!("막아야 함: {command}"));
+        assert!(reason.contains("폴더 밖 파일을 바꾸는 명령"), "{reason}");
+    }
+}
+
+#[test]
+fn 셸_명령이_작업_폴더_안이나_허용된_곳에_쓰면_그대로_둔다() {
+    let temp = std::env::temp_dir().join("fit-guard-note.txt");
+    let temp = temp.to_string_lossy();
+    for command in [
+        "echo hi > notes.txt".to_string(),
+        "cargo test > out.log 2>&1".to_string(),
+        "cargo build 2> /dev/null".to_string(),
+        "npm test > nul".to_string(),
+        "Get-ChildItem 2>$null".to_string(),
+        "rm -rf target".to_string(),
+        "mkdir -p src/new && touch src/new/mod.rs".to_string(),
+        "cp src/a.rs src/b.rs".to_string(),
+        "cp ../shared/config.toml .".to_string(),
+        "Copy-Item -Path ../shared/a.txt -Destination .".to_string(),
+        format!("echo x > \"{temp}\""),
+        "echo x > ~/.claude/fit-note.md".to_string(),
+        "cat > notes.md <<'EOF'\nrm -rf ../everything\necho x > /etc/passwd\nEOF".to_string(),
+        "sed 's/a/b/' ../x.rs".to_string(),
+        "cat ../other/file.txt".to_string(),
+        "echo \"a > ../b\"".to_string(),
+        "rm -f \"$TMPFILE\"".to_string(),
+        "cd src && echo x > ../out.txt".to_string(),
+        "cd - && rm x".to_string(),
+        "New-Item -ItemType Directory -Name logs".to_string(),
+    ] {
+        assert_eq!(bash(&command), None, "{command}");
+    }
+}
+
+#[test]
+fn 명령을_돌릴_폴더가_따로_오면_그_폴더_기준으로_본다() {
+    let elsewhere = if cfg!(windows) {
+        r"C:\code\shop"
+    } else {
+        "/code/shop"
+    };
+    let payload = tool("Bash", json!({ "command": "rm a.txt", "cwd": elsewhere }));
+    assert!(check(&payload, &worktree()).is_some());
+    let payload = tool(
+        "Bash",
+        json!({ "command": "rm a.txt", "cwd": inside("src") }),
+    );
+    assert_eq!(check(&payload, &worktree()), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn git_bash_경로도_windows_경로로_풀어_본다() {
+    assert!(bash("echo x > /c/code/shop/x.txt").is_some());
+    assert!(
+        bash("rm -rf /usr/local/x").is_some(),
+        "드라이브가 없는 / 경로도 작업 폴더 밖"
+    );
+    assert_eq!(
+        bash("echo x > /c/data/FIT/worktrees/shop/sess-1/x.txt"),
+        None
+    );
+    assert_eq!(
+        bash("cd /c/data/FIT/worktrees/shop/sess-1/src && echo x > a.txt"),
+        None
+    );
+    assert_eq!(
+        bash("echo x > /tmp/fit-guard-note.txt"),
+        None,
+        "/tmp는 임시 폴더"
+    );
+}
+
+#[test]
+fn 폴더_밖_쓰기_명령은_사람_확인이_아니라_막음이다() {
+    use fit::control::guard::{GuardDecision, decide};
+    let decision = decide(
+        &tool("Bash", json!({ "command": "rm -rf ../sess-2" })),
+        &worktree(),
+    );
+    assert!(matches!(decision, GuardDecision::Block(_)), "{decision:?}");
+    let decision = decide(
+        &tool("Bash", json!({ "command": "rm -rf target" })),
+        &worktree(),
+    );
+    assert!(matches!(decision, GuardDecision::Ask(_)), "{decision:?}");
+}
+
 // ---- git ----
 
 #[test]
