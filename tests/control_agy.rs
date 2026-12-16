@@ -8,9 +8,10 @@ use std::process::{Command, Stdio};
 
 use fit::control::adapter::{agy_args, agy_resume_args, write_agy_hooks};
 use fit::control::hooks::{
-    AGY_HOOKS_FILE, AGY_HOOKS_NAME, agy_hook_spec, agy_last_answer, agy_to_claude,
+    AGY_HOOKS_FILE, AGY_HOOKS_NAME, agy_hook_spec, agy_last_answer, agy_to_claude, map_hook,
 };
 use fit::control::worktree::WorktreeManager;
+use fit::harness::event::AgentEvent;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -111,6 +112,48 @@ fn agy_hook_입력을_fit가_읽는_모양으로_바꾼다() {
         agy_to_claude(&json!({ "hookEventName": "Stop", "fullyIdle": false })).is_none(),
         "아직 이어서 일하는 중인 멈춤은 턴 끝이 아니다"
     );
+}
+
+#[test]
+fn agy_도구가_실패하면_실패_hook으로_바꿔_실패_기록이_된다() {
+    // 실제 agy에서 받은 모양: 명령이 실패해도 error는 비어 있고 result 첫 줄에 종료 코드가 있다.
+    let call = json!({ "id": "c1", "name": "run_command", "args": { "CommandLine": "node --no-such-flag-xyz" } });
+    let failed = agy_to_claude(&json!({
+        "hookEventName": "PostToolUse",
+        "toolCall": call,
+        "error": "",
+        "result": "Command exited with code 1.\n\nCommand output:\nnode.exe: bad option: --no-such-flag-xyz",
+    }))
+    .unwrap();
+    assert_eq!(failed["hook_event_name"], "PostToolUseFailure");
+    assert_eq!(failed["error"], "Exit code 1");
+    match map_hook("s1", &failed, 1) {
+        Some(AgentEvent::ToolExecuted {
+            output, is_error, ..
+        }) => {
+            assert!(is_error);
+            assert_eq!(output, "node --no-such-flag-xyz — 실패: Exit code 1");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let ok = agy_to_claude(&json!({
+        "hookEventName": "PostToolUse",
+        "toolCall": call,
+        "error": "",
+        "result": "Command exited with code 0.\n\nNo output from the command.",
+    }))
+    .unwrap();
+    assert_eq!(ok["hook_event_name"], "PostToolUse", "종료 코드 0은 성공");
+
+    let tool_error = agy_to_claude(&json!({
+        "hookEventName": "PostToolUse",
+        "toolCall": { "name": "view_file", "args": { "AbsolutePath": "C:/wt/없는파일.txt" } },
+        "error": "file not found",
+    }))
+    .unwrap();
+    assert_eq!(tool_error["hook_event_name"], "PostToolUseFailure");
+    assert_eq!(tool_error["error"], "file not found");
 }
 
 #[test]

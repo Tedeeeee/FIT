@@ -265,9 +265,12 @@ sequenceDiagram
 agy hook (모두 `fit.exe agy-hook <작업 폴더> <주소> <토큰>`, stdin = agy hook 입력)
    PreInvocation(0번째) ─▶ 턴 시작
    PreToolUse ─▶ guard::decide ─▶ allow / deny(+FIT에 차단 기록) / force_ask(+FIT에 확인 필요)
-   PostToolUse ─▶ 도구 기록
+   PostToolUse ─▶ 도구 기록 (실패면 claude의 PostToolUseFailure 모양으로 바꿔 실패 기록)
    Stop(fullyIdle) ─▶ 턴 끝 (transcript_full.jsonl 마지막 PLANNER_RESPONSE = 최종 답)
 ```
+
+- agy 도구 실패(실측): agy는 실패해도 `PostToolUse` 하나만 보낸다. `error`가 비어 있지 않거나, 명령이면 `result`가 `Command exited with code N.`(N≠0)로 시작하면 실패로 본다 → "명령 — 실패: Exit code 1".
+- agy 실제 확인(2026-12-16, `gemini-4-hydrogen-low`, 사용자 agy 설정 = Auto mode): 안전장치 사람 확인 → `확인 필요` → 터미널 "1. Yes" → `작업 중` → `안 읽음` / FIT가 허락한 명령(`npm test`)은 agy도 따로 묻지 않음 / 생각 중 Esc → agy가 멈추고("Interrupted") 대화 기록엔 아무것도 안 남음 → FIT는 Esc 키로 0.1초 뒤 `안 읽음`. agy의 다른 권한 모드(매번 묻기 등)는 안 돌려 봄.
 
 - agy 도구 → Claude 모양: `CommandLine`이 있으면 Bash, 경로 인자가 있으면 이름에 write/edit/replace/delete/move/create가 들어가면 Write, 아니면 Read.
 - hook 파일은 `worktree::FIT_SESSION_FILES`로 변경 보기·커밋·작업 상태에서 뺀다.

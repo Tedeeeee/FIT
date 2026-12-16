@@ -394,6 +394,44 @@ impl AgentAdapter for WaitingAdapter {
     }
 }
 
+/// [`WaitingAdapter`] 세션 하나를 띄우고 (관리자, 세션 ID, hook 토큰)을 돌려준다.
+fn start_waiting_session(
+    registry: &Arc<HookRegistry>,
+    prompt: &str,
+) -> (SessionManager, String, String) {
+    let token = Arc::new(Mutex::new(None));
+    let adapter: Arc<dyn AgentAdapter> = Arc::new(WaitingAdapter {
+        registry: registry.clone(),
+        token: token.clone(),
+    });
+    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
+    let id = manager
+        .start_session(NewSession {
+            adapter_id: Some("waiting".into()),
+            project_id: None,
+            base_ref: None,
+            model: None,
+            title: None,
+            prompt: Some(prompt.into()),
+            autonomy_level: None,
+            notification_level: None,
+            workspace: None,
+            worktree: None,
+            folder: None,
+        })
+        .unwrap()
+        .id;
+    let deadline = Instant::now() + WAIT;
+    let token = loop {
+        if let Some(t) = token.lock().unwrap().clone() {
+            break t;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    };
+    (manager, id, token)
+}
+
 fn wait_until(
     manager: &SessionManager,
     id: &str,
@@ -802,36 +840,7 @@ fn 작업_중에_esc를_누르면_그_턴을_한_번만_끝내고_작업_중이_
 fn esc가_메뉴만_닫고_claude가_계속_일하면_다음_hook이_상태를_다시_맞춘다() {
     let dir = TempDir::new().unwrap();
     let registry = HookRegistry::new(dir.path().to_path_buf());
-    let token = Arc::new(Mutex::new(None));
-    let adapter: Arc<dyn AgentAdapter> = Arc::new(WaitingAdapter {
-        registry: registry.clone(),
-        token: token.clone(),
-    });
-    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
-    let id = manager
-        .start_session(NewSession {
-            adapter_id: Some("waiting".into()),
-            project_id: None,
-            base_ref: None,
-            model: None,
-            title: None,
-            prompt: Some("오래 생각해 줘".into()),
-            autonomy_level: None,
-            notification_level: None,
-            workspace: None,
-            worktree: None,
-            folder: None,
-        })
-        .unwrap()
-        .id;
-    let deadline = Instant::now() + WAIT;
-    let token = loop {
-        if let Some(t) = token.lock().unwrap().clone() {
-            break t;
-        }
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(20));
-    };
+    let (manager, id, token) = start_waiting_session(&registry, "오래 생각해 줘");
     let send = |payload: Value| registry.deliver(&id, &token, &payload).unwrap();
     let press_escape = || {
         let status = manager.get_session(&id).ok().map(|s| s.status);
@@ -866,6 +875,39 @@ fn esc가_메뉴만_닫고_claude가_계속_일하면_다음_hook이_상태를_�
         s.final_message.as_deref() == Some("다 생각했어요.")
     });
     assert_eq!(done.status, SessionStatus::Unread);
+    manager.cancel_session(&id).unwrap();
+}
+
+#[test]
+fn 응답_오류로_확인_필요가_된_세션에_다시_시키면_새_턴이_시작된다() {
+    // 터미널 세션의 "실패"는 CLI 프로세스가 꺼진 것뿐이라(이어 가기로 다시 연다), 살아 있는 터미널에서 다시
+    // 시키는 경우는 응답 오류(StopFailure → 확인 필요)나 턴이 끝난 뒤(안 읽음·완료)다.
+    let dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(dir.path().to_path_buf());
+    let (manager, id, token) = start_waiting_session(&registry, "만들어 줘");
+    let send = |payload: Value| registry.deliver(&id, &token, &payload).unwrap();
+
+    send(hook("UserPromptSubmit", json!({})));
+    wait_until(&manager, &id, |s| s.status == SessionStatus::Working);
+    send(hook("StopFailure", json!({})));
+    let error = wait_until(&manager, &id, |s| s.status == SessionStatus::NeedsReview);
+    assert!(
+        error.attention_reason.unwrap().contains("응답 중 오류"),
+        "응답 오류는 확인 필요로 알린다"
+    );
+
+    // 사람이 터미널에 다시 입력 → 새 턴
+    send(hook("UserPromptSubmit", json!({})));
+    let again = wait_until(&manager, &id, |s| s.status == SessionStatus::Working);
+    assert_eq!(
+        again
+            .logs
+            .iter()
+            .filter(|l| l.event_type == "TurnStarted")
+            .count(),
+        2
+    );
+    assert_eq!(registry.turns(&id), Some(2));
     manager.cancel_session(&id).unwrap();
 }
 

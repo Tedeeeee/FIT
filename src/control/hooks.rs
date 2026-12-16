@@ -462,7 +462,7 @@ pub fn agy_tool_as_claude(tool_call: &Value) -> (String, Value) {
 }
 
 /// agy hook 입력을 FIT가 받는 claude 모양 hook으로 바꾼다. FIT에 알릴 필요가 없는 hook이면 None.
-/// - 첫 모델 호출 전(`PreInvocation`, `invocationNum` 0) → 턴 시작, 도구 실행 뒤 → 도구 기록,
+/// - 첫 모델 호출 전(`PreInvocation`, `invocationNum` 0) → 턴 시작, 도구 실행 뒤 → 도구 기록(실패면 실패 기록),
 ///   멈춤(`Stop`) → 턴 끝(대화 기록 파일의 마지막 답을 담는다).
 pub fn agy_to_claude(payload: &Value) -> Option<Value> {
     let (tool_name, tool_input) = agy_tool_as_claude(&payload["toolCall"]);
@@ -470,12 +470,23 @@ pub fn agy_to_claude(payload: &Value) -> Option<Value> {
         "PreInvocation" if payload["invocationNum"].as_u64() == Some(0) => {
             json!({ "hook_event_name": "UserPromptSubmit" })
         }
-        "PostToolUse" => json!({
-            "hook_event_name": "PostToolUse",
-            "tool_name": tool_name,
-            "tool_input": tool_input,
-            "tool_use_id": payload["toolCall"]["id"],
-        }),
+        // agy는 실패해도 PostToolUse 하나만 보낸다. 실패면 claude의 실패 hook 모양으로 바꾼다.
+        "PostToolUse" => match agy_tool_failure(payload) {
+            Some(error) => json!({
+                "hook_event_name": "PostToolUseFailure",
+                "tool_name": tool_name,
+                "tool_input": tool_input,
+                "tool_use_id": payload["toolCall"]["id"],
+                "error": error,
+                "is_interrupt": false,
+            }),
+            None => json!({
+                "hook_event_name": "PostToolUse",
+                "tool_name": tool_name,
+                "tool_input": tool_input,
+                "tool_use_id": payload["toolCall"]["id"],
+            }),
+        },
         "PreToolUse" => json!({
             "hook_event_name": "PreToolUse",
             "tool_name": tool_name,
@@ -502,6 +513,23 @@ pub fn agy_to_claude(payload: &Value) -> Option<Value> {
         out["session_id"] = json!(conversation);
     }
     Some(out)
+}
+
+/// agy 도구가 실패했으면 그 까닭 (실측, agy `PostToolUse`):
+/// - `error`가 비어 있지 않으면 그 글.
+/// - 명령은 `error`가 비고 `result`가 `Command exited with code 1.`로 시작한다 → 0이 아니면 `Exit code 1`.
+fn agy_tool_failure(payload: &Value) -> Option<String> {
+    if let Some(error) = payload["error"].as_str().filter(|e| !e.trim().is_empty()) {
+        return Some(error.to_string());
+    }
+    let code = payload["result"]
+        .as_str()?
+        .strip_prefix("Command exited with code ")?
+        .split(|c: char| !c.is_ascii_digit() && c != '-')
+        .next()?
+        .parse::<i64>()
+        .ok()?;
+    (code != 0).then(|| format!("Exit code {code}"))
 }
 
 /// 대화 기록 파일의 끝부분 (긴 기록은 마지막 [`TRANSCRIPT_TAIL`]만).
