@@ -236,7 +236,7 @@ sequenceDiagram
 - API
   - `GET /api/sessions/{id}/restore-points` → `{ points: [{ id, kind: "TURN"|"BEFORE_ROLLBACK", turn, prompt, at, tree, head }] }` (최근 것부터). `turn`은 이 세션의 몇 번째 지시인지(`TURN`만), `prompt`는 지시 첫 줄 80자(claude만, agy는 `null`).
   - `GET /api/sessions/{id}/rollback?point=N` → 미리 보기 `{ point, files: [{status, path}], commitsSince: ["abc123 메시지"], sharedFolder }`. `files`의 `A`는 지점 뒤에 생겨 지울 파일, `M`·`D`는 그때 내용으로 되살릴 파일. `sharedFolder`는 원본 폴더 세션이라 다른 사람·세션의 변경도 섞일 수 있다는 뜻.
-  - `POST /api/sessions/{id}/rollback {point, paths?}` → `{ point, restored, undoPoint, commitsSince }`. `paths`를 주면 그 파일만. 브라우저(Origin 헤더)에서 온 요청은 403.
+  - `POST /api/sessions/{id}/rollback {point, paths?}` → `{ point, restored, undoPoint, commitsSince }`. `paths`를 주면 그 파일만(화면은 아직 안 씀). FIT 화면이 아닌 다른 출처(Origin)에서 온 요청은 403.
   - 에이전트가 일하는 중(`작업 중`·`확인 필요`)이면 409 "에이전트가 일하는 중이라 되돌릴 수 없어요. 멈춘 뒤에 해 주세요.", 폴더가 없는 세션은 409, 없는 지점은 404.
 - 되돌리기: 지점 뒤에 바뀐 파일만 그때 모습으로(임시 index에 `read-tree` → `checkout-index`), 지점 뒤에 생긴 파일은 지우고 비게 된 폴더도 지운다. **커밋은 그대로** 두고 그사이 커밋을 알려 준다. 먼저 지금 모습을 `BEFORE_ROLLBACK` 지점으로 남겨, 그 지점으로 다시 되돌리면 되돌리기가 취소된다. 세션 기록에 `RolledBack` "1번째 지시 전으로 되돌림 — 파일 3개 (되돌리기 전 모습은 지점 #2)[, 그사이 커밋 N개는 그대로]"을 남기고, 파일이 바뀌었으면 `tests.editedAfter = true`.
 - 화면(디자인 담당 몫): 세션 머리 줄에 "되돌리기" → 지점 목록(몇 번째 지시·지시 글·시각) → 고르면 미리 보기(파일 목록, 그사이 커밋, `sharedFolder`면 "다른 변경도 섞일 수 있어요") → 확인 → 결과와 "되돌리기 취소"(`undoPoint`). 일하는 중에는 버튼을 막는다.
