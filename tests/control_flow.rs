@@ -187,7 +187,13 @@ fn worker(fx: &Fixture, id: &str, commit: bool) -> Arc<dyn AgentAdapter> {
     let name = id.to_string();
     fx.agent(id, move |run, wt| {
         let id = &name;
-        let file = if run.prompt.contains("src/list.txt") {
+        // 앞 작업 요약에도 파일 이름이 나올 수 있어 "고칠 파일" 줄만 본다.
+        let files = run
+            .prompt
+            .lines()
+            .find(|line| line.starts_with("고칠 파일:"))
+            .unwrap_or_default();
+        let file = if files.contains("src/list.txt") {
             "src/list.txt"
         } else {
             "src/cart.txt"
@@ -694,6 +700,162 @@ fn 실패한_작업을_빼면_남은_작업만으로_결과_검토와_gate2로_�
     );
 }
 
+// ---- 작업 순서 (dependsOn) ----
+
+/// 장바구니(t2)가 상품 목록(t1)을 기다리는 계획.
+const PLAN_IN_ORDER: &str = r#"{"summary": "목록 다음 장바구니", "tasks": [
+  {"id": "t1", "title": "상품 목록", "files": ["src/list.txt"]},
+  {"id": "t2", "title": "장바구니", "files": ["src/cart.txt"], "dependsOn": ["t1"]}
+]}"#;
+
+fn planner_with(fx: &Fixture, plan: &'static str) -> Arc<dyn AgentAdapter> {
+    fx.agent("planner-ai", move |_run, wt| {
+        write(&wt.path, PLAN_FILE, plan);
+        Ok("계획 저장".into())
+    })
+}
+
+#[test]
+fn 앞_작업이_합쳐진_뒤에_기다리던_작업이_그_결과_위에서_시작한다() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let fx = Fixture::new();
+    let release = Arc::new(AtomicBool::new(false));
+    let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (open, seen) = (release.clone(), prompts.clone());
+    let ordered = fx.agent("worker-a", move |run, wt| {
+        seen.lock().unwrap().push(run.prompt.clone());
+        if run.prompt.contains("(1번)") {
+            while !open.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            write(&wt.path, "src/list.txt", "목록\n");
+            return Ok("목록 파일을 만들었어요".into());
+        }
+        let saw = wt.path.join("src/list.txt").is_file();
+        write(&wt.path, "src/cart.txt", "장바구니\n");
+        Ok(if saw {
+            "목록 위에 장바구니"
+        } else {
+            "목록이 없음"
+        }
+        .into())
+    });
+    let (flows, _) = fx.flows(vec![planner_with(&fx, PLAN_IN_ORDER), ordered]);
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    assert_eq!(gate1.plan.as_ref().unwrap().tasks[1].depends_on, vec!["t1"]);
+
+    // 사람이 Gate 1에서 순서를 고치다 서로 기다리게 만들면 승인하지 않는다.
+    let mut circular = approve(&gate1, &["worker-a", "worker-a"]);
+    if let Gate1Decision::Approve { tasks } = &mut circular {
+        tasks[0].task.depends_on = vec!["t2".into()];
+    }
+    assert!(matches!(
+        flows.decide_gate1(&id, circular),
+        Err(FlowError::BadRequest(m)) if m.contains("순환")
+    ));
+    assert_eq!(flows.get(&id).unwrap().stage, FlowStage::Gate1);
+
+    let working = flows
+        .decide_gate1(&id, approve(&gate1, &["worker-a", "worker-a"]))
+        .unwrap();
+    assert_eq!(task(&working, "t1").state, TaskState::Running);
+    let waiting = task(&working, "t2");
+    assert_eq!(waiting.state, TaskState::Waiting);
+    assert_eq!(waiting.session_id, None, "기다리는 동안은 세션이 없다");
+    // 앞 작업을 기다리는 작업은 아직 다시 할 수 없다 (빼기는 된다).
+    assert!(matches!(
+        flows.retry_task(&id, "t2", RetryTask::default()),
+        Err(FlowError::Conflict(m)) if m.contains("기다리는 중")
+    ));
+    thread::sleep(Duration::from_millis(200));
+    let still = flows.get(&id).unwrap();
+    assert_eq!(task(&still, "t2").state, TaskState::Waiting);
+    assert_eq!(still.attention, None, "기다리는 것은 문제가 아니다");
+
+    release.store(true, Ordering::SeqCst);
+    let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+    assert_eq!(
+        task(&gate2, "t2").summary.as_deref(),
+        Some("목록 위에 장바구니"),
+        "합친 오케스트레이션 브랜치 위에서 시작한다"
+    );
+    assert_eq!(
+        task(&gate2, "t2").changed_files,
+        vec!["src/cart.txt"],
+        "앞 작업의 파일은 이 작업이 바꾼 것에 넣지 않는다"
+    );
+    assert_eq!(
+        gate2.integration_files,
+        vec!["src/cart.txt", "src/list.txt"]
+    );
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[0].contains("다른 작업자가 동시에 하는 작업: 없음"),
+        "자기를 기다리는 작업은 동시에 도는 작업이 아니다: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[1].contains(
+            "먼저 끝나 이 폴더에 이미 합쳐진 작업: 1. 상품 목록 — 목록 파일을 만들었어요"
+        ),
+        "앞 작업 요약을 넣는다: {}",
+        prompts[1]
+    );
+}
+
+#[test]
+fn 앞_작업을_빼면_그_작업을_기다리던_작업도_같이_빠진다() {
+    let fx = Fixture::new();
+    let broken = fx.agent("broken-ai", |_run, _wt| Err("CLI가 죽었어요".into()));
+    let plan = r#"{"tasks": [
+      {"id": "t1", "title": "상품 목록", "files": ["src/list.txt"]},
+      {"id": "t2", "title": "장바구니", "files": ["src/cart.txt"], "dependsOn": ["t1"]},
+      {"id": "t3", "title": "결제", "files": ["src/pay.txt"], "dependsOn": ["t2"]},
+      {"id": "t4", "title": "안내문", "files": ["src/cart.txt"]}
+    ]}"#;
+    let (flows, _) = fx.flows(vec![
+        planner_with(&fx, plan),
+        broken,
+        worker(&fx, "worker-a", true),
+    ]);
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(
+            &id,
+            approve(&gate1, &["broken-ai", "worker-a", "worker-a", "worker-a"]),
+        )
+        .unwrap();
+    let stuck = wait_for(&flows, &id, |s| {
+        task(s, "t1").state == TaskState::Failed && task(s, "t4").state == TaskState::Merged
+    });
+    assert_eq!(stuck.stage, FlowStage::Working);
+    assert_eq!(task(&stuck, "t2").state, TaskState::Waiting);
+    assert_eq!(task(&stuck, "t3").state, TaskState::Waiting);
+    let attention = stuck.attention.unwrap();
+    assert!(
+        attention.contains("작업 1") && !attention.contains("작업 2"),
+        "{attention}"
+    );
+
+    let skipped = flows.skip_task(&id, "t1").unwrap();
+    for id in ["t1", "t2", "t3"] {
+        assert_eq!(task(&skipped, id).state, TaskState::Skipped, "{id}");
+    }
+    assert_eq!(
+        task(&skipped, "t3").problem.as_deref(),
+        Some("먼저 끝나야 할 작업(t1)을 빼서 같이 뺐어요"),
+        "거쳐서 기다리던 작업도 같이 뺀다"
+    );
+    assert_eq!(task(&skipped, "t4").state, TaskState::Merged);
+    let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+    assert_eq!(gate2.attention, None);
+    assert_eq!(gate2.integration_files, vec!["src/cart.txt"]);
+}
+
 #[test]
 fn 계획_파일이_없으면_알리고_gate로_가지_않는다() {
     let fx = Fixture::new();
@@ -1193,6 +1355,33 @@ fn 작업_id는_비었거나_겹치거나_못_쓰는_글자면_안_쓴_t번호�
     assert_eq!(ids, vec!["t2", "t3", "t4", "t5", "api", "t6"]);
 }
 
+#[test]
+fn 작업_순서는_없는_작업_자기_자신_순환_겹친_id면_거절하고_빈칸과_겹친_것은_정리한다() {
+    let plan = |tasks: &str| parse_plan(&format!(r#"{{"tasks": [{tasks}]}}"#));
+    let err = |tasks: &str| plan(tasks).unwrap_err();
+
+    let tidy = plan(r#"{"title": "목록"}, {"title": "장바구니", "dependsOn": [" t1 ", "", "t1"]}"#)
+        .unwrap();
+    assert_eq!(
+        tidy.tasks[1].depends_on,
+        vec!["t1"],
+        "ID가 없어도 순서대로 붙인 t번호로 가리킬 수 있다"
+    );
+    assert!(tidy.tasks[0].depends_on.is_empty());
+
+    let missing = err(r#"{"id": "a", "title": "목록", "dependsOn": ["t9"]}"#);
+    assert!(missing.contains("a") && missing.contains("t9"), "{missing}");
+    assert!(err(r#"{"id": "a", "title": "목록", "dependsOn": ["a"]}"#).contains("자기 자신"));
+    let cycle = err(r#"{"id": "a", "title": "목록", "dependsOn": ["c"]},
+           {"id": "b", "title": "장바구니"},
+           {"id": "c", "title": "결제", "dependsOn": ["a"]}"#);
+    assert!(cycle.contains("순환") && cycle.contains("a, c"), "{cycle}");
+    assert!(
+        err(r#"{"id": "a", "title": "목록"}, {"id": " a", "title": "장바구니"}"#)
+            .contains("겹칩니다")
+    );
+}
+
 // ---- API ----
 
 mod api {
@@ -1323,9 +1512,23 @@ mod api {
 
         let gate1 = wait_stage(&app, &id, "GATE1").await;
         let mut tasks = gate1["plan"]["tasks"].as_array().unwrap().clone();
+        assert_eq!(tasks[0]["id"], "t1");
+        assert_eq!(tasks[1]["dependsOn"], json!([]), "순서가 없으면 빈 목록");
         for task in &mut tasks {
             task["agent"] = json!({ "adapterId": "worker-a" });
         }
+        let mut unknown = tasks.clone();
+        unknown[1]["dependsOn"] = json!(["t9"]);
+        let (status, body) = call(
+            app.clone(),
+            "POST",
+            &format!("/api/flows/{id}/gate1"),
+            Some(json!({ "decision": "approve", "tasks": unknown })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("t9"), "{body}");
         let (status, _) = call(
             app.clone(),
             "POST",

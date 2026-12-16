@@ -91,6 +91,9 @@ pub struct PlanTask {
     pub files: Vec<String>,
     #[serde(default)]
     pub done_when: String,
+    /// 먼저 끝나야 하는 작업 ID. 그 작업들이 모두 합쳐진 뒤에, 합친 결과 위에서 시작한다 (5-2).
+    #[serde(default)]
+    pub depends_on: Vec<String>,
 }
 
 /// 리더가 쓴 계획.
@@ -140,6 +143,8 @@ impl FlowStage {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TaskState {
+    /// 먼저 끝나야 할 작업(`dependsOn`)이 아직 합쳐지지 않아 기다리는 중. 세션은 아직 없다.
+    Waiting,
     /// 작업자가 일하는 중 (확인 필요 포함). 이 값이 없는 옛 기록도 여기로 읽는다.
     #[default]
     Running,
@@ -662,25 +667,47 @@ impl FlowManager {
                 for (i, approved) in tasks.iter_mut().enumerate() {
                     approved.task.role = task_role(&approved.task, &planned, i);
                 }
-                let mut ids: Vec<PlanTask> = tasks.iter().map(|t| t.task.clone()).collect();
-                assign_ids(&mut ids);
-                for (approved, task) in tasks.iter_mut().zip(ids) {
-                    approved.task.id = task.id;
-                }
-                let plan_titles: Vec<String> = tasks.iter().map(|t| t.task.title.clone()).collect();
+                let mut plan: Vec<PlanTask> = tasks.iter().map(|t| t.task.clone()).collect();
+                assign_ids(&mut plan);
+                check_dependencies(&mut plan).map_err(FlowError::BadRequest)?;
+                // 먼저 끝나야 할 작업이 있는 작업은 기다리고(세션 없음), 나머지는 바로 시작한다.
+                let mut flow_tasks: Vec<FlowTask> = tasks
+                    .into_iter()
+                    .zip(plan)
+                    .map(|(approved, task)| FlowTask {
+                        state: if task.depends_on.is_empty() {
+                            TaskState::Running
+                        } else {
+                            TaskState::Waiting
+                        },
+                        task,
+                        agent: approved.agent,
+                        session_id: None,
+                        status: None,
+                        summary: None,
+                        branch: None,
+                        changed_files: Vec::new(),
+                        problem: None,
+                        attempts: Vec::new(),
+                    })
+                    .collect();
                 let mut started = Vec::new();
-                for (i, approved) in tasks.iter().enumerate() {
-                    let prompt =
-                        worker_prompt(&state.snapshot.goal, &plan_titles, i, &approved.task);
+                for i in 0..flow_tasks.len() {
+                    if flow_tasks[i].state != TaskState::Running {
+                        continue;
+                    }
+                    let prompt = task_prompt(&state.snapshot.goal, &flow_tasks, i);
                     match self.spawn_session(
                         &state.snapshot,
-                        &approved.agent,
-                        &approved.task.role,
+                        &flow_tasks[i].agent,
+                        &flow_tasks[i].task.role,
                         prompt,
                         None,
                     ) {
                         Ok(session) => {
                             state.snapshot.sessions.push(session.clone());
+                            flow_tasks[i].session_id = Some(session.clone());
+                            flow_tasks[i].status = Some(SessionStatus::Working);
                             started.push(session);
                         }
                         Err(e) => {
@@ -691,22 +718,7 @@ impl FlowManager {
                         }
                     }
                 }
-                state.snapshot.tasks = tasks
-                    .into_iter()
-                    .zip(started)
-                    .map(|(approved, session)| FlowTask {
-                        task: approved.task,
-                        agent: approved.agent,
-                        session_id: Some(session),
-                        status: Some(SessionStatus::Working),
-                        summary: None,
-                        branch: None,
-                        changed_files: Vec::new(),
-                        state: TaskState::Running,
-                        problem: None,
-                        attempts: Vec::new(),
-                    })
-                    .collect();
+                state.snapshot.tasks = flow_tasks;
                 if let Some(last) = state.snapshot.tasks.last() {
                     let worker = last.agent.clone();
                     self.remember(|d| d.worker = Some(worker));
@@ -834,7 +846,7 @@ impl FlowManager {
     ) -> Result<FlowSnapshot, FlowError> {
         let flow = self.flow(id)?;
         let mut state = lock(&flow.state);
-        let i = open_task(&state.snapshot, task_id, "다시 할")?;
+        let i = open_task(&state.snapshot, task_id, "다시 할", false)?;
         if let Some(agent) = &change.agent {
             self.check_agent(&format!("{}번 작업자", i + 1), agent)?;
         }
@@ -863,8 +875,9 @@ impl FlowManager {
                         &format!("wip: 멈춘 시도 (FIT {})", worktree.session_id),
                     );
                 }
+                // 지난 시도가 시작한 곳부터 본다 (오케스트레이션 브랜치 위에서 시작했을 수 있다).
                 manager
-                    .changed_between(&state.snapshot.base_commit, &worktree.branch)
+                    .changed_between(&integration.branch, &worktree.branch)
                     .is_ok_and(|files| !files.is_empty())
                     .then_some(worktree.branch)
             }
@@ -876,15 +889,11 @@ impl FlowManager {
             task.detail = detail.trim().to_string();
         }
         let agent = change.agent.unwrap_or_else(|| old.agent.clone());
-        let titles: Vec<String> = state
-            .snapshot
-            .tasks
-            .iter()
-            .map(|t| t.task.title.clone())
-            .collect();
+        let mut view = state.snapshot.tasks.clone();
+        view[i].task = task.clone();
         let prompt = format!(
             "{}\n{}",
-            worker_prompt(&state.snapshot.goal, &titles, i, &task),
+            task_prompt(&state.snapshot.goal, &view, i),
             retry_note(&problem, earlier.as_deref())
         );
         let session = self.spawn_session(
@@ -917,18 +926,36 @@ impl FlowManager {
         Ok(state.snapshot.clone())
     }
 
-    /// 작업 하나를 빼고 나머지로 계속한다. 돌고 있던 작업이면 그 세션을 멈춘다.
+    /// 작업 하나를 빼고 나머지로 계속한다. 이 작업을 (거쳐서라도) 기다리던 작업도 같이 뺀다.
+    /// 돌고 있던 작업이면 그 세션을 멈춘다.
     pub fn skip_task(&self, id: &str, task_id: &str) -> Result<FlowSnapshot, FlowError> {
         let flow = self.flow(id)?;
         let mut state = lock(&flow.state);
-        let i = open_task(&state.snapshot, task_id, "뺄")?;
-        let task = &mut state.snapshot.tasks[i];
-        if let Some(session) = &task.session_id
-            && task.state == TaskState::Running
-        {
-            let _ = self.sessions.cancel_session(session);
+        let i = open_task(&state.snapshot, task_id, "뺄", true)?;
+        let plan: Vec<PlanTask> = state
+            .snapshot
+            .tasks
+            .iter()
+            .map(|t| t.task.clone())
+            .collect();
+        let skipped_id = plan[i].id.clone();
+        for j in std::iter::once(i).chain(descendants(&plan, i)) {
+            let task = &mut state.snapshot.tasks[j];
+            if task.state.is_settled() {
+                continue;
+            }
+            if let Some(session) = &task.session_id
+                && task.state == TaskState::Running
+            {
+                let _ = self.sessions.cancel_session(session);
+            }
+            task.state = TaskState::Skipped;
+            if j != i {
+                task.problem = Some(format!(
+                    "먼저 끝나야 할 작업({skipped_id})을 빼서 같이 뺐어요"
+                ));
+            }
         }
-        task.state = TaskState::Skipped;
         state.snapshot.attention = stopped_problems(&state.snapshot);
         state.snapshot.updated_at = Utc::now();
         self.persist(&mut state);
@@ -1091,7 +1118,7 @@ impl FlowManager {
     /// 돌고 있는 작업마다 턴이 끝났는지 보고, 끝난 작업은 바로 합친다. 실패·충돌한 작업은 그 작업만 멈춘다.
     /// 모든 작업이 합쳐지거나 빠지면 결과 검토(또는 Gate 2)로 넘어간다.
     fn step_working(&self, state: &mut FlowState) {
-        let mut waiting = Vec::new();
+        let mut asking = Vec::new();
         for i in 0..state.snapshot.tasks.len() {
             if state.snapshot.tasks[i].state != TaskState::Running {
                 continue;
@@ -1103,7 +1130,7 @@ impl FlowManager {
             match self.turn_result(state, &session) {
                 Turn::Running(snapshot) => {
                     if snapshot.status == SessionStatus::NeedsReview {
-                        waiting.push(format!(
+                        asking.push(format!(
                             "{}: 확인 필요 — {}",
                             task_label(&state.snapshot, i),
                             snapshot.attention_reason.clone().unwrap_or_default()
@@ -1130,11 +1157,68 @@ impl FlowManager {
                 }
             }
         }
-        let mut problems = waiting;
+        self.start_ready_tasks(state);
+        let mut problems = asking;
         problems.extend(stopped_problems(&state.snapshot));
         state.snapshot.attention = (!problems.is_empty()).then(|| problems.join(" / "));
         if state.snapshot.tasks.iter().all(|t| t.state.is_settled()) {
             self.finish_work(state);
+        }
+    }
+
+    /// 기다리던 작업 중 먼저 끝나야 할 작업이 모두 합쳐진 것을 시작한다.
+    /// 지금 오케스트레이션 브랜치(앞 작업 결과가 합쳐진 곳) 위에서 시작하고, 프롬프트에 앞 작업 요약을 넣는다.
+    fn start_ready_tasks(&self, state: &mut FlowState) {
+        let merged = |flow: &FlowSnapshot, id: &str| {
+            flow.tasks
+                .iter()
+                .any(|t| t.task.id == id && t.state == TaskState::Merged)
+        };
+        for i in 0..state.snapshot.tasks.len() {
+            let task = &state.snapshot.tasks[i];
+            if task.state != TaskState::Waiting
+                || !task
+                    .task
+                    .depends_on
+                    .iter()
+                    .all(|dep| merged(&state.snapshot, dep))
+            {
+                continue;
+            }
+            let started = self
+                .manager(&state.snapshot)
+                .map_err(|e| e.message().to_string())
+                .and_then(|manager| {
+                    let integration = integration_worktree(&manager, &state.snapshot)?;
+                    // 사람이 오케스트레이션 워크트리에서 고친 것도 보이게 먼저 커밋한다.
+                    commit_by_hand(&manager, &integration)?;
+                    Ok(integration.branch)
+                })
+                .and_then(|branch| {
+                    let task = &state.snapshot.tasks[i];
+                    let prompt = task_prompt(&state.snapshot.goal, &state.snapshot.tasks, i);
+                    self.spawn_session(
+                        &state.snapshot,
+                        &task.agent,
+                        &task.task.role,
+                        prompt,
+                        Some(&branch),
+                    )
+                    .map_err(|e| e.message().to_string())
+                });
+            let task = &mut state.snapshot.tasks[i];
+            match started {
+                Ok(session) => {
+                    task.session_id = Some(session.clone());
+                    task.status = Some(SessionStatus::Working);
+                    task.state = TaskState::Running;
+                    state.snapshot.sessions.push(session);
+                }
+                Err(problem) => {
+                    task.state = TaskState::Failed;
+                    task.problem = Some(format!("작업을 시작하지 못했어요: {problem}"));
+                }
+            }
         }
     }
 
@@ -1204,8 +1288,10 @@ impl FlowManager {
                 .map_err(|e| failed(format!("작업자의 변경을 커밋하지 못했어요: {e}")))?;
         }
         state.snapshot.tasks[i].branch = Some(worktree.branch.clone());
+        // 작업이 시작한 곳(오케스트레이션 브랜치에서 갈라진 곳)부터 본다. 앞 작업 위에서 시작한 작업에
+        // 앞 작업의 파일이 섞이지 않게 (흐름의 기준 커밋과 비교하면 섞인다).
         state.snapshot.tasks[i].changed_files = manager
-            .changed_between(&state.snapshot.base_commit, &worktree.branch)
+            .changed_between(&integration.branch, &worktree.branch)
             .unwrap_or_default();
         let outcome = manager.merge_into(
             &integration,
@@ -1508,8 +1594,88 @@ pub fn parse_plan(text: &str) -> Result<Plan, String> {
             plan.tasks.len()
         ));
     }
+    let mut seen: Vec<&str> = Vec::new();
+    for task in &plan.tasks {
+        let id = task.id.trim();
+        if !id.is_empty() {
+            if seen.contains(&id) {
+                return Err(format!("작업 id가 겹칩니다 ({id})"));
+            }
+            seen.push(id);
+        }
+    }
     assign_ids(&mut plan.tasks);
+    check_dependencies(&mut plan.tasks)?;
     Ok(plan)
+}
+
+/// 작업 의존성(`dependsOn`)을 다듬고 확인한다: 빈칸·겹친 ID는 정리하고, 없는 작업·자기 자신·순환이면 거절한다.
+/// ID는 먼저 붙어 있어야 한다 ([`assign_ids`]).
+pub fn check_dependencies(tasks: &mut [PlanTask]) -> Result<(), String> {
+    let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
+    for task in tasks.iter_mut() {
+        let mut deps: Vec<String> = Vec::new();
+        for dep in &task.depends_on {
+            let dep = dep.trim();
+            if dep.is_empty() || deps.iter().any(|d| d == dep) {
+                continue;
+            }
+            if dep == task.id {
+                return Err(format!("작업 {}: 자기 자신을 기다려요", task.id));
+            }
+            if !ids.iter().any(|id| id == dep) {
+                return Err(format!(
+                    "작업 {}: 기다리는 작업({dep})이 계획에 없어요",
+                    task.id
+                ));
+            }
+            deps.push(dep.to_string());
+        }
+        task.depends_on = deps;
+    }
+    // 기다릴 게 없는 작업부터 지워 나가서 남는 작업이 있으면 서로 기다리는 것(순환)이다.
+    let mut ready: Vec<&str> = Vec::new();
+    loop {
+        let before = ready.len();
+        for task in tasks.iter() {
+            if !ready.contains(&task.id.as_str())
+                && task.depends_on.iter().all(|d| ready.contains(&d.as_str()))
+            {
+                ready.push(&task.id);
+            }
+        }
+        if ready.len() == before {
+            break;
+        }
+    }
+    if ready.len() < tasks.len() {
+        let stuck: Vec<&str> = tasks
+            .iter()
+            .map(|t| t.id.as_str())
+            .filter(|id| !ready.contains(id))
+            .collect();
+        return Err(format!(
+            "작업끼리 서로 기다려서 시작할 수 없어요 (순환): {}",
+            stuck.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// 작업 `i`를 (거쳐서라도) 기다리는 작업들.
+fn descendants(tasks: &[PlanTask], i: usize) -> Vec<usize> {
+    let mut found: Vec<usize> = Vec::new();
+    let mut frontier = vec![tasks[i].id.clone()];
+    while let Some(id) = frontier.pop() {
+        for (j, task) in tasks.iter().enumerate() {
+            if j != i && !found.contains(&j) && task.depends_on.contains(&id) {
+                found.push(j);
+                frontier.push(task.id.clone());
+            }
+        }
+    }
+    found.sort_unstable();
+    found
 }
 
 /// 작업 ID 길이 상한.
@@ -1548,7 +1714,13 @@ pub fn assign_ids(tasks: &mut [PlanTask]) {
 }
 
 /// 사람이 다시 하거나 뺄 수 있는 작업의 자리: 작업 단계이고, 아직 합치거나 빼지 않은 작업이어야 한다.
-fn open_task(flow: &FlowSnapshot, task_id: &str, verb: &str) -> Result<usize, FlowError> {
+/// 앞 작업을 기다리는 작업은 `waiting_ok`일 때만 (빼기는 되고, 다시 하기는 아직 시작 전이라 안 된다).
+fn open_task(
+    flow: &FlowSnapshot,
+    task_id: &str,
+    verb: &str,
+    waiting_ok: bool,
+) -> Result<usize, FlowError> {
     if flow.stage != FlowStage::Working {
         return Err(FlowError::Conflict(format!(
             "지금은 작업을 {verb} 단계가 아니에요 ({:?}).",
@@ -1569,7 +1741,11 @@ fn open_task(flow: &FlowSnapshot, task_id: &str, verb: &str) -> Result<usize, Fl
             "{}은 이미 뺀 작업이에요.",
             task_label(flow, i)
         ))),
-        TaskState::Running | TaskState::Failed | TaskState::Conflict => Ok(i),
+        TaskState::Waiting if !waiting_ok => Err(FlowError::Conflict(format!(
+            "{}은 앞 작업을 기다리는 중이라 아직 시작하지 않았어요.",
+            task_label(flow, i)
+        ))),
+        TaskState::Waiting | TaskState::Running | TaskState::Failed | TaskState::Conflict => Ok(i),
     }
 }
 
@@ -1656,11 +1832,12 @@ pub fn planner_prompt(goal: &str) -> String {
     format!(
         "당신은 FIT 멀티 에이전트 작업의 '리더'입니다. 코드는 고치지 말고 계획만 세우세요.\n\
          목표: {goal}\n\
-         1. 저장소를 살펴보고 목표를 1~4개 작업으로 나누세요. 작업들은 서로 다른 작업자가 동시에 하므로, 작업끼리 같은 파일을 고치지 않게 나누세요.\n\
-         2. 계획을 이 작업 폴더의 {PLAN_FILE} 파일에 아래 JSON 모양으로 저장하세요 (폴더가 없으면 만드세요).\n\
-         {{\"summary\": \"전체 계획 한두 문장\", \"tasks\": [{{\"title\": \"작업 제목\", \"role\": \"짧은 담당 이름 (예: 검색 담당)\", \"detail\": \"무엇을 어떻게 할지\", \"files\": [\"고칠 파일 경로\"], \"doneWhen\": \"다 됐다고 볼 기준\"}}]}}\n\
-         3. role은 사람이 화면에서 작업자를 알아보는 이름입니다. 하는 일을 '○○ 담당'처럼 10자 안쪽으로 붙이세요.\n\
-         4. 저장했으면 계획을 한두 문장으로 요약해 답하세요."
+         1. 저장소를 살펴보고 목표를 1~4개 작업으로 나누세요. 작업마다 다른 작업자가 맡고, 기다릴 작업이 없는 작업들은 동시에 시작하므로 그런 작업끼리는 같은 파일을 고치지 않게 나누세요.\n\
+         2. 앞 작업의 결과(새 파일·함수 등)가 있어야 할 수 있는 작업은 dependsOn에 그 작업의 id를 적으세요. 그 작업은 앞 작업이 끝나 합쳐진 뒤 그 결과 위에서 시작합니다. 필요 없으면 빈 목록으로 두세요.\n\
+         3. 계획을 이 작업 폴더의 {PLAN_FILE} 파일에 아래 JSON 모양으로 저장하세요 (폴더가 없으면 만드세요). id는 t1, t2…처럼 붙이세요.\n\
+         {{\"summary\": \"전체 계획 한두 문장\", \"tasks\": [{{\"id\": \"t1\", \"title\": \"작업 제목\", \"role\": \"짧은 담당 이름 (예: 검색 담당)\", \"detail\": \"무엇을 어떻게 할지\", \"files\": [\"고칠 파일 경로\"], \"doneWhen\": \"다 됐다고 볼 기준\", \"dependsOn\": []}}]}}\n\
+         4. role은 사람이 화면에서 작업자를 알아보는 이름입니다. 하는 일을 '○○ 담당'처럼 10자 안쪽으로 붙이세요.\n\
+         5. 저장했으면 계획을 한두 문장으로 요약해 답하세요."
     )
 }
 
@@ -1675,26 +1852,67 @@ pub fn plan_review_prompt(flow: &FlowSnapshot) -> String {
     format!(
         "당신은 FIT 멀티 에이전트 작업의 '계획 검토 담당'입니다. 코드는 고치지 마세요.\n\
          목표: {}\n\
-         리더가 세운 계획(JSON):\n{}\n\
-         저장소를 살펴보고 이 계획의 빠진 점, 작업끼리 같은 파일을 고쳐 부딪힐 곳, 위험한 점을 짧게 지적하세요. 문제가 없으면 '문제 없음'이라고 답하세요.",
+         리더가 세운 계획(JSON, dependsOn은 먼저 끝나야 할 작업):\n{}\n\
+         저장소를 살펴보고 이 계획의 빠진 점, 동시에 도는 작업끼리 같은 파일을 고쳐 부딪힐 곳, 순서(dependsOn)가 빠지거나 틀린 곳, 위험한 점을 짧게 지적하세요. 문제가 없으면 '문제 없음'이라고 답하세요.",
         flow.goal,
         plan_text(flow)
     )
 }
 
-pub fn worker_prompt(goal: &str, titles: &[String], index: usize, task: &PlanTask) -> String {
-    let others: Vec<String> = titles
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| *i != index)
-        .map(|(i, t)| format!("{}. {t}", i + 1))
+/// 작업자 `i`의 프롬프트. 동시에 도는 작업(서로 기다리는 사이가 아니고 아직 안 끝난 작업)과,
+/// 이미 합쳐져 시작 폴더에 들어 있는 작업의 요약을 넣는다.
+fn task_prompt(goal: &str, tasks: &[FlowTask], i: usize) -> String {
+    let plan: Vec<PlanTask> = tasks.iter().map(|t| t.task.clone()).collect();
+    let after = descendants(&plan, i);
+    let concurrent: Vec<String> = (0..tasks.len())
+        .filter(|&j| {
+            j != i
+                && !after.contains(&j)
+                && !plan[i].depends_on.contains(&plan[j].id)
+                && !tasks[j].state.is_settled()
+        })
+        .map(|j| format!("{}. {}", j + 1, tasks[j].task.title))
         .collect();
+    let earlier: Vec<String> = (0..tasks.len())
+        .filter(|&j| j != i && tasks[j].state == TaskState::Merged)
+        .map(|j| {
+            format!(
+                "{}. {} — {}",
+                j + 1,
+                tasks[j].task.title,
+                tasks[j]
+                    .summary
+                    .as_deref()
+                    .map(|s| one_line(s, 300))
+                    .unwrap_or_else(|| "(요약 없음)".to_string())
+            )
+        })
+        .collect();
+    worker_prompt(goal, i, &tasks[i].task, &concurrent, &earlier)
+}
+
+pub fn worker_prompt(
+    goal: &str,
+    index: usize,
+    task: &PlanTask,
+    concurrent: &[String],
+    earlier: &[String],
+) -> String {
+    let earlier = if earlier.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "먼저 끝나 이 폴더에 이미 합쳐진 작업: {}. 그 결과를 이어서 쓰세요.\n",
+            earlier.join(" / ")
+        )
+    };
     format!(
         "당신은 FIT 멀티 에이전트 작업의 작업자('{}')입니다. 전체 목표: {goal}\n\
          당신의 작업 ({}번): {}\n\
          할 일: {}\n\
          고칠 파일: {}\n\
          다 됐다고 볼 기준: {}\n\
+         {earlier}\
          다른 작업자가 동시에 하는 작업: {}. 그 작업들이 맡은 파일은 고치지 마세요.\n\
          커밋·push는 하지 마세요 (턴이 끝나면 FIT가 이 폴더의 변경을 커밋해서 합쳐요). 다 끝나면 한 일을 짧게 요약해 답하세요.",
         task.role,
@@ -1715,10 +1933,10 @@ pub fn worker_prompt(goal: &str, titles: &[String], index: usize, task: &PlanTas
         } else {
             &task.done_when
         },
-        if others.is_empty() {
+        if concurrent.is_empty() {
             "없음".to_string()
         } else {
-            others.join(" / ")
+            concurrent.join(" / ")
         },
     )
 }
