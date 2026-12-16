@@ -347,6 +347,21 @@ fn fit가_써_넣은_hook_파일은_변경_보기와_커밋에_섞이지_않는�
     assert!(manager.commit_all(&wt, "일").unwrap());
     let committed = git(&wt.path, &["show", "--name-only", "--format=", "HEAD"]);
     assert_eq!(committed.trim(), "work.txt");
+
+    // FIT는 agy hook 파일을 로컬 무시 목록에도 넣는다. 그래도 변경 보기·커밋이 실패하지 않는다
+    // (git은 무시된 파일을 pathspec으로 빼라고 하면 거절한다 — 오케스트레이션 합치기에서 실제로 실패했음).
+    fit::control::worktree::exclude_locally(&wt.path, AGY_HOOKS_FILE).unwrap();
+    fs::write(wt.path.join("more.txt"), "더\n").unwrap();
+    let changed: Vec<String> = manager
+        .changed_files(&wt)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    assert_eq!(changed, vec!["more.txt", "work.txt"]);
+    assert!(manager.commit_all(&wt, "더").unwrap());
+    let committed = git(&wt.path, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(committed.trim(), "more.txt");
 }
 
 #[test]

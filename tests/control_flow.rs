@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use fit::control::adapter::{AdapterRun, AgentAdapter};
 use fit::control::flow::{
-    AgentChoice, ApprovedTask, FlowError, FlowManager, FlowSnapshot, FlowStage, Gate1Decision,
-    Gate2Decision, NewFlow, PLAN_FILE, PlanTask, parse_plan,
+    AgentChoice, ApprovedTask, FlowError, FlowManager, FlowSnapshot, FlowStage, FlowTask,
+    Gate1Decision, Gate2Decision, NewFlow, PLAN_FILE, PlanTask, RetryTask, TaskState, assign_ids,
+    parse_plan,
 };
 use fit::control::projects::ProjectRegistry;
 use fit::control::session_manager::{SessionManager, noop_broadcaster};
@@ -479,10 +480,27 @@ fn 검토를_없음으로_고르면_바로_gate로_간다() {
 
 // ---- 멈추는 경우 ----
 
+/// 작업 `task_id`가 돌고 있지 않을 때까지 기다린다.
+fn wait_task(flows: &FlowManager, id: &str, task_id: &str) -> FlowSnapshot {
+    wait_for(flows, id, |s| {
+        s.tasks
+            .iter()
+            .any(|t| t.task.id == task_id && t.state != TaskState::Running)
+    })
+}
+
+fn task<'a>(flow: &'a FlowSnapshot, task_id: &str) -> &'a FlowTask {
+    flow.tasks.iter().find(|t| t.task.id == task_id).unwrap()
+}
+
 #[test]
-fn 작업자들이_같은_파일을_고치면_합치다_멈추고_알린다() {
+fn 끝난_작업부터_합치고_충돌한_작업만_멈췄다가_그_작업만_다시_하면_이어_간다() {
+    use std::sync::Mutex;
     let fx = Fixture::new();
-    let clash = fx.agent("clash-ai", |run, wt| {
+    let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = prompts.clone();
+    let clash = fx.agent("clash-ai", move |run, wt| {
+        seen.lock().unwrap().push(run.prompt.clone());
         write(&wt.path, "README.md", &format!("{}\n", run.session_id));
         Ok("README 고침".into())
     });
@@ -490,18 +508,190 @@ fn 작업자들이_같은_파일을_고치면_합치다_멈추고_알린다() {
 
     let id = flows.start(new_flow(None, None)).unwrap().id;
     let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    let ids: Vec<&str> = gate1
+        .plan
+        .as_ref()
+        .unwrap()
+        .tasks
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["t1", "t2"], "리더가 ID를 안 붙여도 FIT가 붙인다");
     flows
         .decide_gate1(&id, approve(&gate1, &["clash-ai", "clash-ai"]))
         .unwrap();
-    let stuck = wait_for(&flows, &id, |s| s.attention.is_some());
+    let stuck = wait_for(&flows, &id, |s| {
+        s.tasks.iter().all(|t| t.state != TaskState::Running)
+    });
 
-    assert_eq!(stuck.stage, FlowStage::Merging, "{:?}", stuck.attention);
-    let attention = stuck.attention.unwrap();
+    // 먼저 합친 작업은 그대로, 같은 곳을 고친 작업만 충돌로 멈추고 흐름은 작업 단계에 남는다.
+    assert_eq!(stuck.stage, FlowStage::Working);
+    let merged = stuck
+        .tasks
+        .iter()
+        .find(|t| t.state == TaskState::Merged)
+        .expect("하나는 합쳐진다");
+    let conflicted = stuck
+        .tasks
+        .iter()
+        .find(|t| t.state == TaskState::Conflict)
+        .expect("하나는 충돌");
+    let problem = conflicted.problem.clone().unwrap();
     assert!(
-        attention.contains("충돌") && attention.contains("README.md"),
-        "{attention}"
+        problem.contains("충돌") && problem.contains("README.md"),
+        "{problem}"
     );
-    assert_eq!(flows.cancel(&id).unwrap().stage, FlowStage::Cancelled);
+    let attention = stuck.attention.clone().unwrap();
+    assert!(attention.contains(&conflicted.task.title), "{attention}");
+    let integration = fx.manager.open(&id).unwrap();
+    let readme = || fs::read_to_string(integration.path.join("README.md")).unwrap();
+    assert_eq!(
+        readme().trim(),
+        merged.session_id.as_deref().unwrap(),
+        "끝난 작업은 기다리지 않고 바로 합친다"
+    );
+
+    // 충돌한 작업만 다시: 먼저 합친 결과 위에서 새 세션이 시작한다.
+    let retried = flows
+        .retry_task(&id, &conflicted.task.id, RetryTask::default())
+        .unwrap();
+    let again = task(&retried, &conflicted.task.id);
+    assert_eq!(again.state, TaskState::Running);
+    assert_eq!(again.attempts.len(), 1);
+    assert_eq!(again.attempts[0].session_id, conflicted.session_id);
+    assert_eq!(again.attempts[0].problem, problem);
+    assert_ne!(again.session_id, conflicted.session_id);
+    assert_eq!(retried.attention, None);
+
+    let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+    let redone = task(&gate2, &conflicted.task.id);
+    assert_eq!(redone.state, TaskState::Merged);
+    assert_eq!(readme().trim(), redone.session_id.as_deref().unwrap());
+    assert_eq!(
+        task(&gate2, &merged.task.id).session_id,
+        merged.session_id,
+        "이미 합친 작업은 다시 돌리지 않는다"
+    );
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 3);
+    let note = prompts.last().unwrap();
+    assert!(
+        note.contains("한 번 멈췄어요") && note.contains("README.md"),
+        "지난번 이유를 알려 준다: {note}"
+    );
+    assert!(
+        note.contains(conflicted.branch.as_deref().unwrap()),
+        "지난 시도의 브랜치를 알려 준다: {note}"
+    );
+}
+
+#[test]
+fn 실패한_작업은_ai와_할_일을_바꿔_그_작업만_다시_할_수_있다() {
+    let fx = Fixture::new();
+    let broken = fx.agent("broken-ai", |_run, _wt| Err("CLI가 죽었어요".into()));
+    let (flows, _) = fx.flows(vec![
+        planner(&fx),
+        broken,
+        worker(&fx, "worker-a", true),
+        worker(&fx, "worker-b", false),
+    ]);
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["worker-a", "broken-ai"]))
+        .unwrap();
+    let stuck = wait_task(&flows, &id, "t2");
+    let failed = task(&stuck, "t2");
+    assert_eq!(failed.state, TaskState::Failed);
+    assert!(
+        failed
+            .problem
+            .as_deref()
+            .unwrap()
+            .contains("CLI가 죽었어요"),
+        "{failed:?}"
+    );
+    let stuck = wait_for(&flows, &id, |s| task(s, "t1").state == TaskState::Merged);
+    assert_eq!(stuck.stage, FlowStage::Working);
+    assert!(stuck.attention.unwrap().contains("작업 2"));
+
+    // 합친 작업·없는 작업·없는 AI는 다시 할 수 없다.
+    assert!(matches!(
+        flows.retry_task(&id, "t1", RetryTask::default()),
+        Err(FlowError::Conflict(m)) if m.contains("이미 합친")
+    ));
+    assert!(matches!(
+        flows.retry_task(&id, "t9", RetryTask::default()),
+        Err(FlowError::NotFound(_))
+    ));
+    let ghost = RetryTask {
+        agent: Some(choice("ghost")),
+        detail: None,
+    };
+    assert!(matches!(
+        flows.retry_task(&id, "t2", ghost),
+        Err(FlowError::BadRequest(_))
+    ));
+
+    let change = RetryTask {
+        agent: Some(choice("worker-b")),
+        detail: Some("  담기 버튼을 다시 만들기 ".into()),
+    };
+    let retried = flows.retry_task(&id, "t2", change).unwrap();
+    let again = task(&retried, "t2");
+    assert_eq!(again.agent.adapter_id, "worker-b");
+    assert_eq!(again.task.detail, "담기 버튼을 다시 만들기");
+    assert_eq!(again.attempts[0].agent.adapter_id, "broken-ai");
+
+    let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+    assert_eq!(gate2.attention, None);
+    assert_eq!(
+        gate2.integration_files,
+        vec!["src/cart.txt", "src/list.txt"]
+    );
+    assert!(matches!(
+        flows.retry_task(&id, "t2", RetryTask::default()),
+        Err(FlowError::Conflict(_))
+    ));
+}
+
+#[test]
+fn 실패한_작업을_빼면_남은_작업만으로_결과_검토와_gate2로_간다() {
+    let fx = Fixture::new();
+    let broken = fx.agent("broken-ai", |_run, _wt| Err("CLI가 죽었어요".into()));
+    // 결과 검토 담당은 받은 프롬프트를 그대로 답한다.
+    let reviewer = fx.agent("result-ai", |run, _wt| Ok(run.prompt.clone()));
+    let (flows, _) = fx.flows(vec![
+        planner(&fx),
+        broken,
+        reviewer,
+        worker(&fx, "worker-a", true),
+    ]);
+    let id = flows.start(new_flow(None, Some("result-ai"))).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["worker-a", "broken-ai"]))
+        .unwrap();
+    wait_task(&flows, &id, "t2");
+
+    let skipped = flows.skip_task(&id, "t2").unwrap();
+    assert_eq!(task(&skipped, "t2").state, TaskState::Skipped);
+    assert!(matches!(
+        flows.skip_task(&id, "t2"),
+        Err(FlowError::Conflict(m)) if m.contains("이미 뺀")
+    ));
+    let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+    assert_eq!(gate2.integration_files, vec!["src/list.txt"]);
+    assert_eq!(gate2.attention, None);
+    let review = gate2.result_review.unwrap();
+    assert!(
+        review.contains("작업자들이 한 작업: 1. 상품 목록\n"),
+        "{review}"
+    );
+    assert!(
+        review.contains("사람이 뺀 작업(결과에 없음): 2. 장바구니"),
+        "{review}"
+    );
 }
 
 #[test]
@@ -787,6 +977,89 @@ fn 다시_켤_때_ai가_돌던_흐름은_끝내고_검토_중이던_흐름은_�
     assert_eq!(saved.stage, FlowStage::Cancelled);
 }
 
+#[test]
+fn 다시_켜도_작업_중이던_흐름은_합친_작업을_두고_꺼진_작업만_다시_하게_한다() {
+    let fx = Fixture::new();
+    let (flows, sessions) = fx.flows(vec![planner(&fx), worker(&fx, "worker-a", true)]);
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+
+    // FIT가 꺼질 때: 1번 작업은 합쳐 두었고, 2번 작업자는 일하던 중이었다(그 세션은 이제 없다).
+    let integration = fx.manager.open(&id).unwrap();
+    write(&integration.path, "src/list.txt", "worker-a가 만듦\n");
+    git(&integration.path, &["add", "-A"]);
+    git(&integration.path, &["commit", "-q", "-m", "merge: 작업 1"]);
+    let plan = gate1.plan.clone().unwrap();
+    let flow_task = |task: &PlanTask, session: &str, state: TaskState| FlowTask {
+        task: task.clone(),
+        agent: choice("worker-a"),
+        session_id: Some(session.into()),
+        status: None,
+        summary: None,
+        branch: None,
+        changed_files: Vec::new(),
+        state,
+        problem: None,
+        attempts: Vec::new(),
+    };
+    let mut working = gate1.clone();
+    working.stage = FlowStage::Working;
+    working.tasks = vec![
+        flow_task(&plan.tasks[0], "sess-done0000", TaskState::Merged),
+        flow_task(&plan.tasks[1], "sess-gone0000", TaskState::Running),
+    ];
+    let dir = fx.store.with_file_name("flows");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(format!("{id}.json")),
+        serde_json::to_string(&working).unwrap(),
+    )
+    .unwrap();
+
+    // 작업마다 상태·ID가 없던 옛 기록 (Gate 2까지 간 흐름): 다 합친 것으로 읽고 ID를 붙인다.
+    let mut legacy = serde_json::to_value({
+        let mut flow = working.clone();
+        flow.id = "flow-legacy".into();
+        flow.stage = FlowStage::Gate2;
+        flow
+    })
+    .unwrap();
+    for task in legacy["tasks"].as_array_mut().unwrap() {
+        let task = task.as_object_mut().unwrap();
+        task.remove("state");
+        task.remove("problem");
+        task.remove("attempts");
+        task["task"].as_object_mut().unwrap().remove("id");
+    }
+    fs::write(dir.join("flow-legacy.json"), legacy.to_string()).unwrap();
+
+    let second = restarted(&fx, &sessions);
+    assert_eq!(second.restore(dir), 2);
+    let old = second.get("flow-legacy").unwrap();
+    let states: Vec<(&str, TaskState)> = old
+        .tasks
+        .iter()
+        .map(|t| (t.task.id.as_str(), t.state))
+        .collect();
+    assert_eq!(
+        states,
+        vec![("t1", TaskState::Merged), ("t2", TaskState::Merged)]
+    );
+
+    let stuck = wait_task(&second, &id, "t2");
+    assert_eq!(stuck.stage, FlowStage::Working, "흐름은 끝내지 않는다");
+    assert_eq!(task(&stuck, "t1").state, TaskState::Merged);
+    assert_eq!(task(&stuck, "t2").state, TaskState::Failed);
+    assert!(stuck.attention.unwrap().contains("작업 2"));
+
+    second.retry_task(&id, "t2", RetryTask::default()).unwrap();
+    let gate2 = wait_for(&second, &id, |s| s.stage == FlowStage::Gate2);
+    assert_eq!(
+        gate2.integration_files,
+        vec!["src/cart.txt", "src/list.txt"]
+    );
+}
+
 // ---- 의견 보내 다시 ----
 
 /// 턴을 끝낸 뒤에도 살아 있는 가짜 AI: 진짜 터미널(입력은 무시)을 등록하고, 턴 끝을 알린 뒤 취소될 때까지 기다린다.
@@ -903,6 +1176,21 @@ fn 계획은_설명이_섞여도_json만_읽고_빈_작업은_거절한다() {
     assert!(parse_plan(r#"{"tasks": [{"title": "  "}]}"#).is_err());
     let many: Vec<String> = (0..7).map(|i| format!(r#"{{"title": "t{i}"}}"#)).collect();
     assert!(parse_plan(&format!(r#"{{"tasks": [{}]}}"#, many.join(","))).is_err());
+}
+
+#[test]
+fn 작업_id는_비었거나_겹치거나_못_쓰는_글자면_안_쓴_t번호로_붙인다() {
+    let mut tasks: Vec<PlanTask> = ["t2", "", "t2", "목록", " api ", "x".repeat(17).as_str()]
+        .iter()
+        .map(|id| PlanTask {
+            id: (*id).into(),
+            title: "작업".into(),
+            ..PlanTask::default()
+        })
+        .collect();
+    assign_ids(&mut tasks);
+    let ids: Vec<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, vec!["t2", "t3", "t4", "t5", "api", "t6"]);
 }
 
 // ---- API ----
@@ -1085,5 +1373,100 @@ mod api {
         assert_eq!(defaults["planner"]["adapterId"], "planner-ai");
         let (status, _) = call(app, "GET", "/api/flows/flow-없음", None, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api로_멈춘_작업만_다시_한다() {
+        let fx = Fixture::new();
+        let terminals = TerminalRegistry::new();
+        let broken = fx.agent("broken-ai", |_run, _wt| Err("CLI가 죽었어요".into()));
+        let app = build_app_full(
+            vec![planner(&fx), worker(&fx, "worker-a", true), broken],
+            noop_listener(),
+            terminals.clone(),
+            Some(WorktreeService::new(fx.registry.clone(), terminals)),
+            None,
+            Some(fx.registry.clone()),
+        );
+        let (status, body) = call(
+            app.clone(),
+            "POST",
+            "/api/flows",
+            Some(json!({ "goal": "목록과 장바구니", "planner": { "adapterId": "planner-ai" } })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let id = body["id"].as_str().unwrap().to_string();
+        let gate1 = wait_stage(&app, &id, "GATE1").await;
+        let mut tasks = gate1["plan"]["tasks"].as_array().unwrap().clone();
+        tasks[0]["agent"] = json!({ "adapterId": "worker-a" });
+        tasks[1]["agent"] = json!({ "adapterId": "broken-ai" });
+        let (status, body) = call(
+            app.clone(),
+            "POST",
+            &format!("/api/flows/{id}/gate1"),
+            Some(json!({ "decision": "approve", "tasks": tasks })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let deadline = Instant::now() + WAIT;
+        let stuck = loop {
+            let (_, body) = call(app.clone(), "GET", &format!("/api/flows/{id}"), None, None).await;
+            if body["tasks"][0]["state"] == "MERGED" && body["tasks"][1]["state"] == "FAILED" {
+                break body;
+            }
+            assert!(Instant::now() < deadline, "작업이 멈추지 않았다: {body}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(stuck["stage"], "WORKING");
+        assert_eq!(stuck["tasks"][1]["task"]["id"], "t2");
+        assert!(
+            stuck["tasks"][1]["problem"]
+                .as_str()
+                .unwrap()
+                .contains("CLI가 죽었어요")
+        );
+
+        let task_uri = |task: &str, action: &str| format!("/api/flows/{id}/tasks/{task}/{action}");
+        for (uri, body, origin, expected) in [
+            (task_uri("t2", "redo"), None, None, StatusCode::NOT_FOUND),
+            (
+                task_uri("t2", "retry"),
+                None,
+                Some("https://evil.example"),
+                StatusCode::FORBIDDEN,
+            ),
+            (task_uri("t1", "retry"), None, None, StatusCode::CONFLICT),
+            (task_uri("t9", "skip"), None, None, StatusCode::NOT_FOUND),
+            (
+                task_uri("t2", "retry"),
+                Some(json!({ "agent": { "adapterId": "ghost" } })),
+                None,
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let (status, reply) = call(app.clone(), "POST", &uri, body, origin).await;
+            assert_eq!(status, expected, "{uri}: {reply}");
+        }
+
+        let (status, body) = call(
+            app.clone(),
+            "POST",
+            &task_uri("t2", "retry"),
+            Some(json!({ "agent": { "adapterId": "worker-a" } })),
+            Some("http://127.0.0.1:8080"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["tasks"][1]["state"], "RUNNING");
+        assert_eq!(
+            body["tasks"][1]["attempts"][0]["agent"]["adapterId"],
+            "broken-ai"
+        );
+        let gate2 = wait_stage(&app, &id, "GATE2").await;
+        assert_eq!(gate2["tasks"][1]["state"], "MERGED");
     }
 }

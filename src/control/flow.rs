@@ -1,16 +1,21 @@
-//! 멀티 에이전트 흐름 (작은 버전): 계획 → 계획 검토 → Gate 1(사람) → 작업자 여럿 → 합치기 → 결과 검토 → Gate 2(사람).
+//! 멀티 에이전트 흐름: 계획 → 계획 검토 → Gate 1(사람) → 작업자 여럿(끝나는 대로 합치기) → 결과 검토 → Gate 2(사람).
+//! 설계: [ADR-0009](../../docs/adr/0009-orchestration-dag.md).
 //! - 역할마다 어떤 AI(어댑터)·모델을 쓸지는 사람이 고른다. 이 모듈은 특정 CLI를 가정하지 않는다.
 //!   작업자도 작업마다 따로 고르고, 계획 검토·결과 검토는 "없음"(None)도 된다.
 //! - 모든 단계는 보통 터미널 세션이다 (작업 폴더 격리·안전장치·상태 읽기가 그대로 적용, 사람이 중간에 끼어들 수 있음).
 //! - 계획은 리더(계획 담당)가 자기 작업 폴더의 `.fit/plan.json`에 쓴다. 작업마다 짧은 담당 이름(`role`)도 붙인다.
 //!   검토 의견은 검토 세션의 마지막 답변을 쓴다.
 //! - 흐름을 시작할 때 오케스트레이션 워크트리(`fit/<흐름 ID>`)를 만들어 끝날 때까지 둔다. 작업자는 각자 워크트리에서
-//!   동시에 일하고, 합치기 단계에서 그 결과를 오케스트레이션 워크트리에 합친다. 사람이 이 폴더에서 고친 것도 같이 들어간다.
+//!   동시에 일하고, **턴이 끝난 작업부터 바로** 그 결과를 오케스트레이션 워크트리에 합친다. 사람이 이 폴더에서 고친 것도 같이 들어간다.
+//! - 작업마다 상태([`TaskState`])가 있다. 실패·충돌한 작업은 그 작업만 멈추고 나머지는 계속한다. 사람이 그 작업만
+//!   다시 하거나([`FlowManager::retry_task`], 지금 오케스트레이션 워크트리 위에서 새 세션) 뺄 수 있다([`FlowManager::skip_task`]).
+//!   모든 작업이 합쳐지거나 빠지면 결과 검토 → Gate 2로 간다.
 //! - 세션의 "턴이 끝났다"는 상태가 안 읽음/완료인 것으로 본다. 다시 시킨 뒤에는 끝난 턴 수가 늘어야 끝난 것으로 본다.
 //! - 기준 브랜치(`main` 등)에 합치는 것은 Gate 2에서 사람이 고를 때만 한다.
 //! - 흐름 기록은 바뀔 때마다 `<데이터 폴더>/flows/<흐름 ID>.json`에 남기고, FIT를 다시 켜면 읽어 들인다 ([`FlowManager::restore`]).
 //!   사람 차례(Gate 1·2)는 그대로 이어서 정할 수 있다. AI가 돌던 단계는 FIT가 꺼질 때 세션도 꺼졌으므로
-//!   검토 중이었으면 검토 없이 사람 차례로 넘기고, 계획·작업·합치기 중이었으면 흐름을 종료한다.
+//!   검토 중이었으면 검토 없이 사람 차례로 넘기고, 계획 중이었으면 흐름을 종료한다. 작업 중이던 흐름은 살려 두고
+//!   합친 작업은 그대로, 꺼진 작업자의 작업만 멈춘 작업으로 둔다 (사람이 다시 하거나 뺀다).
 
 use std::collections::HashMap;
 use std::fs;
@@ -73,6 +78,9 @@ pub struct NewFlow {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanTask {
+    /// 작업 ID (`t1`…). 화면·API가 작업을 가리킬 때 쓴다. 비었거나 겹치면 FIT가 붙인다 ([`assign_ids`]).
+    #[serde(default)]
+    pub id: String,
     pub title: String,
     /// 화면에 보일 짧은 담당 이름 (예: "검색 담당"). 리더가 붙이고, 비어 있으면 승인할 때 채운다.
     #[serde(default)]
@@ -110,7 +118,9 @@ pub enum FlowStage {
     PlanReview,
     /// 사람이 계획을 승인할 차례
     Gate1,
+    /// 작업자들이 일하는 중. 끝난 작업은 그때그때 오케스트레이션 워크트리에 합친다.
     Working,
+    /// 옛 기록용: 예전에는 작업이 모두 끝난 뒤 이 단계에서 한꺼번에 합쳤다. 지금은 들어가지 않는다.
     Merging,
     ResultReview,
     /// 사람이 합칠지 정할 차례
@@ -126,6 +136,41 @@ impl FlowStage {
     }
 }
 
+/// 작업 하나가 어디까지 왔는지.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TaskState {
+    /// 작업자가 일하는 중 (확인 필요 포함). 이 값이 없는 옛 기록도 여기로 읽는다.
+    #[default]
+    Running,
+    /// 턴이 끝나 오케스트레이션 워크트리에 합쳤다.
+    Merged,
+    /// 세션이 실패·취소됐거나(FIT가 꺼진 것 포함) 합치지 못했다. 이유는 `problem`.
+    Failed,
+    /// 먼저 들어간 다른 작업이나 사람이 고친 것과 같은 곳을 고쳐 합치다 충돌했다. 파일은 `problem`.
+    Conflict,
+    /// 사람이 뺐다.
+    Skipped,
+}
+
+impl TaskState {
+    /// 더 기다릴 것이 없는 작업 (합쳤거나 뺐음).
+    pub fn is_settled(self) -> bool {
+        matches!(self, Self::Merged | Self::Skipped)
+    }
+}
+
+/// 다시 하기 전의 시도 하나.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskAttempt {
+    pub session_id: Option<String>,
+    pub agent: AgentChoice,
+    /// 그 시도가 멈춘 이유
+    pub problem: String,
+    pub at: Timestamp,
+}
+
 /// 작업자 한 명의 진행.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,6 +184,25 @@ pub struct FlowTask {
     pub branch: Option<String>,
     /// 기준 커밋 이후 이 작업자가 바꾼 파일 (합칠 때 채움)
     pub changed_files: Vec<String>,
+    #[serde(default)]
+    pub state: TaskState,
+    /// 멈춘 이유 (`FAILED`·`CONFLICT`일 때). 뺀 작업은 빼기 전 이유가 남는다.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// 다시 하기 전의 시도들 (오래된 것부터)
+    #[serde(default)]
+    pub attempts: Vec<TaskAttempt>,
+}
+
+/// 작업 다시 하기 요청. 비운 것은 지난번 그대로 쓴다.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryTask {
+    #[serde(default)]
+    pub agent: Option<AgentChoice>,
+    /// 할 일 (`detail`)을 고쳐서 다시 시킬 때
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 /// 흐름 상태 (API로 내보내고, 그대로 파일에 남긴다).
@@ -478,6 +542,12 @@ impl FlowManager {
     fn resume_after_restart(state: &mut FlowState) {
         let snapshot = &mut state.snapshot;
         let before = snapshot.stage;
+        // 작업 ID가 없던 옛 기록에도 ID를 붙인다 (화면·API가 작업을 ID로 가리킨다).
+        let mut tasks: Vec<PlanTask> = snapshot.tasks.iter().map(|t| t.task.clone()).collect();
+        assign_ids(&mut tasks);
+        for (flow_task, task) in snapshot.tasks.iter_mut().zip(tasks) {
+            flow_task.task.id = task.id;
+        }
         match snapshot.stage {
             FlowStage::PlanReview => {
                 snapshot.plan_review =
@@ -489,7 +559,10 @@ impl FlowManager {
                     Some("(FIT가 꺼져서 결과 검토를 받지 못했습니다)".to_string());
                 snapshot.stage = FlowStage::Gate2;
             }
-            // 충돌로 멈춘 합치기는 사람이 종료하길 기다리던 중이라 그대로 둔다.
+            // 작업 중이던 흐름은 살린다: 진행을 다시 지켜보면 턴이 끝나 있던 작업은 합치고,
+            // FIT와 함께 꺼진 작업자의 작업은 멈춘 작업(`FAILED`)이 된다. 사람이 그 작업만 다시 하거나 뺀다.
+            FlowStage::Working if !snapshot.tasks.is_empty() => {}
+            // 옛 기록: 충돌로 멈춘 합치기는 사람이 종료하길 기다리던 중이라 그대로 둔다.
             FlowStage::Merging if snapshot.attention.is_some() => {}
             // 세션은 닫지 않는다: 터미널은 FIT와 함께 이미 꺼졌고, 끝난 세션에 "종료함" 기록만 잘못 남는다.
             FlowStage::Planning | FlowStage::Working | FlowStage::Merging => {
@@ -501,6 +574,17 @@ impl FlowManager {
             | FlowStage::Merged
             | FlowStage::Discarded
             | FlowStage::Cancelled => {}
+        }
+        // 작업 단계를 지난 옛 기록은 작업마다 상태가 없다 (예전엔 모두 합쳐야 다음 단계로 갔다).
+        if matches!(
+            snapshot.stage,
+            FlowStage::Gate2 | FlowStage::Merged | FlowStage::Discarded
+        ) {
+            for task in &mut snapshot.tasks {
+                if task.state == TaskState::Running {
+                    task.state = TaskState::Merged;
+                }
+            }
         }
         if snapshot.stage != before {
             snapshot.updated_at = Utc::now();
@@ -578,6 +662,11 @@ impl FlowManager {
                 for (i, approved) in tasks.iter_mut().enumerate() {
                     approved.task.role = task_role(&approved.task, &planned, i);
                 }
+                let mut ids: Vec<PlanTask> = tasks.iter().map(|t| t.task.clone()).collect();
+                assign_ids(&mut ids);
+                for (approved, task) in tasks.iter_mut().zip(ids) {
+                    approved.task.id = task.id;
+                }
                 let plan_titles: Vec<String> = tasks.iter().map(|t| t.task.title.clone()).collect();
                 let mut started = Vec::new();
                 for (i, approved) in tasks.iter().enumerate() {
@@ -613,6 +702,9 @@ impl FlowManager {
                         summary: None,
                         branch: None,
                         changed_files: Vec::new(),
+                        state: TaskState::Running,
+                        problem: None,
+                        attempts: Vec::new(),
                     })
                     .collect();
                 if let Some(last) = state.snapshot.tasks.last() {
@@ -732,6 +824,117 @@ impl FlowManager {
         Ok(state.snapshot.clone())
     }
 
+    /// 작업 하나만 다시 한다: 새 작업자 세션을 **지금 오케스트레이션 워크트리** 위에서 띄운다 (이미 합친 작업은 그대로).
+    /// 멈춘 작업(실패·충돌)뿐 아니라 아직 돌고 있는 작업도 된다 (그 세션은 멈춘다). 지난 시도의 이유를 프롬프트에 붙인다.
+    pub fn retry_task(
+        &self,
+        id: &str,
+        task_id: &str,
+        change: RetryTask,
+    ) -> Result<FlowSnapshot, FlowError> {
+        let flow = self.flow(id)?;
+        let mut state = lock(&flow.state);
+        let i = open_task(&state.snapshot, task_id, "다시 할")?;
+        if let Some(agent) = &change.agent {
+            self.check_agent(&format!("{}번 작업자", i + 1), agent)?;
+        }
+        let manager = self.manager(&state.snapshot)?;
+        let integration =
+            integration_worktree(&manager, &state.snapshot).map_err(FlowError::Conflict)?;
+        // 사람이 오케스트레이션 워크트리에서 고친 것도 새 작업자가 보게 먼저 커밋한다.
+        commit_by_hand(&manager, &integration).map_err(FlowError::Conflict)?;
+
+        let old = state.snapshot.tasks[i].clone();
+        let problem = old
+            .problem
+            .clone()
+            .unwrap_or_else(|| "사람이 멈추고 다시 시켰어요".to_string());
+        if let Some(session) = &old.session_id
+            && old.state == TaskState::Running
+        {
+            let _ = self.sessions.cancel_session(session);
+        }
+        // 지난 시도가 남긴 것(커밋 안 한 것 포함)을 그 브랜치에 커밋해 두고, 바뀐 게 있으면 새 작업자에게 알려 준다.
+        let earlier = match old.session_id.as_deref().map(|s| manager.open(s)) {
+            Some(Ok(worktree)) => {
+                if worktree.path.is_dir() {
+                    let _ = manager.commit_all(
+                        &worktree,
+                        &format!("wip: 멈춘 시도 (FIT {})", worktree.session_id),
+                    );
+                }
+                manager
+                    .changed_between(&state.snapshot.base_commit, &worktree.branch)
+                    .is_ok_and(|files| !files.is_empty())
+                    .then_some(worktree.branch)
+            }
+            _ => None,
+        };
+
+        let mut task = old.task.clone();
+        if let Some(detail) = change.detail {
+            task.detail = detail.trim().to_string();
+        }
+        let agent = change.agent.unwrap_or_else(|| old.agent.clone());
+        let titles: Vec<String> = state
+            .snapshot
+            .tasks
+            .iter()
+            .map(|t| t.task.title.clone())
+            .collect();
+        let prompt = format!(
+            "{}\n{}",
+            worker_prompt(&state.snapshot.goal, &titles, i, &task),
+            retry_note(&problem, earlier.as_deref())
+        );
+        let session = self.spawn_session(
+            &state.snapshot,
+            &agent,
+            &task.role,
+            prompt,
+            Some(&integration.branch),
+        )?;
+        state.snapshot.sessions.push(session.clone());
+        let target = &mut state.snapshot.tasks[i];
+        target.attempts.push(TaskAttempt {
+            session_id: old.session_id,
+            agent: old.agent,
+            problem,
+            at: Utc::now(),
+        });
+        target.task = task;
+        target.agent = agent;
+        target.session_id = Some(session);
+        target.status = Some(SessionStatus::Working);
+        target.summary = None;
+        target.branch = None;
+        target.changed_files = Vec::new();
+        target.state = TaskState::Running;
+        target.problem = None;
+        state.snapshot.attention = stopped_problems(&state.snapshot);
+        state.snapshot.updated_at = Utc::now();
+        self.persist(&mut state);
+        Ok(state.snapshot.clone())
+    }
+
+    /// 작업 하나를 빼고 나머지로 계속한다. 돌고 있던 작업이면 그 세션을 멈춘다.
+    pub fn skip_task(&self, id: &str, task_id: &str) -> Result<FlowSnapshot, FlowError> {
+        let flow = self.flow(id)?;
+        let mut state = lock(&flow.state);
+        let i = open_task(&state.snapshot, task_id, "뺄")?;
+        let task = &mut state.snapshot.tasks[i];
+        if let Some(session) = &task.session_id
+            && task.state == TaskState::Running
+        {
+            let _ = self.sessions.cancel_session(session);
+        }
+        task.state = TaskState::Skipped;
+        state.snapshot.attention = stopped_problems(&state.snapshot);
+        state.snapshot.updated_at = Utc::now();
+        self.persist(&mut state);
+        Ok(state.snapshot.clone())
+    }
+
     // ---- 진행 ----
 
     fn drive(&self, flow: &Arc<Flow>) {
@@ -785,7 +988,8 @@ impl FlowManager {
                 }
             }
             FlowStage::Working => self.step_working(state),
-            FlowStage::Merging => self.step_merging(state),
+            // 옛 기록의 충돌로 멈춘 합치기: 사람이 종료할 때까지 기다린다.
+            FlowStage::Merging => {}
             FlowStage::ResultReview => {
                 let session = state
                     .snapshot
@@ -884,21 +1088,24 @@ impl FlowManager {
         }
     }
 
+    /// 돌고 있는 작업마다 턴이 끝났는지 보고, 끝난 작업은 바로 합친다. 실패·충돌한 작업은 그 작업만 멈춘다.
+    /// 모든 작업이 합쳐지거나 빠지면 결과 검토(또는 Gate 2)로 넘어간다.
     fn step_working(&self, state: &mut FlowState) {
-        let mut problems = Vec::new();
-        let mut all_done = true;
+        let mut waiting = Vec::new();
         for i in 0..state.snapshot.tasks.len() {
+            if state.snapshot.tasks[i].state != TaskState::Running {
+                continue;
+            }
             let session = state.snapshot.tasks[i]
                 .session_id
                 .clone()
                 .unwrap_or_default();
-            let label = format!("작업 {} ({})", i + 1, state.snapshot.tasks[i].task.title);
             match self.turn_result(state, &session) {
                 Turn::Running(snapshot) => {
-                    all_done = false;
                     if snapshot.status == SessionStatus::NeedsReview {
-                        problems.push(format!(
-                            "{label}: 확인 필요 — {}",
+                        waiting.push(format!(
+                            "{}: 확인 필요 — {}",
+                            task_label(&state.snapshot, i),
                             snapshot.attention_reason.clone().unwrap_or_default()
                         ));
                     }
@@ -907,111 +1114,118 @@ impl FlowManager {
                 Turn::Done(snapshot) => {
                     state.snapshot.tasks[i].status = Some(snapshot.status);
                     state.snapshot.tasks[i].summary = Some(final_text(&snapshot));
+                    let (next, problem) = match self.merge_task(state, i) {
+                        Ok(()) => (TaskState::Merged, None),
+                        Err((stopped, problem)) => (stopped, Some(problem)),
+                    };
+                    state.snapshot.tasks[i].state = next;
+                    state.snapshot.tasks[i].problem = problem;
                 }
                 Turn::Broken(reason) => {
-                    all_done = false;
-                    problems.push(format!("{label}: {reason}"));
-                }
-            }
-        }
-        state.snapshot.attention = (!problems.is_empty()).then(|| problems.join(" / "));
-        if all_done {
-            state.snapshot.stage = FlowStage::Merging;
-        }
-    }
-
-    fn step_merging(&self, state: &mut FlowState) {
-        if state.snapshot.attention.is_some() {
-            return; // 충돌 등으로 멈춤. 사람이 취소할 때까지 기다린다.
-        }
-        match self.merge_workers(state) {
-            Ok(()) => {
-                let branch = state.snapshot.integration_branch.clone();
-                match state.snapshot.result_reviewer.clone() {
-                    Some(reviewer) => {
-                        let prompt = result_review_prompt(&state.snapshot);
-                        match self.spawn_session(
-                            &state.snapshot,
-                            &reviewer,
-                            "결과 검토",
-                            prompt,
-                            branch.as_deref(),
-                        ) {
-                            Ok(review) => {
-                                state.snapshot.sessions.push(review.clone());
-                                state.snapshot.result_review_session = Some(review);
-                                state.snapshot.stage = FlowStage::ResultReview;
-                            }
-                            Err(e) => {
-                                state.snapshot.result_review = Some(format!(
-                                    "(결과 검토 세션을 띄우지 못했습니다: {})",
-                                    e.message()
-                                ));
-                                state.snapshot.stage = FlowStage::Gate2;
-                            }
-                        }
+                    if let Ok(snapshot) = self.sessions.get_session(&session) {
+                        state.snapshot.tasks[i].status = Some(snapshot.status);
                     }
-                    None => state.snapshot.stage = FlowStage::Gate2,
+                    state.snapshot.tasks[i].state = TaskState::Failed;
+                    state.snapshot.tasks[i].problem = Some(reason);
                 }
             }
-            Err(problem) => state.snapshot.attention = Some(problem),
+        }
+        let mut problems = waiting;
+        problems.extend(stopped_problems(&state.snapshot));
+        state.snapshot.attention = (!problems.is_empty()).then(|| problems.join(" / "));
+        if state.snapshot.tasks.iter().all(|t| t.state.is_settled()) {
+            self.finish_work(state);
         }
     }
 
-    /// 작업자마다 남은 변경을 커밋하고, 오케스트레이션 워크트리(`fit/<흐름 ID>`)에 차례로 합친다.
+    /// 모든 작업이 합쳐지거나 빠졌다: 합친 작업이 있고 결과 검토 담당이 있으면 검토, 아니면 Gate 2.
+    fn finish_work(&self, state: &mut FlowState) {
+        state.snapshot.attention = None;
+        let branch = state.snapshot.integration_branch.clone();
+        if let (Ok(manager), Some(branch)) = (self.manager(&state.snapshot), &branch) {
+            state.snapshot.integration_files = manager
+                .changed_between(&state.snapshot.base_commit, branch)
+                .unwrap_or_default();
+        }
+        let merged = state
+            .snapshot
+            .tasks
+            .iter()
+            .any(|t| t.state == TaskState::Merged);
+        match state.snapshot.result_reviewer.clone().filter(|_| merged) {
+            Some(reviewer) => {
+                let prompt = result_review_prompt(&state.snapshot);
+                match self.spawn_session(
+                    &state.snapshot,
+                    &reviewer,
+                    "결과 검토",
+                    prompt,
+                    branch.as_deref(),
+                ) {
+                    Ok(review) => {
+                        state.snapshot.sessions.push(review.clone());
+                        state.snapshot.result_review_session = Some(review);
+                        state.snapshot.stage = FlowStage::ResultReview;
+                    }
+                    Err(e) => {
+                        state.snapshot.result_review = Some(format!(
+                            "(결과 검토 세션을 띄우지 못했습니다: {})",
+                            e.message()
+                        ));
+                        state.snapshot.stage = FlowStage::Gate2;
+                    }
+                }
+            }
+            None => state.snapshot.stage = FlowStage::Gate2,
+        }
+    }
+
+    /// 턴이 끝난 작업자 `i`의 변경을 커밋하고 오케스트레이션 워크트리(`fit/<흐름 ID>`)에 합친다.
     /// 사람이 그 워크트리에서 직접 고친 것은 먼저 커밋해 둔다 (합치기가 그 변경 때문에 멈추지 않게).
-    fn merge_workers(&self, state: &mut FlowState) -> Result<(), String> {
+    /// 합치지 못하면 그 작업이 멈출 상태(충돌·실패)와 이유를 돌려준다.
+    fn merge_task(&self, state: &mut FlowState, i: usize) -> Result<(), (TaskState, String)> {
+        let failed = |e: String| (TaskState::Failed, e);
         let manager = self
             .manager(&state.snapshot)
-            .map_err(|e| e.message().to_string())?;
-        let integration = integration_worktree(&manager, &state.snapshot)?;
-        commit_by_hand(&manager, &integration)?;
-        let mut conflict = None;
-        for i in 0..state.snapshot.tasks.len() {
-            let session = state.snapshot.tasks[i]
-                .session_id
-                .clone()
-                .unwrap_or_default();
-            let worktree = manager
-                .open(&session)
-                .map_err(|e| format!("작업 {}의 워크트리를 찾지 못했어요: {e}", i + 1))?;
-            let title = one_line(&state.snapshot.tasks[i].task.title, 60);
-            if worktree.path.is_dir() {
-                manager
-                    .commit_all(&worktree, &format!("feat: {title} (FIT {session})"))
-                    .map_err(|e| format!("작업 {}의 변경을 커밋하지 못했어요: {e}", i + 1))?;
-            }
-            state.snapshot.tasks[i].branch = Some(worktree.branch.clone());
-            state.snapshot.tasks[i].changed_files = manager
-                .changed_between(&state.snapshot.base_commit, &worktree.branch)
-                .unwrap_or_default();
-            match manager.merge_into(
-                &integration,
-                &worktree.branch,
-                &format!("merge: 작업 {} {title}", i + 1),
-            ) {
-                Ok(MergeOutcome::Merged) => {}
-                Ok(MergeOutcome::Conflict(files)) => {
-                    conflict = Some(format!(
-                        "작업 {} ({title})을 합치다 충돌이 났어요: {}. 앞 작업들과 같은 곳을 고쳤어요.",
-                        i + 1,
-                        files.join(", ")
-                    ));
-                    break;
-                }
-                Err(e) => {
-                    conflict = Some(e);
-                    break;
-                }
-            }
+            .map_err(|e| failed(e.message().to_string()))?;
+        let integration = integration_worktree(&manager, &state.snapshot).map_err(failed)?;
+        commit_by_hand(&manager, &integration).map_err(failed)?;
+        let session = state.snapshot.tasks[i]
+            .session_id
+            .clone()
+            .unwrap_or_default();
+        let worktree = manager
+            .open(&session)
+            .map_err(|e| failed(format!("작업자의 워크트리를 찾지 못했어요: {e}")))?;
+        let title = one_line(&state.snapshot.tasks[i].task.title, 60);
+        if worktree.path.is_dir() {
+            manager
+                .commit_all(&worktree, &format!("feat: {title} (FIT {session})"))
+                .map_err(|e| failed(format!("작업자의 변경을 커밋하지 못했어요: {e}")))?;
         }
+        state.snapshot.tasks[i].branch = Some(worktree.branch.clone());
+        state.snapshot.tasks[i].changed_files = manager
+            .changed_between(&state.snapshot.base_commit, &worktree.branch)
+            .unwrap_or_default();
+        let outcome = manager.merge_into(
+            &integration,
+            &worktree.branch,
+            &format!("merge: 작업 {} {title}", i + 1),
+        );
         state.snapshot.integration_branch = Some(integration.branch.clone());
         state.snapshot.integration_files = manager
             .changed_between(&state.snapshot.base_commit, &integration.branch)
             .unwrap_or_default();
-        match conflict {
-            Some(problem) => Err(problem),
-            None => Ok(()),
+        match outcome {
+            Ok(MergeOutcome::Merged) => Ok(()),
+            Ok(MergeOutcome::Conflict(files)) => Err((
+                TaskState::Conflict,
+                format!(
+                    "합치다 충돌이 났어요: {}. 먼저 들어간 다른 작업이나 사람이 고친 것과 같은 곳을 고쳤어요.",
+                    files.join(", ")
+                ),
+            )),
+            Err(e) => Err(failed(e)),
         }
     }
 
@@ -1112,7 +1326,10 @@ impl FlowManager {
                 "실패 — {}",
                 snapshot.attention_reason.clone().unwrap_or_default()
             )),
-            SessionStatus::Cancelled => Turn::Broken("취소됨".to_string()),
+            SessionStatus::Cancelled => Turn::Broken(match snapshot.attention_reason.as_deref() {
+                Some(reason) if !reason.trim().is_empty() => format!("취소됨 — {reason}"),
+                _ => "취소됨".to_string(),
+            }),
             SessionStatus::Unread | SessionStatus::Done => {
                 let waited = state.waiting_turns.get(session).copied();
                 match waited {
@@ -1291,7 +1508,92 @@ pub fn parse_plan(text: &str) -> Result<Plan, String> {
             plan.tasks.len()
         ));
     }
+    assign_ids(&mut plan.tasks);
     Ok(plan)
+}
+
+/// 작업 ID 길이 상한.
+const ID_MAX: usize = 16;
+
+/// 작업마다 ID를 붙인다: 쓸 수 있는 ID(영문·숫자·`-`·`_`, 16자까지, 앞 작업과 안 겹침)는 그대로 두고,
+/// 비었거나 못 쓰는 ID는 아직 안 쓴 `t<번호>`로 바꾼다 (번호는 작업 순서부터 찾는다).
+pub fn assign_ids(tasks: &mut [PlanTask]) {
+    let usable = |id: &str| {
+        !id.is_empty()
+            && id.len() <= ID_MAX
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    let mut taken: Vec<String> = Vec::new();
+    for task in tasks.iter_mut() {
+        let id = task.id.trim().to_string();
+        if usable(&id) && !taken.contains(&id) {
+            task.id = id;
+        } else {
+            task.id = String::new();
+        }
+        taken.push(task.id.clone());
+    }
+    for (i, task) in tasks.iter_mut().enumerate() {
+        if task.id.is_empty() {
+            let id = (i + 1..)
+                .map(|n| format!("t{n}"))
+                .find(|id| !taken.contains(id))
+                .unwrap_or_default();
+            taken[i] = id.clone();
+            task.id = id;
+        }
+    }
+}
+
+/// 사람이 다시 하거나 뺄 수 있는 작업의 자리: 작업 단계이고, 아직 합치거나 빼지 않은 작업이어야 한다.
+fn open_task(flow: &FlowSnapshot, task_id: &str, verb: &str) -> Result<usize, FlowError> {
+    if flow.stage != FlowStage::Working {
+        return Err(FlowError::Conflict(format!(
+            "지금은 작업을 {verb} 단계가 아니에요 ({:?}).",
+            flow.stage
+        )));
+    }
+    let i = flow
+        .tasks
+        .iter()
+        .position(|t| t.task.id == task_id)
+        .ok_or_else(|| FlowError::NotFound(format!("작업을 찾을 수 없어요: {task_id}")))?;
+    match flow.tasks[i].state {
+        TaskState::Merged => Err(FlowError::Conflict(format!(
+            "{}은 이미 합친 작업이에요.",
+            task_label(flow, i)
+        ))),
+        TaskState::Skipped => Err(FlowError::Conflict(format!(
+            "{}은 이미 뺀 작업이에요.",
+            task_label(flow, i)
+        ))),
+        TaskState::Running | TaskState::Failed | TaskState::Conflict => Ok(i),
+    }
+}
+
+/// 화면·알림에서 작업을 부르는 이름: `작업 N (제목)`.
+fn task_label(flow: &FlowSnapshot, i: usize) -> String {
+    format!("작업 {} ({})", i + 1, flow.tasks[i].task.title)
+}
+
+/// 멈춘 작업(실패·충돌)마다 한 줄. 없으면 None.
+fn stopped_problems(flow: &FlowSnapshot) -> Option<String> {
+    let lines: Vec<String> = flow
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| matches!(t.state, TaskState::Failed | TaskState::Conflict))
+        .map(|(i, t)| {
+            format!(
+                "{}: {}",
+                task_label(flow, i),
+                t.problem.as_deref().unwrap_or("멈췄어요")
+            )
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join(" / "))
 }
 
 /// 흐름의 오케스트레이션 워크트리. 이 워크트리를 처음부터 만들기 전에 시작한 흐름이면 여기서 만든다.
@@ -1394,7 +1696,7 @@ pub fn worker_prompt(goal: &str, titles: &[String], index: usize, task: &PlanTas
          고칠 파일: {}\n\
          다 됐다고 볼 기준: {}\n\
          다른 작업자가 동시에 하는 작업: {}. 그 작업들이 맡은 파일은 고치지 마세요.\n\
-         다 끝나면 변경을 지금 브랜치에 커밋하고(main에 push하지 마세요), 한 일을 짧게 요약해 답하세요.",
+         커밋·push는 하지 마세요 (턴이 끝나면 FIT가 이 폴더의 변경을 커밋해서 합쳐요). 다 끝나면 한 일을 짧게 요약해 답하세요.",
         task.role,
         index + 1,
         task.title,
@@ -1421,20 +1723,42 @@ pub fn worker_prompt(goal: &str, titles: &[String], index: usize, task: &PlanTas
     )
 }
 
+/// 다시 하는 작업자에게 덧붙이는 말: 지난번에 왜 멈췄는지, 지금 폴더가 어디서 시작했는지, 지난 시도가 남은 브랜치.
+pub fn retry_note(problem: &str, earlier_branch: Option<&str>) -> String {
+    let earlier = earlier_branch
+        .map(|branch| {
+            format!(" 지난 시도가 남긴 변경은 브랜치 `{branch}`에 있어요. 쓸 만한 것은 참고하세요.")
+        })
+        .unwrap_or_default();
+    let problem = problem.trim().trim_end_matches('.');
+    format!(
+        "이 작업은 한 번 멈췄어요: {problem}. 지금 폴더는 그사이 끝난 다른 작업들이 합쳐진 오케스트레이션 브랜치에서 새로 시작했어요.{earlier} 같은 문제를 피해서 다시 하세요."
+    )
+}
+
 pub fn result_review_prompt(flow: &FlowSnapshot) -> String {
-    let tasks: Vec<String> = flow
-        .tasks
-        .iter()
-        .enumerate()
-        .map(|(i, t)| format!("{}. {}", i + 1, t.task.title))
-        .collect();
+    let titles = |state: TaskState| -> Vec<String> {
+        flow.tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.state == state)
+            .map(|(i, t)| format!("{}. {}", i + 1, t.task.title))
+            .collect()
+    };
+    let skipped = titles(TaskState::Skipped);
+    let skipped = if skipped.is_empty() {
+        String::new()
+    } else {
+        format!("사람이 뺀 작업(결과에 없음): {}\n", skipped.join(" / "))
+    };
     format!(
         "당신은 FIT 멀티 에이전트 작업의 '결과 검토 담당'입니다. 코드는 고치지 마세요.\n\
          목표: {}\n\
          작업자들이 한 작업: {}\n\
+         {skipped}\
          지금 폴더는 작업자들의 결과를 합친 브랜치입니다. `git diff {}...HEAD`로 바뀐 내용을 보고, 버그·빠진 점·목표와 다른 점·위험한 점을 지적하세요. 문제가 없으면 '문제 없음'이라고 답하세요.",
         flow.goal,
-        tasks.join(" / "),
+        titles(TaskState::Merged).join(" / "),
         flow.base_commit
     )
 }

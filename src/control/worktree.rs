@@ -479,7 +479,7 @@ impl WorktreeManager {
 
     /// 커밋 안 한 변경(새 파일 포함)을 모두 커밋한다. 커밋했으면 true, 바뀐 게 없으면 false.
     pub fn commit_all(&self, worktree: &Worktree, message: &str) -> Result<bool, String> {
-        git(&worktree.path, &with_fit_files_hidden(&["add", "-A"]))
+        add_all(&worktree.path, &[])
             .map_err(|e| format!("변경을 커밋 대상으로 올리지 못했습니다: {e}"))?;
         let dirty = !git(
             &worktree.path,
@@ -748,12 +748,29 @@ fn with_fit_files_hidden(args: &[&str]) -> Vec<String> {
 }
 
 fn mark_untracked(worktree: &Worktree) -> Result<(), String> {
-    git(
-        &worktree.path,
-        &with_fit_files_hidden(&["add", "-A", "--intent-to-add"]),
-    )
-    .map(|_| ())
-    .map_err(|e| format!("새 파일을 확인하지 못했습니다: {e}"))
+    add_all(&worktree.path, &["--intent-to-add"])
+        .map(|_| ())
+        .map_err(|e| format!("새 파일을 확인하지 못했습니다: {e}"))
+}
+
+/// FIT 파일을 빼고 모두 더한다 (`git add -A [옵션] -- . :(exclude)<FIT 파일>`).
+/// FIT 파일이 무시 목록(`.git/info/exclude`)에 있으면 git이 그 pathspec을 "무시된 파일을 지정했다"며 거절한다
+/// (agy 작업 폴더의 hook 파일). 무시된 파일은 어차피 안 더해지므로 그때는 조건 없이 다시 더한다.
+fn add_all(dir: &Path, options: &[&str]) -> Result<String, String> {
+    let mut args = vec!["add", "-A"];
+    args.extend_from_slice(options);
+    match git(dir, &with_fit_files_hidden(&args)) {
+        // 오류 글은 git 언어 설정에 따라 달라서, FIT 파일이 무시되는지를 직접 묻는다.
+        Err(_)
+            if FIT_SESSION_FILES
+                .iter()
+                .any(|file| git(dir, &["check-ignore", "-q", file]).is_ok()) =>
+        {
+            args.extend_from_slice(&["--", "."]);
+            git(dir, &args)
+        }
+        other => other,
+    }
 }
 
 /// `dir`에서 git을 실행해 표준 출력을 돌려준다. 실패하면 git의 오류 문구를 돌려준다.

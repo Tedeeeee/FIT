@@ -23,7 +23,8 @@ use tokio::sync::broadcast;
 use super::adapter::AgentAdapter;
 use super::diff_store::DiffStore;
 use super::flow::{
-    FlowError, FlowManager, FlowSnapshot, Gate1Decision, Gate2Decision, NewFlow, RoleDefaults,
+    FlowError, FlowManager, FlowSnapshot, Gate1Decision, Gate2Decision, NewFlow, RetryTask,
+    RoleDefaults,
 };
 use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
 use super::journal::{JournalView, ProjectJournal};
@@ -241,6 +242,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/flows/{id}/gate1", post(flow_gate1))
         .route("/api/flows/{id}/gate2", post(flow_gate2))
         .route("/api/flows/{id}/cancel", post(cancel_flow))
+        .route("/api/flows/{id}/tasks/{task}/{action}", post(flow_task))
         .route("/api/sessions/{id}/read", post(mark_read))
         .route("/api/sessions/{id}/cancel", post(cancel_session))
         .route("/api/sessions/{id}/message", post(send_session_message))
@@ -465,6 +467,44 @@ async fn cancel_flow(
     flow_action(state, headers, move |flows| flows.cancel(&id))
         .await
         .map(Json)
+}
+
+/// 작업 하나만 다시 하기(`retry`, 몸은 비우거나 `{agent?, detail?}`) / 빼고 계속(`skip`).
+async fn flow_task(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, task, action)): Path<(String, String, String)>,
+    body: axum::body::Bytes,
+) -> Result<Json<FlowSnapshot>, Response> {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return Err(forbidden);
+    }
+    match action.as_str() {
+        "retry" => {
+            let change: RetryTask = if body.iter().all(u8::is_ascii_whitespace) {
+                RetryTask::default()
+            } else {
+                serde_json::from_slice(&body).map_err(|e| {
+                    ApiError(
+                        StatusCode::BAD_REQUEST,
+                        format!("다시 하기 요청을 읽지 못했어요: {e}"),
+                    )
+                    .into_response()
+                })?
+            };
+            flow_action(state, headers, move |flows| {
+                flows.retry_task(&id, &task, change)
+            })
+            .await
+        }
+        "skip" => flow_action(state, headers, move |flows| flows.skip_task(&id, &task)).await,
+        other => Err(ApiError(
+            StatusCode::NOT_FOUND,
+            format!("알 수 없는 동작이에요: {other} (retry, skip 중에서)"),
+        )
+        .into_response()),
+    }
+    .map(Json)
 }
 
 async fn index() -> Html<&'static str> {
