@@ -12,7 +12,7 @@ use axum::http::{Request, StatusCode};
 use fit::control::adapter::{AdapterRun, AgentAdapter};
 use fit::control::hooks::{
     HookError, HookRegistry, TOKEN_HEADER, claude_hook_settings, forward_hook, last_assistant_text,
-    map_hook,
+    map_hook, tool_call_key,
 };
 use fit::control::model::{SessionSnapshot, SessionStatus};
 use fit::control::session_manager::{NewSession, SessionManager, noop_broadcaster};
@@ -85,9 +85,12 @@ fn 승인_요청과_입력_요청은_확인_필요가_된다() {
         }) => {
             assert_eq!(reason, "승인 대기: Bash npm install");
             assert_eq!(
-                waiting_tool.as_deref(),
-                Some("Bash"),
-                "기다리는 도구를 알린다"
+                waiting_tool,
+                Some(tool_call_key(
+                    "Bash",
+                    &json!({ "command": "npm install\n두번째 줄" })
+                )),
+                "기다리는 호출(도구 이름 + 입력)을 알린다"
             );
         }
         other => panic!("{other:?}"),
@@ -119,13 +122,87 @@ fn 도구를_쓰고_나면_다시_작업_중_이벤트가_된다() {
     );
     match map_hook("s1", &payload, 1) {
         Some(AgentEvent::ToolExecuted {
-            tool_name, output, ..
+            tool_name,
+            output,
+            is_error,
+            call_key,
+            ..
         }) => {
             assert_eq!(tool_name, "Edit");
             assert_eq!(output, "src/app.ts");
+            assert!(!is_error);
+            assert_eq!(
+                call_key,
+                Some(tool_call_key("Edit", &json!({ "file_path": "src/app.ts" })))
+            );
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn 도구가_실패하면_실패_이유를_담은_오류_도구_이벤트가_된다() {
+    // 실제 claude 2.1.348에서 `false`(종료 코드 1)를 실행했을 때 받은 모양
+    let failed = hook(
+        "PostToolUseFailure",
+        json!({
+            "tool_name": "Bash",
+            "tool_use_id": "toolu_1",
+            "tool_input": { "command": "false", "description": "실패하는 명령" },
+            "error": "Exit code 1\n\n\n(Bash returned no output)",
+            "is_interrupt": false,
+        }),
+    );
+    match map_hook("s1", &failed, 1) {
+        Some(AgentEvent::ToolExecuted {
+            tool_call_id,
+            output,
+            is_error,
+            call_key,
+            ..
+        }) => {
+            assert_eq!(tool_call_id, "toolu_1");
+            assert_eq!(output, "false — 실패: Exit code 1");
+            assert!(is_error);
+            assert_eq!(
+                call_key,
+                Some(tool_call_key(
+                    "Bash",
+                    &json!({ "description": "실패하는 명령", "command": "false" })
+                )),
+                "입력 키 순서가 달라도 같은 호출이다"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let interrupted = hook(
+        "PostToolUseFailure",
+        json!({ "tool_name": "Bash", "tool_input": { "command": "sleep 60" }, "error": "", "is_interrupt": true }),
+    );
+    match map_hook("s1", &interrupted, 1) {
+        Some(AgentEvent::ToolExecuted { output, .. }) => assert_eq!(output, "sleep 60 — 중단됨"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn 호출_키는_이름이_같아도_입력이_다르면_다르다() {
+    let install = tool_call_key("Bash", &json!({ "command": "npm install" }));
+    assert_eq!(
+        install,
+        tool_call_key("Bash", &json!({ "command": "npm install" }))
+    );
+    assert_ne!(install, tool_call_key("Bash", &json!({ "command": "ls" })));
+    assert_ne!(
+        install,
+        tool_call_key("PowerShell", &json!({ "command": "npm install" }))
+    );
+    assert_eq!(
+        tool_call_key("AskUserQuestion", &json!({ "questions": [] })),
+        tool_call_key("AskUserQuestion", &json!({ "answers": { "a": "b" } })),
+        "선택지 질문은 답한 뒤 입력이 달라져도 같은 호출로 본다"
+    );
 }
 
 #[test]
@@ -197,6 +274,7 @@ fn claude_hook_설정은_셸_없이_fit_hook을_실행하고_필요한_이벤트
         "UserPromptSubmit",
         "PreToolUse",
         "PostToolUse",
+        "PostToolUseFailure",
         "PermissionRequest",
         "Notification",
         "Stop",

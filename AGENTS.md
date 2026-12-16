@@ -47,7 +47,7 @@
   - 가장 싼 모델만: claude `claude-haiku-5-5`(Haiku 5.5 — FIT 모델 목록은 버전 ID라 별칭 `haiku`는 API가 400으로 거절), agy `gemini-4-hydrogen-low`.
   - 사용자의 FIT와 섞이지 않게 따로 띄운다: `LOCALAPPDATA=<임시 폴더>`로 데이터 폴더를 바꾸고 다른 포트(예: `--server --port 18935`), 빌드도 다른 `CARGO_TARGET_DIR`.
   - 원본 폴더 세션은 AI가 그 폴더를 직접 고치므로 **FIT 저장소에서 시험하지 말고** 임시 git 저장소를 프로젝트로 추가해서 한다.
-  - 끝나면 띄운 서버는 경로를 확인한 뒤 PID로만 끈다(이름으로 끄지 않기). 시험용 워크트리·브랜치는 하나씩 지우고, agy 신뢰 목록(`~/.gemini/antigravity-cli/settings.json`의 `trustedWorkspaces`)에 들어간 임시 폴더도 지운다.
+  - 끝나면 띄운 서버는 경로를 확인한 뒤 PID로만 끈다(이름으로 끄지 않기). 시험용 워크트리·브랜치는 하나씩 지우고, agy 신뢰 목록(`~/.gemini/antigravity-cli/settings.json`의 `trustedWorkspaces`)과 claude 설정(`~/.claude.json`의 `projects`)에 들어간 임시 폴더 항목도 지운다.
   - 실제 `git push origin main`은 FIT 저장소에서 시험하지 않는다.
 - **커밋**: 경로를 하나씩 지정해서 `git add`(`-A` 금지), 커밋 전 fmt·clippy(경고 0)·test 통과. push는 사용자가 말할 때만.
 - **화면·서버 나눠 일하기**: 두 세션으로 나눠 일할 때는 한쪽이 `ui/index.html`·화면 문서, 다른 쪽이 서버(`src/`)·`tests/`를 맡는다. 남의 파일은 자기 변경이 아니면 커밋하지 않는다.

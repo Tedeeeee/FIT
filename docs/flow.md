@@ -188,13 +188,15 @@ sequenceDiagram
   |---|---|
   | `UserPromptSubmit` | 작업 중 (턴 #n 시작) |
   | `PostToolUse` | 작업 중 (도구 실행 기록) |
+  | `PostToolUseFailure` | 작업 중 (실패한 도구 기록 "명령 — 실패: Exit code 1", 끊었으면 "— 중단됨") — 도구가 실패하면 `PostToolUse` 대신 이것만 온다 |
   | `PreToolUse`(AskUserQuestion) | 확인 필요 ("질문: …") |
   | `PermissionRequest` (질문 도구 제외) | 확인 필요 ("승인 대기: 도구 명령") |
   | `Notification`(MCP 입력 요청) | 확인 필요 |
   | `Stop` | 안 읽음 (마지막 답변을 결과로, 기록에 써질 때까지 최대 3초 대기) |
   | `StopFailure` | 확인 필요 ("응답 중 오류") |
 
-  - 승인 요청·질문은 **어떤 도구를 기다리는지**(`waiting_tool`)를 같이 알린다. 확인 필요인 동안 다른 도구가 끝났다는 `PostToolUse`(같이 돌던 Glob 등)는 확인 필요를 덮지 않고, 기다리던 그 도구가 실행돼야(사람이 허락) `작업 중`으로 돌아간다 (`state_machine::transition_while_waiting`). 뒤따르는 `Notification`(도구 모름)은 기다리는 도구를 지우지 않는다. 기다리는 도구를 모르는 확인 필요(오류 등)는 예전처럼 다음 도구 소식에 `작업 중`.
+  - 승인 요청·질문은 **어떤 도구 호출을 기다리는지**(`waiting_tool`)를 같이 알린다. 확인 필요인 동안 다른 호출이 끝났다는 소식(같이 돌던 Glob, 이름만 같은 다른 Bash 명령 등)은 확인 필요를 덮지 않고, 기다리던 그 호출이 끝나야(사람이 허락 — 성공이든 실패든) `작업 중`으로 돌아간다 (`state_machine::transition_while_waiting`). 뒤따르는 `Notification`(호출 모름)은 기다리는 호출을 지우지 않는다. 기다리는 호출을 모르는 확인 필요(오류 등)는 예전처럼 다음 도구 소식에 `작업 중`.
+  - 호출은 **도구 이름 + 입력값**으로 맞춘다(`hooks::tool_call_key`, 입력의 키 순서는 따지지 않음). 허락 요청(`PermissionRequest`)에는 호출 ID(`tool_use_id`)가 없기 때문이다(claude 2.1.348 실제 확인). 같은 입력의 같은 도구를 동시에 두 번 부르면 구분하지 못한다. 선택지 질문(`AskUserQuestion`)은 한 번에 하나뿐이고 답한 뒤 입력이 달라질 수 있어 이름만 맞춘다.
 - 턴 도중 사람이 끊으면(Esc, 허락 창에서 거절) claude·agy는 응답 끝 hook을 부르지 않는다. 그래서 턴이 열린 동안(`UserPromptSubmit` ~ `Stop`) hook의 대화 기록 파일(`transcript_path`, agy는 `transcriptPath`)에 새로 붙는 줄을 1초마다 읽고, 끊었다는 줄이 나오면 그 턴을 `안 읽음`으로 끝낸다(결과 글 "답하는 중에 멈췄어요 (Esc)…" / "도구를 쓰려다 멈췄어요 (거절 또는 Esc)…", `HookRegistry::check_interrupts`).
   - claude: 사람 메시지 `[Request interrupted by user]` · `[Request interrupted by user for tool use]`
   - agy: 단계의 `"status": "CANCELED"`, 거절한 도구 단계의 `ERROR`(`user denied permission`)
@@ -218,7 +220,7 @@ sequenceDiagram
 
 **시작 질문 감시** (claude·codex 공통): 첫 프롬프트 hook이 오기 전(최대 120초) 터미널 화면에 폴더 신뢰 질문이 보이면 `확인 필요`로 올린다. 답은 사람이 터미널에서 한다.
 
-**claude 폴더 신뢰 미리 넣기**: claude는 처음 보는 폴더에서 "이 폴더를 믿을까요?"를 묻고 기본 선택이 "No, exit"라 새 워크트리(이름 붙인 것·세션용·오케스트레이션 작업자)마다 사람이 막혔다. FIT가 claude를 FIT 워크트리 보관 폴더 안에서 띄울 때 그 워크트리를 claude 설정(`~/.claude.json`, `CLAUDE_CONFIG_DIR`이 있으면 그 안)의 `projects["<폴더, / 구분>"].hasTrustDialogAccepted = true`로 넣고, 보관 폴더 바로 아래에서 이미 지워진 항목은 그때 뺀다(`trust_claude_folder`). 사람이 고른 원본 폴더는 건드리지 않는다. claude 신뢰는 아래 폴더에 이어지지 않는다(보관 폴더만 신뢰해 봤더니 다시 물음 — 실제 확인). 이미 신뢰돼 있으면 파일을 쓰지 않는다. 사용자 승인(2026-12-10).
+**claude 폴더 신뢰 미리 넣기**: claude는 처음 보는 폴더에서 "이 폴더를 믿을까요?"를 묻고 기본 선택이 "No, exit"라 새 워크트리(이름 붙인 것·세션용·오케스트레이션 작업자)마다 사람이 막혔다. FIT가 claude를 FIT 워크트리 보관 폴더 안에서 띄울 때 그 워크트리를 claude 설정(`~/.claude.json`, `CLAUDE_CONFIG_DIR`이 있으면 그 안)의 `projects["<폴더, / 구분>"].hasTrustDialogAccepted = true`로 넣고, 보관 폴더 바로 아래에서 이미 지워진 항목은 그때 뺀다(`trust_claude_folder`). 사람이 고른 원본 폴더는 건드리지 않는다. claude 신뢰는 아래 폴더에 이어지지 않는다(보관 폴더만 신뢰해 봤더니 다시 물음 — 실제 확인). 이미 신뢰돼 있으면 파일을 쓰지 않는다. 사용자 승인(2026-12-10). 신뢰를 써 넣을 설정 파일은 실제 CLI 어댑터(`TerminalAgentAdapter::claude`·`antigravity`)만 정하고(`with_trust_config`), 테스트·시험용 어댑터는 기본값(없음)이라 실제 사용자 설정을 건드리지 않는다.
 
 **안전장치** (`control::guard`, `fit.exe guard <작업 폴더> <hook 주소> <토큰>`)
 - claude 설정의 PreToolUse hook(도구: `Write|Edit|MultiEdit|NotebookEdit|Read|Bash|Glob|Grep`)으로 실행된다. FIT 서버를 거치지 않고 규칙 코드가 바로 판단한다 (LLM 판단 아님).

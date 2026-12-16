@@ -349,6 +349,7 @@ impl AgentLoop {
             output: result.output.clone(),
             is_error: result.is_error,
             duration_ms: started.elapsed().as_millis() as u64,
+            call_key: None,
             timestamp: Utc::now(),
         });
         let processed = self.apply_post_tool_hook(&state.session_id, call, result);

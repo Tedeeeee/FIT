@@ -45,6 +45,9 @@ pub struct TerminalAgentAdapter {
     hook_style: HookStyle,
     /// 있으면 세션의 프로젝트에서 worktree를 만든다 (없으면 `worktrees` 하나만 쓴다).
     projects: Option<Arc<ProjectRegistry>>,
+    /// 작업 폴더 신뢰를 써 넣을 CLI 사용자 설정 파일 (claude `~/.claude.json`, agy `settings.json`).
+    /// None이면 신뢰를 넣지 않는다 — 기본값이라 테스트·시험용 어댑터는 실제 사용자 설정을 건드리지 않는다.
+    trust_config: Option<PathBuf>,
 }
 
 /// CLI마다 hook을 넣는 방식.
@@ -86,7 +89,14 @@ impl TerminalAgentAdapter {
             hooks: None,
             hook_style: HookStyle::Claude,
             projects: None,
+            trust_config: None,
         }
+    }
+
+    /// 새 작업 폴더를 CLI가 신뢰하도록 써 넣을 사용자 설정 파일 (`claude()`·`antigravity()`가 실제 경로로 정한다).
+    pub fn with_trust_config(mut self, path: Option<PathBuf>) -> Self {
+        self.trust_config = path;
+        self
     }
 
     /// 끝난 세션을 같은 worktree에서 이어 갈 때 띄울 명령 (CLI의 "이전 대화 이어 가기").
@@ -147,6 +157,7 @@ impl TerminalAgentAdapter {
             },
         )
         .with_models(models, default_model)
+        .with_trust_config(claude_config_path())
         .with_resume(move |run, worktree| {
             TerminalSpec::new(
                 &resume_executable,
@@ -219,6 +230,7 @@ impl TerminalAgentAdapter {
         )
         .with_models(models, default_model)
         .with_hook_style(HookStyle::Antigravity)
+        .with_trust_config(agy_settings_path())
         .with_resume(move |run, worktree| {
             TerminalSpec::new(
                 &resume_executable,
@@ -779,8 +791,8 @@ impl TerminalAgentAdapter {
         // 원본 폴더는 사람이 고른 폴더라 건드리지 않는다.
         if self.hook_style == HookStyle::Claude
             && worktree.starts_with(managed)
-            && let Some(config) = claude_config_path().filter(|c| c.is_file())
-            && let Err(e) = trust_claude_folder(&config, worktree, Some(managed))
+            && let Some(config) = self.trust_config.as_deref().filter(|c| c.is_file())
+            && let Err(e) = trust_claude_folder(config, worktree, Some(managed))
         {
             tracing::warn!(
                 "claude 신뢰 폴더에 넣지 못했습니다 ({}): {e}",
@@ -820,8 +832,8 @@ impl TerminalAgentAdapter {
                             tracing::warn!("agy hook 파일을 git에서 숨기지 못했습니다: {e}");
                         }
                         // agy는 신뢰 안 한 폴더에서는 시작 때 작업 폴더 hook을 읽지 않아 첫 턴이 안전장치 없이 돈다.
-                        if let Some(settings) = agy_settings_path()
-                            && let Err(e) = trust_agy_workspace(&settings, worktree, Some(managed))
+                        if let Some(settings) = self.trust_config.as_deref()
+                            && let Err(e) = trust_agy_workspace(settings, worktree, Some(managed))
                         {
                             tracing::warn!(
                                 "agy 신뢰 폴더에 넣지 못했습니다 ({}): {e}",

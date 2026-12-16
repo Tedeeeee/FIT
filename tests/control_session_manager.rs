@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use fit::control::adapter::{AdapterRun, AgentAdapter, DemoHarnessAdapter};
+use fit::control::hooks::tool_call_key;
 use fit::control::model::{AutonomyLevel, NotificationLevel, SessionSnapshot, SessionStatus};
 use fit::control::session_manager::{
     NewSession, SessionBroadcaster, SessionError, SessionManager, noop_broadcaster,
@@ -740,6 +741,7 @@ fn 제목을_비우면_프롬프트를_한_줄로_접어_36자까지_쓰고_타�
                 output: long_output,
                 is_error: false,
                 duration_ms: 7,
+                call_key: None,
                 timestamp: now,
             },
             AgentEvent::NeedsUserInput {
@@ -813,7 +815,7 @@ fn 제목을_비우면_프롬프트를_한_줄로_접어_36자까지_쓰고_타�
 }
 
 #[test]
-fn 허락을_기다리는_동안_같이_돌던_다른_도구가_끝나도_확인_필요가_유지되고_그_도구가_실행되면_작업_중이_된다()
+fn 허락을_기다리는_동안_같이_돌던_다른_호출이_끝나도_확인_필요가_유지되고_그_호출이_끝나면_작업_중이_된다()
  {
     let (step_tx, step_rx) = mpsc::channel::<AgentEvent>();
     let step_rx = Mutex::new(step_rx);
@@ -832,20 +834,22 @@ fn 허락을_기다리는_동안_같이_돌던_다른_도구가_끝나도_확인
     let session = manager
         .start_session(request("stub", None, None, "허락 대기 테스트"))
         .unwrap();
-    let tool_done = |name: &str| AgentEvent::ToolExecuted {
+    let key = |name: &str, command: &str| tool_call_key(name, &json!({ "command": command }));
+    let tool_done = |name: &str, command: &str, is_error: bool| AgentEvent::ToolExecuted {
         session_id: String::new(),
         tool_call_id: format!("call-{name}"),
         tool_name: name.into(),
         output: String::new(),
-        is_error: false,
+        is_error,
         duration_ms: 0,
+        call_key: Some(key(name, command)),
         timestamp: Utc::now(),
     };
-    let needs = |tool: Option<&str>, reason: &str| AgentEvent::NeedsUserInput {
+    let needs = |waiting: Option<String>, reason: &str| AgentEvent::NeedsUserInput {
         session_id: String::new(),
         reason: reason.into(),
         attempt_count: 1,
-        waiting_tool: tool.map(str::to_string),
+        waiting_tool: waiting,
         timestamp: Utc::now(),
     };
     let send_and_wait = |event: AgentEvent, logs: usize| {
@@ -854,29 +858,39 @@ fn 허락을_기다리는_동안_같이_돌던_다른_도구가_끝나도_확인
     };
     let base = manager.get_session(&session.id).unwrap().logs.len();
 
-    let waiting = send_and_wait(needs(Some("Bash"), "승인 대기: Bash npm install"), base + 1);
+    let waiting = send_and_wait(
+        needs(
+            Some(key("Bash", "npm install")),
+            "승인 대기: Bash npm install",
+        ),
+        base + 1,
+    );
     assert_eq!(waiting.status, SessionStatus::NeedsReview);
 
     // 같은 순간 같이 돌던 Glob이 끝났다 → 확인 필요 그대로, 이유도 그대로
-    let after_glob = send_and_wait(tool_done("Glob"), base + 2);
+    let after_glob = send_and_wait(tool_done("Glob", "*.rs", false), base + 2);
     assert_eq!(after_glob.status, SessionStatus::NeedsReview);
     assert_eq!(
         after_glob.attention_reason.as_deref(),
         Some("승인 대기: Bash npm install")
     );
 
-    // 뒤따라 오는 "승인 창이 떴다" 알림(도구 모름)은 기다리는 도구를 지우지 않는다
+    // 뒤따라 오는 "승인 창이 떴다" 알림(호출 모름)은 기다리는 호출을 지우지 않는다
     send_and_wait(needs(None, "승인 대기: 권한 요청"), base + 3);
-    let after_read = send_and_wait(tool_done("Read"), base + 4);
+    let after_read = send_and_wait(tool_done("Read", "a.txt", false), base + 4);
     assert_eq!(after_read.status, SessionStatus::NeedsReview);
 
-    // 사람이 허락해서 Bash가 실행됨 → 작업 중
-    let approved = send_and_wait(tool_done("Bash"), base + 5);
+    // 이름만 같은 다른 Bash 명령이 끝났다 → 아직 허락 전이라 확인 필요 그대로
+    let other_bash = send_and_wait(tool_done("Bash", "ls", false), base + 5);
+    assert_eq!(other_bash.status, SessionStatus::NeedsReview);
+
+    // 사람이 허락했는데 그 명령이 실패했다(PostToolUseFailure) → 그래도 기다림은 끝났으니 작업 중
+    let approved = send_and_wait(tool_done("Bash", "npm install", true), base + 6);
     assert_eq!(approved.status, SessionStatus::Working);
 
-    // 도구를 모르는 확인 요청은 예전처럼 다음 도구 소식에 작업 중으로 돌아간다
-    send_and_wait(needs(None, "응답 중 오류"), base + 6);
-    let unknown = send_and_wait(tool_done("Glob"), base + 7);
+    // 호출을 모르는 확인 요청은 예전처럼 다음 도구 소식에 작업 중으로 돌아간다
+    send_and_wait(needs(None, "응답 중 오류"), base + 7);
+    let unknown = send_and_wait(tool_done("Glob", "*.rs", false), base + 8);
     assert_eq!(unknown.status, SessionStatus::Working);
 
     step_tx.send(completed_event("", "끝")).unwrap();

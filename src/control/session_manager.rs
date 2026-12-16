@@ -534,7 +534,7 @@ struct SessionState {
     status: SessionStatus,
     attention_reason: Option<String>,
     final_message: Option<String>,
-    /// 확인 필요인 동안 사람의 허락을 기다리는 도구 (알 때만, 저장하지 않는다)
+    /// 확인 필요인 동안 사람의 허락을 기다리는 도구 호출의 키 (알 때만, 저장하지 않는다)
     waiting_tool: Option<String>,
     updated_at: Timestamp,
     logs: Vec<SessionLogEntry>,
@@ -711,7 +711,7 @@ impl ManagedSession {
             state.waiting_tool.as_deref(),
             event,
         );
-        // 기다리는 도구: 새 확인 요청이 도구를 알려 주면 그것, 모르는 요청(뒤따르는 알림 등)이면 하던 것을 그대로.
+        // 기다리는 호출: 새 확인 요청이 호출을 알려 주면 그것, 모르는 요청(뒤따르는 알림 등)이면 하던 것을 그대로.
         state.waiting_tool = match (state.status, event) {
             (SessionStatus::NeedsReview, AgentEvent::NeedsUserInput { waiting_tool, .. }) => {
                 waiting_tool.clone().or_else(|| {

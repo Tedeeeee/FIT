@@ -487,6 +487,7 @@ impl Conn<'_> {
                         output: tool_output(update),
                         is_error: status == "failed",
                         duration_ms: 0,
+                        call_key: None,
                         timestamp: Utc::now(),
                     });
                 }

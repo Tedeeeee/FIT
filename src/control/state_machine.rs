@@ -22,17 +22,17 @@ pub fn transition_on_event(current: SessionStatus, event: &AgentEvent) -> Sessio
     }
 }
 
-/// 허락을 기다리는 도구(`waiting_tool`)를 아는 경우의 다음 상태.
-/// 확인 필요인 동안 **다른** 도구가 끝났다는 소식(같이 돌던 도구)은 확인 필요를 덮지 않는다.
-/// 기다리던 그 도구가 실행됐으면(사람이 허락함) 평소대로 작업 중. 기다리는 도구를 모르면 평소 규칙.
+/// 허락을 기다리는 도구 호출(`waiting_tool`, [`crate::control::hooks::tool_call_key`])을 아는 경우의 다음 상태.
+/// 확인 필요인 동안 **다른** 호출이 끝났다는 소식(같이 돌던 도구, 이름만 같은 다른 명령)은 확인 필요를 덮지 않는다.
+/// 기다리던 그 호출이 끝났으면(사람이 허락함, 성공이든 실패든) 평소대로 작업 중. 기다리는 호출을 모르면 평소 규칙.
 pub fn transition_while_waiting(
     current: SessionStatus,
     waiting_tool: Option<&str>,
     event: &AgentEvent,
 ) -> SessionStatus {
     if current == SessionStatus::NeedsReview
-        && let (Some(waiting), AgentEvent::ToolExecuted { tool_name, .. }) = (waiting_tool, event)
-        && tool_name != waiting
+        && let (Some(waiting), AgentEvent::ToolExecuted { call_key, .. }) = (waiting_tool, event)
+        && call_key.as_deref() != Some(waiting)
     {
         return current;
     }

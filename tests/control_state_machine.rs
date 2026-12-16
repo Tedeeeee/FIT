@@ -68,6 +68,7 @@ fn 하네스_이벤트_종류에_따라_결정론적으로_세션_상태가_전�
                 output: "ok".into(),
                 is_error: false,
                 duration_ms: 5,
+                call_key: None,
                 timestamp: now(),
             },
             SessionStatus::Working,

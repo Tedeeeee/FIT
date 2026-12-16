@@ -877,6 +877,50 @@ fn hook을_켜면_프롬프트_구분자_앞에_settings를_넣고_끝나면_설
 }
 
 #[test]
+fn claude_신뢰는_어댑터에_준_설정_파일에만_써_넣는다() {
+    use fit::control::hooks::HookRegistry;
+
+    let repo = repo();
+    let terminals = TerminalRegistry::new();
+    let hooks_dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(hooks_dir.path().to_path_buf());
+    registry.set_base_url("http://127.0.0.1:9");
+    let config_dir = TempDir::new().unwrap();
+    let config = config_dir.path().join(".claude.json");
+    fs::write(&config, r#"{"numStartups": 3}"#).unwrap();
+    let worktrees = Arc::new(WorktreeManager::new(&repo.repo, &repo.worktrees).unwrap());
+    let adapter: Arc<dyn AgentAdapter> = Arc::new(
+        TerminalAgentAdapter::new(
+            "trusted",
+            "신뢰 테스트",
+            "테스트용",
+            worktrees,
+            terminals.clone(),
+            |_run, worktree| {
+                let (program, args) = shell("echo 시작");
+                TerminalSpec::new(&program, args, worktree.path.clone())
+            },
+        )
+        .with_hooks(registry, PathBuf::from("C:/tools/fit.exe"))
+        .with_trust_config(Some(config.clone())),
+    );
+    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
+
+    let id = start(&manager, "trusted").id;
+    wait_status(&manager, &id, SessionStatus::Unread);
+
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(saved["numStartups"], 3, "다른 설정은 그대로 둔다: {saved}");
+    let projects = saved["projects"].as_object().expect("projects를 만든다");
+    let (_, entry) = projects
+        .iter()
+        .find(|(key, _)| key.ends_with(&id))
+        .unwrap_or_else(|| panic!("이 세션 작업 폴더를 신뢰해야 한다: {saved}"));
+    assert_eq!(entry["hasTrustDialogAccepted"], true);
+}
+
+#[test]
 fn codex_방식_hook은_실행_옵션으로_프롬프트_앞에_넣는다() {
     use fit::control::hooks::HookRegistry;
 

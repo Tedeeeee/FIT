@@ -5,7 +5,7 @@
 ## 현재 위치
 - **현재 단계**: 마일스톤 3(터미널 세션과 격리) 거의 마무리 + 마일스톤 5(오케스트레이션) 작은 판 동작. 지금은 **매일 쓰기 좋게 다듬는 중**(dogfooding) — 단일 세션은 원본 폴더에서 바로, 이름 붙인 워크트리, 화면 정리.
 - **흐름 문서**: 코드를 읽지 않고 동작을 파악하려면 [`docs/flow.md`](flow.md)부터 본다 (6-0절 = 세션이 일하는 곳).
-- **빌드·실행**: `cargo test` (**264건 통과**, 2026-12-10) · `cargo run --release` (FIT 창이 뜸, `--server`면 창 없이 `http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
+- **빌드·실행**: `cargo test` (**267건 통과**, 2026-12-16) · `cargo run --release` (FIT 창이 뜸, `--server`면 창 없이 `http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
 - **최종 갱신**: 2026-12-16
 
 ## 완료된 항목
@@ -117,6 +117,7 @@
 - [x] 안전장치 hook (`control::guard`, `fit.exe guard`): claude가 도구를 쓰기 직전(PreToolUse)에 규칙으로 막는다 — ① 작업 폴더 밖 파일 수정(Write/Edit/MultiEdit/NotebookEdit, `~/.claude`·임시 폴더는 허용) ② 비밀 파일(`.env`·`.env.*`(예시 파일 제외)·`*.pem`·`*.key`·`id_rsa*`·`credentials.json`·`.netrc`) 읽기·수정·Bash 명령 ③ `main`/`master`로 직접 push·강제 push. 거절 이유는 claude에게 전달되고 FIT 기록에 `차단됨`으로 남는다. FIT 서버를 거치지 않고 `fit.exe`가 바로 판단 — 테스트 12건 추가 (**전체 175건 통과**)
   - 실제 확인 (claude haiku, `bypassPermissions`): `.env` 읽기 차단, 작업 폴더 밖 Write 차단(파일 그대로), `git push origin main` 차단 — claude는 우회하지 않고 이유를 사람에게 전함
   - 알려진 한계: Bash 명령이 작업 폴더 밖에 파일을 쓰는 것(`echo > ../x`)은 아직 못 막는다(명령 해석 필요). hook 입력을 읽지 못하면 막지 않는다. FIT 서버 주소를 모르면(시작 직후 등) hook 전체와 함께 꺼진다
+    - 2026-12-16 다시 봄: 뒤에 넣은 명령 3단계(`classify_command`)로 `>`·`$(…)`·백틱이 있는 명령은 **사람 확인**으로 간다. 막지는 못하지만 몰래 지나가지도 않는다 (경로 해석은 여전히 안 함)
 - [x] `codex` 터미널 세션 (`codex-terminal`): claude와 같은 방식(작업 폴더 + 진짜 터미널 + hook 상태 읽기 + 안전장치). hook은 개인 `~/.codex` 설정을 건드리지 않고 실행 옵션 `-c hooks.<이벤트>=[...]`로 넣고, FIT가 만든 hook이라 `--dangerously-bypass-hook-trust`(이번 실행만)로 신뢰 확인을 건너뛴다. 응답 끝 hook에 담겨 오는 `last_assistant_message`를 결과로 바로 쓴다. 안전장치는 codex의 파일 수정 도구 `apply_patch`(패치 안 경로)도 검사. 모델을 안 고르면 목록 첫 모델(개인 설정 모델 `gpt-6.1-sol`은 Pro 계정 전용이라 현재 계정에서는 오류 — Pro로 바꾸면 `fit.toml` `[cli.codex] models`에 추가)
   - npm 설치본 `codex.cmd`는 cmd.exe를 거치며 인자의 `&`·`"`를 깨뜨려(실측: 종료 코드 255) `node <npm>\node_modules\@openai\codex\bin\codex.js`로 바로 실행 — 프롬프트의 `&`·`"`도 그대로 전달됨
   - 첫 실행 시 CLI가 묻는 **폴더 신뢰 확인**(claude·codex 공통, hook 전에 나옴)은 터미널 화면을 감시해 `확인 필요: 폴더 신뢰 확인 — 터미널에서 답해 주세요`로 올린다 (사람이 터미널에서 답함, codex는 저장소 단위로 한 번)
@@ -205,17 +206,18 @@
   - 작은 것(안 고침): 확인 필요였다가 턴이 끝나 `안 읽음`이 돼도 세션의 `attentionReason`에 옛 이유가 남는다. 화면은 확인 필요·실패·취소일 때만 이유를 보여 줘서 지금은 안 보임
 
 ## 다음 세션에서 바로 할 일
-0. **새 PC 준비**: Rust 설치(`rustup` → `stable-x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 필요) 후 저장소 루트에서 `cargo test`(264건) → `cargo run --release`. `cargo`를 못 찾으면 `%USERPROFILE%\.cargo\bin`을 PATH에 추가. 실제 CLI를 쓰려면 그 PC에 `claude`·`agy`·`codex`(npm 설치본, `codex.cmd`)가 설치·로그인돼 있어야 한다. 작업 방식·테스트 규칙은 [`AGENTS.md`](../AGENTS.md) 5절.
+0. **새 PC 준비**: Rust 설치(`rustup` → `stable-x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 필요) 후 저장소 루트에서 `cargo test`(267건) → `cargo run --release`. `cargo`를 못 찾으면 `%USERPROFILE%\.cargo\bin`을 PATH에 추가. 실제 CLI를 쓰려면 그 PC에 `claude`·`agy`·`codex`(npm 설치본, `codex.cmd`)가 설치·로그인돼 있어야 한다. 작업 방식·테스트 규칙은 [`AGENTS.md`](../AGENTS.md) 5절.
 1. **지금 상태 (2026-12-10 끝)**: 아래는 모두 커밋됨.
    - 단일 세션 = 프로젝트 원본 폴더·지금 브랜치에서 바로 / 이름 붙인 워크트리(프로젝트 줄 `+`, 브랜치 이름은 적은 그대로)에서 세션 여러 개 / 오케스트레이션 = 시작하자마자 `fit/flow-…` 워크트리, 작업자마다 담당 이름("리더", "○○ 담당")
    - 기본 프로젝트 없음 — 모든 프로젝트를 똑같이 다루고 어느 것이든 뺄 수 있다. git이 아닌 폴더도 프로젝트로(단일 세션만)
    - 이어 가기는 CLI 대화 ID로 그 대화를 연다. 끝난 터미널 화면·흐름 기록·끝난 세션의 바뀐 것은 파일로 남아 FIT를 다시 켜도 보인다
    - 화면: 사이드바 = 프로젝트 › 지금 돌고 있는 세션만(홈 단추 없음, 프로젝트 줄을 누르면 홈), 홈 = 입력 카드(단일 세션/오케스트레이션 토글 · AI · 모델 · 위치) + 왼쪽 `확인할 것` / 오른쪽 `지금 상태`, 공식 로고(Lobe Icons, `ui/brand/logos/`)
 2. **단일 세션 다지기** (2026-12-16 사용자와 정한 순서: 단일 세션을 먼저 다진 뒤 멀티로). 오케스트레이션은 일반 세션을 엮은 것이라 단일 세션의 구멍이 작업자 수만큼 커진다. 아래 약속이 모두 확인되면 멀티 정책(작업자의 승인 대기를 누가 답하나 · 테스트 단계 · 검토자 권한 · 실패 작업만 다시)으로 넘어간다.
-   - [ ] **하네스가 밖을 더럽히지 않는다**: 테스트 `hook을_켜면_프롬프트_구분자_앞에_settings를_넣고_끝나면_설정_파일을_지운다`(claude 방식 + hook + 워크트리)가 `trust_claude_folder`로 실제 `~/.claude.json`에 임시 폴더 신뢰 항목을 남긴다 (`CLAUDE_CONFIG_DIR`을 가짜 파일로 돌려 확인, 2026-12-16). 임시 폴더가 매번 달라 정리되지 않고 쌓인다. 고칠 것: 어댑터가 claude 설정 경로를 받게 해 테스트에서는 끄기 + AGENTS 5절 정리 규칙에 `~/.claude.json` `projects`의 임시 폴더 항목 추가
+   - [x] **하네스가 밖을 더럽히지 않는다** (2026-12-16 고침): 테스트 `hook을_켜면_프롬프트_구분자_앞에_settings를_넣고_끝나면_설정_파일을_지운다`가 실제 `~/.claude.json`에 임시 폴더 신뢰 항목을 남기던 것. 신뢰를 써 넣을 설정 파일을 어댑터가 받게 하고(`with_trust_config`, 실제 CLI 어댑터만 정함) 테스트 어댑터는 기본값(없음)으로. 테스트 1건 추가. `CLAUDE_CONFIG_DIR`을 가짜 파일로 돌리고 전체 테스트를 돌려 그 파일이 그대로인 것 확인. AGENTS 5절 정리 규칙에 `~/.claude.json` 항목 추가
    - [ ] **상태가 사실대로 보인다**
-     - 도구 실패 신호를 받지 않는다: claude는 도구가 실패하면 `PostToolUse` 대신 `PostToolUseFailure`를 보낸다 (Orca가 이 이벤트에 hook을 거는 것으로 존재 확인). FIT는 이 이벤트를 받지 않아서, 허락한 명령이 실패하면 기다리는 도구(`waiting_tool`)가 안 풀려 턴이 끝날 때까지 `확인 필요`에 머물 수 있다 (코드로 본 판단, 실제 미확인). 고칠 것: `PostToolUseFailure`도 받아 실패한 도구 실행으로 처리
-     - 같은 이름 도구: 기다리는 도구를 이름으로만 비교해서, Bash 허락 대기 중 앞서 돈 다른 Bash의 소식이 늦게 오면 `작업 중`으로 덮인다 (코드로 본 것). 이름 + `tool_input`으로 비교하면 막힌다
+     - [x] 도구 실패 신호 (2026-12-16 고침): claude는 도구가 실패하면 `PostToolUse` 대신 `PostToolUseFailure`를 보낸다(claude 2.1.348에서 `false` 실행으로 실제 확인 — `error: "Exit code 1…"`, `is_interrupt`). 이제 이것도 받아 실패한 도구 기록("명령 — 실패: Exit code 1")으로 남기고, 허락한 명령이 실패해도 기다림이 풀린다
+     - [x] 같은 이름 도구 (2026-12-16 고침): 기다리는 호출을 도구 이름 + 입력값(`hooks::tool_call_key`)으로 맞춘다. 허락 요청에는 `tool_use_id`가 없어서(실제 확인) ID 대신 입력값을 쓴다. 같은 입력을 동시에 두 번 부르는 경우는 구분 못 함. 테스트 2건 추가·1건 고침
+       - 실제 확인 (2026-12-16, claude `claude-haiku-5-5`, 따로 띄운 서버·임시 저장소의 새 워크트리): `node -e "process.exit(3)"` → 안전장치가 사람 확인으로 돌려 `확인 필요`("승인 대기: Bash node -e …") → 터미널에서 허락 → 0.7초 뒤 `작업 중`(허락 요청과 실패 소식의 키가 맞음) → 기록 `node -e "process.exit(3)" — 실패: Exit code 3`(오류 표시) → `안 읽음`. 신뢰 질문 없이 바로 시작(실제 어댑터의 `with_trust_config` 연결도 확인)
      - 질문(`AskUserQuestion`)에 답한 뒤 `PostToolUse`가 오는지 미확인 (안 오면 턴 끝까지 `확인 필요`)
      - 생각 중 Esc → `작업 중`에 머묾 (아래 알려진 한계)
    - [ ] **시작에서 막히지 않는다**: claude 폴더 신뢰 창은 고침(`36530f0`). codex는 실제로 거의 안 돌려 봄

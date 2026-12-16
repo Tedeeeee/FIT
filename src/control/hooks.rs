@@ -10,7 +10,9 @@
 //!   (`[Request interrupted by user…]`)이 나오면 턴을 끝낸다 ([`HookRegistry::check_interrupts`]).
 
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -344,6 +346,8 @@ pub fn claude_hook_settings(fit_exe: &Path, url: &str, token: &str, worktree: &P
     for event in [
         "UserPromptSubmit",
         "PostToolUse",
+        // 도구가 실패하면(예: 명령 종료 코드가 0이 아님) PostToolUse 대신 이것만 온다.
+        "PostToolUseFailure",
         "PermissionRequest",
         "Stop",
         "StopFailure",
@@ -587,6 +591,7 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
     let session_id = session_id.to_string();
     let timestamp = Utc::now();
     let tool = payload["tool_name"].as_str().unwrap_or("도구");
+    let input = &payload["tool_input"];
     // 어떤 도구를 기다리는지 모르는 요청 (알림·오류)
     let needs = |reason: String| AgentEvent::NeedsUserInput {
         session_id: session_id.clone(),
@@ -595,12 +600,26 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
         waiting_tool: None,
         timestamp,
     };
-    // 이 도구(`tool`)의 허락·답을 기다리는 요청
+    // 이 도구 호출의 허락·답을 기다리는 요청
     let needs_for_tool = |reason: String| AgentEvent::NeedsUserInput {
         session_id: session_id.clone(),
         reason,
         attempt_count: 1,
-        waiting_tool: Some(tool.to_string()),
+        waiting_tool: Some(tool_call_key(tool, input)),
+        timestamp,
+    };
+    // 도구 하나가 끝났다는 소식 (성공·실패·차단)
+    let executed = |output: String, is_error: bool| AgentEvent::ToolExecuted {
+        session_id: session_id.clone(),
+        tool_call_id: payload["tool_use_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        tool_name: tool.to_string(),
+        output,
+        is_error,
+        duration_ms: 0,
+        call_key: Some(tool_call_key(tool, input)),
         timestamp,
     };
     match payload["hook_event_name"].as_str()? {
@@ -611,40 +630,22 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
         }),
         "PreToolUse" if tool == "AskUserQuestion" => Some(needs_for_tool(format!(
             "질문: {}",
-            question_text(&payload["tool_input"]).unwrap_or("에이전트가 선택지를 물어봤어요")
+            question_text(input).unwrap_or("에이전트가 선택지를 물어봤어요")
         ))),
-        GUARD_BLOCKED_EVENT => Some(AgentEvent::ToolExecuted {
-            session_id: session_id.clone(),
-            tool_call_id: payload["tool_use_id"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-            tool_name: tool.to_string(),
-            output: format!(
+        GUARD_BLOCKED_EVENT => Some(executed(
+            format!(
                 "차단됨 — {}",
                 payload["fit_reason"].as_str().unwrap_or("안전장치 규칙")
             ),
-            is_error: true,
-            duration_ms: 0,
-            timestamp,
-        }),
-        "PostToolUse" => Some(AgentEvent::ToolExecuted {
-            session_id: session_id.clone(),
-            tool_call_id: payload["tool_use_id"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-            tool_name: tool.to_string(),
-            output: tool_brief(&payload["tool_input"]),
-            is_error: false,
-            duration_ms: 0,
-            timestamp,
-        }),
+            true,
+        )),
+        "PostToolUse" => Some(executed(tool_brief(input), false)),
+        "PostToolUseFailure" => Some(executed(failure_brief(input, payload), true)),
         // 선택지 질문은 PreToolUse에서 질문 내용으로 이미 알렸다.
         "PermissionRequest" if tool == "AskUserQuestion" => None,
         "PermissionRequest" => Some(needs_for_tool(format!(
             "승인 대기: {tool} {}",
-            tool_brief(&payload["tool_input"])
+            tool_brief(input)
         ))),
         "Notification" => match payload["notification_type"].as_str().unwrap_or_default() {
             "permission_prompt" => Some(needs(format!(
@@ -697,6 +698,59 @@ fn tool_brief(input: &Value) -> String {
     .find_map(|key| input[*key].as_str())
     .map(|text| abbreviate(text.lines().next().unwrap_or_default(), 160))
     .unwrap_or_default()
+}
+
+/// 실패한 도구 한 줄: 무엇을 하다가(`tool_brief`) 왜 실패했는지(오류 첫 줄, 예: `Exit code 1`).
+fn failure_brief(input: &Value, payload: &Value) -> String {
+    let what = if payload["is_interrupt"].as_bool() == Some(true) {
+        "중단됨".to_string()
+    } else {
+        let error = payload["error"]
+            .as_str()
+            .and_then(|e| e.lines().find(|line| !line.trim().is_empty()))
+            .unwrap_or("오류");
+        format!("실패: {}", abbreviate(error, 160))
+    };
+    match tool_brief(input) {
+        brief if brief.is_empty() => what,
+        brief => format!("{brief} — {what}"),
+    }
+}
+
+/// 도구 호출 하나를 가리키는 키: 도구 이름 + 입력값 해시.
+/// 허락 요청(`PermissionRequest`)에는 호출 ID(`tool_use_id`)가 없어서, 같은 입력이면 같은 호출로 본다.
+/// - 입력의 키 순서는 따지지 않는다. 한 FIT 실행 안에서만 비교한다(저장하지 않음).
+/// - 선택지 질문(`AskUserQuestion`)은 한 번에 하나뿐이고 답한 뒤 입력이 달라질 수 있어 이름만 쓴다.
+pub fn tool_call_key(tool: &str, input: &Value) -> String {
+    if tool == "AskUserQuestion" {
+        return tool.to_string();
+    }
+    let mut hasher = DefaultHasher::new();
+    hash_value(input, &mut hasher);
+    format!("{tool}#{:016x}", hasher.finish())
+}
+
+fn hash_value(value: &Value, state: &mut DefaultHasher) {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            state.write_u8(b'{');
+            for key in keys {
+                key.hash(state);
+                hash_value(&map[key], state);
+            }
+            state.write_u8(b'}');
+        }
+        Value::Array(items) => {
+            state.write_u8(b'[');
+            for item in items {
+                hash_value(item, state);
+            }
+            state.write_u8(b']');
+        }
+        other => other.to_string().hash(state),
+    }
 }
 
 /// 마지막 답변이 대화 기록에 써질 때까지 최대 `wait` 동안 기다린다.
