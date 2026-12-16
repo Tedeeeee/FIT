@@ -8,7 +8,7 @@
 //!   2. 비밀 파일 접근 금지: `.env`·`.env.*`(예시 파일 `.env.example` 등 제외), `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`,
 //!      `credentials.json`, `.netrc` — 파일 도구(읽기 포함)와 Bash 명령 모두.
 //!   3. 위험한 git push 금지: `main`/`master`로 직접 push, 강제 push(`--force`, `-f`, `--force-with-lease`, `+refspec`).
-//!   4. 그 밖의 셸 명령 중 읽기·테스트·빌드가 아닌 것(삭제·설치·`>` 내보내기 등)은 사람 확인([`decide`]):
+//!   4. 그 밖의 셸 명령 중 읽기·테스트·빌드가 아닌 것(FIT 실행 파일의 `memory read|search`는 읽기로 본다)(삭제·설치·`>` 내보내기 등)은 사람 확인([`decide`]):
 //!      claude는 터미널에 허락 창을 띄우고(`permissionDecision: ask`), codex는 실행하지 않고 사람에게 물어보라고 돌려보낸다.
 //! - 한계: 명령은 이름과 모양으로만 나눈다. 자동 허락 명령(테스트·빌드)이 실행하는 스크립트 안까지는 보지 않는다.
 //!   셸 명령의 경로도 글자로만 푼다 — 모르는 변수(`$OUT`), 스크립트(`python x.py`)·다운로드(`curl -o`)가 쓰는 파일은 못 본다
@@ -746,6 +746,10 @@ fn is_auto_allowed(words: &[String]) -> bool {
     let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let sub = args.first().copied().unwrap_or_default();
     let next = args.get(1).copied().unwrap_or_default();
+    // 프로젝트 기억 카드 읽기 (`fit memory read|search`). 세션 시작 때 넣은 글에 이 경로로 적혀 있다.
+    if is_fit_exe(first) {
+        return sub == "memory" && matches!(next, "read" | "search");
+    }
     match program.as_str() {
         p if READ_ONLY.contains(&p) => true,
         // 작업 폴더 안으로만 이동 (`..`·절대 경로 제외)
@@ -786,6 +790,30 @@ fn is_auto_allowed(words: &[String]) -> bool {
         "gradle" | "gradlew" => matches!(sub, "test" | "build" | "check"),
         _ => false,
     }
+}
+
+/// 지금 실행 중인 FIT 실행 파일인지 (안전장치는 `fit.exe guard`·`agy-hook` 안에서 돈다).
+/// 이름만 같은 다른 프로그램(에이전트가 만든 `fit.bat`, PATH의 다른 `fit`)은 아니다.
+fn is_fit_exe(word: &str) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let normalize = |path: &Path| {
+        let text = dunce::simplified(path).to_string_lossy().replace('\\', "/");
+        if cfg!(windows) {
+            text.to_lowercase()
+        } else {
+            text
+        }
+    };
+    let mut candidate = PathBuf::from(word);
+    if !candidate.is_absolute() {
+        return false;
+    }
+    if cfg!(windows) && candidate.extension().is_none() {
+        candidate.set_extension("exe");
+    }
+    normalize(&candidate) == normalize(&exe)
 }
 
 /// 명령 전체의 종료 코드가 테스트의 종료 코드인지.

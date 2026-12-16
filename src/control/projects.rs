@@ -324,6 +324,68 @@ impl ProjectRegistry {
     }
 }
 
+/// `projects.json`에 적힌 프로젝트 (ID, 저장소 폴더). FIT 서버 없이(`fit memory`) 프로젝트를 찾을 때 쓴다.
+/// - ID는 [`ProjectRegistry::new`]처럼 적힌 순서대로 붙인다.
+/// - 파일이 없거나 예전 모양(FIT를 켠 폴더가 빠져 있음)이면 빈 목록.
+pub fn stored_projects(store: &Path) -> Vec<(String, PathBuf)> {
+    let Some(StoredList::All { projects }) = fs::read_to_string(store)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    for stored in projects {
+        if out.iter().any(|(_, path)| *path == stored.path) {
+            continue;
+        }
+        let taken: Vec<String> = out.iter().map(|(id, _)| id.clone()).collect();
+        let id = project_for(&stored.path, &taken).id;
+        out.push((id, stored.path));
+    }
+    out
+}
+
+/// 폴더가 속한 프로젝트 ID (`<FIT 데이터>\projects.json` 기준).
+/// - FIT 작업 폴더(`<FIT 데이터>\worktrees\<프로젝트ID>\…`)면 그 프로젝트.
+/// - 프로젝트 폴더 안이면 그 프로젝트 (겹치면 가장 깊은 폴더).
+pub fn project_of_folder(data_dir: &Path, folder: &Path) -> Option<String> {
+    let projects = stored_projects(&data_dir.join("projects.json"));
+    let folder = comparable(folder);
+    let worktrees = comparable(&data_dir.join("worktrees"));
+    if let Some(rest) = folder.strip_prefix(&format!("{worktrees}/")) {
+        let first = rest.split('/').next().unwrap_or_default();
+        if let Some((id, _)) = projects
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(first))
+        {
+            return Some(id.clone());
+        }
+    }
+    projects
+        .iter()
+        .filter(|(_, path)| {
+            let root = comparable(path);
+            folder == root || folder.starts_with(&format!("{root}/"))
+        })
+        .max_by_key(|(_, path)| comparable(path).len())
+        .map(|(id, _)| id.clone())
+}
+
+/// 경로 비교용 글: `\\?\` 접두사를 떼고 `/`로, 끝의 `/`는 빼고, Windows면 소문자.
+fn comparable(path: &Path) -> String {
+    let text = dunce::simplified(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
 /// 새로 만들 폴더 이름 검사 (Windows에서 못 쓰는 글자·이름, 경로 구분자, 앞뒤 공백·점).
 pub fn validate_folder_name(name: &str) -> Result<(), String> {
     if name.is_empty() {

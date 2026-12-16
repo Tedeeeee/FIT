@@ -16,8 +16,8 @@ use chrono::Utc;
 
 use super::{AdapterRun, AgentAdapter, WorkspaceInfo};
 use crate::control::hooks::{
-    AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE, AGY_HOOKS_FILE, AGY_HOOKS_NAME, HookRegistry,
-    agy_hook_spec, codex_hook_args,
+    AGY_ENV_PROJECT, AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE, AGY_HOOKS_FILE, AGY_HOOKS_NAME,
+    HookRegistry, agy_hook_spec, codex_hook_args,
 };
 use crate::control::model::WorkspaceKind;
 use crate::control::projects::ProjectRegistry;
@@ -671,7 +671,20 @@ impl AgentAdapter for TerminalAgentAdapter {
             branch: Some(worktree.branch.clone()).filter(|b| !b.is_empty()),
             base_commit: worktree.base_commit.clone(),
         });
-        let hooked = self.prepare_hooks(&run, &worktree.path, manager.worktrees_dir());
+        // 세션의 프로젝트 (안 골랐으면 목록의 첫 프로젝트). 세션 시작 hook이 이 프로젝트의 기억 카드 요약을 넣는다.
+        let project = match &self.projects {
+            Some(projects) => projects
+                .get(run.project_id.as_deref())
+                .ok()
+                .map(|(project, _)| project.id),
+            None => run.project_id.clone(),
+        };
+        let hooked = self.prepare_hooks(
+            &run,
+            &worktree.path,
+            manager.worktrees_dir(),
+            project.as_deref(),
+        );
         if let Some((hook_args, hook_env)) = &hooked {
             spec.env.extend(hook_env.iter().cloned());
             // 옵션은 프롬프트 구분자(`--`) 앞에 둔다. 구분자가 없으면 맨 뒤.
@@ -782,6 +795,7 @@ impl TerminalAgentAdapter {
         run: &AdapterRun,
         worktree: &Path,
         managed: &Path,
+        project: Option<&str>,
     ) -> Option<HookLaunch> {
         let hooks = self.hooks.as_ref()?;
         let token = hooks
@@ -802,7 +816,7 @@ impl TerminalAgentAdapter {
         let prepared = match self.hook_style {
             HookStyle::Claude => hooks
                 .registry
-                .write_claude_settings(&run.session_id, &token, &hooks.fit_exe, worktree)
+                .write_claude_settings(&run.session_id, &token, &hooks.fit_exe, worktree, project)
                 .map(|path| {
                     path.map(|p| {
                         (
@@ -814,7 +828,7 @@ impl TerminalAgentAdapter {
             HookStyle::Codex => Ok(hooks.registry.base_url().map(|base| {
                 let url = format!("{base}/api/hooks/{}", run.session_id);
                 (
-                    codex_hook_args(&hooks.fit_exe, &url, &token, worktree),
+                    codex_hook_args(&hooks.fit_exe, &url, &token, worktree, project),
                     Vec::new(),
                 )
             })),
@@ -840,17 +854,18 @@ impl TerminalAgentAdapter {
                                 run.session_id
                             );
                         }
-                        Some((
-                            Vec::new(),
-                            vec![
-                                (AGY_ENV_URL.to_string(), url),
-                                (AGY_ENV_TOKEN.to_string(), token.clone()),
-                                (
-                                    AGY_ENV_WORKSPACE.to_string(),
-                                    worktree.to_string_lossy().into_owned(),
-                                ),
-                            ],
-                        ))
+                        let mut env = vec![
+                            (AGY_ENV_URL.to_string(), url),
+                            (AGY_ENV_TOKEN.to_string(), token.clone()),
+                            (
+                                AGY_ENV_WORKSPACE.to_string(),
+                                worktree.to_string_lossy().into_owned(),
+                            ),
+                        ];
+                        if let Some(project) = project {
+                            env.push((AGY_ENV_PROJECT.to_string(), project.to_string()));
+                        }
+                        Some((Vec::new(), env))
                     })
                 }
             },

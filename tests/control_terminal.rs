@@ -104,6 +104,7 @@ fn 색_끄기와_부모_에이전트의_세션_표시는_물려받지_않는다(
         "CODEX_SANDBOX",
         "ORCA_AGENT_SESSION_ID",
         "FIT_HOOK_URL",
+        "FIT_PROJECT",
         "no_color",
     ] {
         assert!(is_blocked_inherited_env(key), "{key}는 넘기지 않아야 한다");

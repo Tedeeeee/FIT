@@ -3,9 +3,9 @@
 > 새 PC나 새 세션에서 작업을 이어받을 때 가장 먼저 읽는 인수인계 파일입니다.
 
 ## 현재 위치
-- **현재 단계**: 마일스톤 3(터미널 세션과 격리) 거의 마무리 + 마일스톤 5(오케스트레이션) 작은 판 동작. 지금은 **매일 쓰기 좋게 다듬는 중**(dogfooding) — 단일 세션은 원본 폴더에서 바로, 이름 붙인 워크트리, 화면 정리.
+- **현재 단계**: 마일스톤 3(터미널 세션과 격리) 거의 마무리 + 마일스톤 5(오케스트레이션) 작은 판 동작 + **마일스톤 4(공용 기억) 서버 끝**(기억 카드·통합 검색, 화면은 디자인 담당). 지금은 **매일 쓰기 좋게 다듬는 중**(dogfooding) — 단일 세션은 원본 폴더에서 바로, 이름 붙인 워크트리, 화면 정리.
 - **흐름 문서**: 코드를 읽지 않고 동작을 파악하려면 [`docs/flow.md`](flow.md)부터 본다 (6-0절 = 세션이 일하는 곳).
-- **빌드·실행**: `cargo test` (**272건 통과**, 2026-12-16) · `cargo run --release` (FIT 창이 뜸, `--server`면 창 없이 `http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
+- **빌드·실행**: `cargo test` (**301건 통과**, 2026-12-16) · `cargo run --release` (FIT 창이 뜸, `--server`면 창 없이 `http://127.0.0.1:8080`, 설정은 `fit.toml`). Java 마지막 상태는 태그 `java-final`.
 - **최종 갱신**: 2026-12-16
 
 ## 완료된 항목
@@ -191,8 +191,14 @@
   - 실제 확인에서 찾음 (안 고침): ① claude의 폴더 신뢰 창 기본 선택이 "No, exit"라 사람이 아래 화살표로 Yes를 골라야 함 → **고침** (아래 "claude 폴더 신뢰 창 없애기") ② 승인 대기(`NeedsUserInput`)와 같은 순간 다른 도구(Glob)가 실행되면 세션 상태가 "작업 중"으로 덮여, 사람이 답할 때까지 5분 동안 흐름 `attention`이 비어 있었음 (세션 상태 전체의 문제) → **고침** (아래 "승인 대기가 덮이던 것")
 
 ### 마일스톤 4: 공용 기억
-- [ ] 벤더 중립 Project Memory 카드(마크다운, LLM Wiki) + UI 편집/삭제
-- [ ] SQLite FTS5(BM25) 과거 세션·메모리 통합 검색
+Gate 1 (2026-12-16 사용자 결정, [ADR-0007](adr/0007-shared-memory.md)): ① 카드는 FIT 데이터 폴더에 ② 요약만 세션 시작 때 한 번 넣고 원문은 `fit memory read·search`로 ③ 지금(4-1)은 사람만 쓰고, 에이전트 제안 + 사람 승인은 4-3으로.
+- [x] 벤더 중립 Project Memory 카드 — 서버 (2026-12-16, `control::memory`, flow.md 6-7): `<FIT 데이터>\memory\<프로젝트ID>\<카드ID>.md`(머리말 `title`·`summary`·`tags`·`updated` + 본문, 사람이 직접 고쳐도 읽음). 저장 전 규칙: 요약 300자·본문 8,000자·제목 100자·태그 10개, 비밀값 모양(`sk-`·`ghp_`·`AKIA`·개인 키 등)이면 거절. API `GET/POST /api/projects/{id}/memory`, `GET/PUT/DELETE …/memory/{card}`
+  - 세션 시작 때 요약 목록만 한 번(3,000자 안, 넘치면 "N개 더 있어요"): claude `SessionStart` hook `additionalContext`, agy `SessionStart` hook `injectSteps`, codex `SessionStart` hook(형식만 맞춤, 실제 codex로는 안 해 봄). 원문은 `fit memory read <카드ID>`·`fit memory search <말>`(`--project` 또는 지금 폴더로 프로젝트를 찾음), 안전장치는 진짜 `fit.exe`의 이 두 명령만 자동 허락
+- [x] SQLite FTS5(BM25) 과거 세션·메모리 통합 검색 — 서버 (2026-12-16, `control::search`): `GET /api/search?q=&project=&kind=CARD,SESSION,JOURNAL&limit=` → 관련도 순 `{ results: [{ kind, id, projectId, title, snippet, at, score }], terms }`. `rusqlite`(bundled SQLite 3.55) FTS5 `trigram` — 한글 조사가 붙어도 찾고, 두 글자 이하는 `LIKE`. 제목 10배 무게. **색인은 메모리에만** 두고 검색할 때마다 원본(카드 파일·세션 기록·프로젝트 기록)에서 바뀐 것만 다시 넣는다 — Gate 1 초안의 `search.sqlite` 파일은 원본과 어긋날 일만 늘려서 뺐음(ADR-0007)
+  - 테스트 9건 추가(`tests/control_memory.rs`, **301건 통과**). SQLite를 넣어 release `fit.exe`가 14.4MB → 16.5MB, release 빌드(바뀐 뒤 다시) 약 30초
+  - 실제 확인(2026-12-16, 따로 띄운 서버·임시 저장소, 카드 본문에만 "확인 단어"): claude haiku가 시작 때 받은 요약으로 카드 ID를 알고 `"…/fit.exe" memory read m-… --project memrepo`를 스스로 돌려 본문의 단어를 답함(사람 확인 없음). agy hydrogen-low도 같음(PowerShell `& "…" memory read …`, 한글 안 깨짐). 원본 폴더에서 `fit memory search`가 `--project` 없이 그 프로젝트를 찾음. `/api/search?q=노을`(두 글자)로 세션 2개 + 카드 1개
+- [ ] 화면 (디자인 담당에게 넘김): 프로젝트 홈의 기억 카드 목록·편집(제목·요약·태그·본문, 400이면 서버 문구)·삭제, 통합 검색 칸(결과를 누르면 카드·세션·프로젝트 기록으로)
+- [ ] 4-3: 에이전트가 카드를 제안하고 사람이 승인 (keep/refuse/defer)
 
 ### 마일스톤 5: 멀티 오케스트레이션
 - [ ] 역할별 전문화 (`중앙 관리자(Supervisor)` + `워커` + `리뷰어(Critic)`)
@@ -207,7 +213,7 @@
   - 작은 것(안 고침): 확인 필요였다가 턴이 끝나 `안 읽음`이 돼도 세션의 `attentionReason`에 옛 이유가 남는다. 화면은 확인 필요·실패·취소일 때만 이유를 보여 줘서 지금은 안 보임
 
 ## 다음 세션에서 바로 할 일
-0. **새 PC 준비**: Rust 설치(`rustup` → `stable-x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 필요) 후 저장소 루트에서 `cargo test`(292건) → `cargo run --release`. `cargo`를 못 찾으면 `%USERPROFILE%\.cargo\bin`을 PATH에 추가. 실제 CLI를 쓰려면 그 PC에 `claude`·`agy`·`codex`(npm 설치본, `codex.cmd`)가 설치·로그인돼 있어야 한다. 작업 방식·테스트 규칙은 [`AGENTS.md`](../AGENTS.md) 5절.
+0. **새 PC 준비**: Rust 설치(`rustup` → `stable-x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools 필요) 후 저장소 루트에서 `cargo test`(301건) → `cargo run --release`. `cargo`를 못 찾으면 `%USERPROFILE%\.cargo\bin`을 PATH에 추가. 실제 CLI를 쓰려면 그 PC에 `claude`·`agy`·`codex`(npm 설치본, `codex.cmd`)가 설치·로그인돼 있어야 한다. 작업 방식·테스트 규칙은 [`AGENTS.md`](../AGENTS.md) 5절.
 1. **지금 상태 (2026-12-10 끝)**: 아래는 모두 커밋됨.
    - 단일 세션 = 프로젝트 원본 폴더·지금 브랜치에서 바로 / 이름 붙인 워크트리(프로젝트 줄 `+`, 브랜치 이름은 적은 그대로)에서 세션 여러 개 / 오케스트레이션 = 시작하자마자 `fit/flow-…` 워크트리, 작업자마다 담당 이름("리더", "○○ 담당")
    - 기본 프로젝트 없음 — 모든 프로젝트를 똑같이 다루고 어느 것이든 뺄 수 있다. git이 아닌 폴더도 프로젝트로(단일 세션만)
@@ -240,7 +246,7 @@
 3. **다음 후보** (사용자와 정할 것):
    - FIT를 매일 쓰면서 나오는 불편 고치기 (사용자가 화면을 보며 하나씩 지적하는 방식으로 진행 중)
    - 옛 방식으로 만든 세션 전용 워크트리(`fit/sess-…`)는 사이드바·"정리할 워크트리"에 남아 있다 — 정리하고 나면 사라짐
-   - 마일스톤 4(공용 기억), 오케스트레이션 본격판(의존성 그래프·실패 작업만 재실행)
+   - 마일스톤 4 화면(디자인 담당) · 4-3(에이전트 카드 제안 + 사람 승인), 오케스트레이션 본격판(작업자 승인 대기 정책·의존성 그래프·실패 작업만 재실행·리더 진행 관리), 인지 부채를 줄이는 모니터링(작업 뒤 핵심 판단·변경 의도 복기 — 아이디어 단계)
    - Jev(TypeSafe, 미국 서버에서만 도는 판단 모델): 안전장치를 대신하지 않고, "확인 필요" 카드에서 사람이 누를 때만 그 명령의 위험도를 묻는 버튼부터. 결과는 더 엄격하게만 쓴다 (oh-my-hermes도 같은 방식 — 사람이 그 턴에 직접 부를 때만 보냄)
 4. **알려진 한계**:
    - Esc가 메뉴만 닫고 CLI가 계속 일하면 다음 hook이 올 때까지 잠깐 `안 읽음`("Esc로 멈췄어요")으로 보인다. codex에서 Esc는 실제로 안 눌러 봄
@@ -248,4 +254,5 @@
    - 셸 명령의 경로는 글자로만 푼다: 모르는 변수(`$OUT`)·스크립트(`python x.py`)·다운로드(`curl -o`)가 쓰는 파일은 못 본다 (그런 명령은 사람 확인으로 간다)
    - codex는 실제로 거의 안 돌려 봄. codex의 원본 폴더 실행·대화 ID 이어 가기는 테스트만 (claude는 2026-12-10 실제 확인: 원본 폴더 `main`에서 실행·대화 ID 저장·취소 뒤 `claude --resume <같은 ID>`로 같은 대화·바뀐 것 보기·허락 창 승인 뒤 `작업 중`→`안 읽음`)
    - git이 아닌 폴더 세션은 실제 CLI로 안 돌려 봄(API·테스트만)
+   - 기억 카드 주입: codex `SessionStart`는 형식만 맞췄고 실제 codex로는 안 해 봄. 통합 검색은 검색할 때마다 세션 목록 전체를 훑는다(바뀐 것만 다시 넣지만, 세션이 아주 많아지면 느려질 수 있음)
    - 원본 폴더 세션의 바뀐 것에는 같은 폴더에서 **동시에** 돈 다른 세션·사람의 변경이 섞인다 (끝난 뒤 것은 안 섞임)

@@ -63,6 +63,7 @@ fn codex_hook_옵션은_신뢰_확인을_건너뛰고_상태_hook과_안전장�
         "http://127.0.0.1:8080/api/hooks/s1",
         "tok'en",
         &worktree(),
+        None,
     );
 
     assert_eq!(args[0], "--dangerously-bypass-hook-trust");

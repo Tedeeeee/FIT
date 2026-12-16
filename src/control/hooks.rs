@@ -362,12 +362,13 @@ impl HookRegistry {
         token: &str,
         fit_exe: &Path,
         worktree: &Path,
+        project: Option<&str>,
     ) -> Result<Option<PathBuf>, String> {
         let Some(base_url) = self.base_url() else {
             return Ok(None);
         };
         let url = format!("{base_url}/api/hooks/{session_id}");
-        let settings = claude_hook_settings(fit_exe, &url, token, worktree);
+        let settings = claude_hook_settings(fit_exe, &url, token, worktree, project);
         fs::create_dir_all(&self.settings_dir)
             .map_err(|e| format!("hook 설정 폴더를 만들지 못했습니다: {e}"))?;
         let path = self.settings_path(session_id);
@@ -385,7 +386,13 @@ impl HookRegistry {
 
 /// FIT가 claude에 넣는 hook 설정. 모든 hook은 셸 없이 `fit.exe hook <주소> <토큰>`을 실행한다.
 /// - 상태 읽기 hook(`fit hook`)과 안전장치 hook(`fit guard`, [`crate::control::guard`])을 함께 넣는다.
-pub fn claude_hook_settings(fit_exe: &Path, url: &str, token: &str, worktree: &Path) -> Value {
+pub fn claude_hook_settings(
+    fit_exe: &Path,
+    url: &str,
+    token: &str,
+    worktree: &Path,
+    project: Option<&str>,
+) -> Value {
     let guard = json!([{
         "type": "command",
         "command": fit_exe.to_string_lossy(),
@@ -423,6 +430,19 @@ pub fn claude_hook_settings(fit_exe: &Path, url: &str, token: &str, worktree: &P
         // 승인 대기는 PermissionRequest가 바로 알린다 (permission_prompt 알림은 약 6초 늦게 같은 일을 또 알림).
         json!([{ "matcher": "elicitation_dialog|elicitation_url_dialog", "hooks": handler }]),
     );
+    if let Some(project) = project {
+        // 프로젝트 기억 카드 요약을 새 대화가 시작될 때 한 번 넣는다 (이어 가기는 이미 대화에 들어 있다).
+        let memory = json!([{
+            "type": "command",
+            "command": fit_exe.to_string_lossy(),
+            "args": ["memory", "context", "--project", project],
+            "timeout": HOOK_TIMEOUT_SECS,
+        }]);
+        hooks.insert(
+            "SessionStart".to_string(),
+            json!([{ "matcher": "startup|clear|compact", "hooks": memory }]),
+        );
+    }
     json!({ "hooks": hooks })
 }
 
@@ -437,9 +457,12 @@ pub const AGY_HOOKS_NAME: &str = "fit";
 pub const AGY_ENV_URL: &str = "FIT_HOOK_URL";
 pub const AGY_ENV_TOKEN: &str = "FIT_HOOK_TOKEN";
 pub const AGY_ENV_WORKSPACE: &str = "FIT_WORKSPACE";
+/// 세션의 프로젝트 ID. agy 세션 시작 hook이 이 프로젝트의 기억 카드 요약을 넣는다.
+pub const AGY_ENV_PROJECT: &str = "FIT_PROJECT";
 
 /// FIT가 agy 작업 폴더의 `.agents/hooks.json`에 넣는 hook 묶음 (사용자 전체 설정은 건드리지 않는다).
 /// - 모든 hook은 `fit.exe agy-hook`을 실행한다: 안전장치 판단 + FIT에 상태 전달. 세션 정보는 환경값([`AGY_ENV_URL`] 등).
+/// - 세션 시작(`SessionStart`)에는 프로젝트 기억 카드 요약을 넣는다 ([`AGY_ENV_PROJECT`]).
 /// - 내용이 세션과 상관없어서, 원본 폴더를 여러 세션이 같이 써도 파일 하나로 된다.
 /// - agy는 hook 명령을 `cmd /c`에 넘길 때 스스로 한 번 감싼다. 바깥을 또 감싸면 경로가 깨져 hook이 실패하고,
 ///   agy는 hook이 실패하면 **도구를 그냥 실행한다**. 그래서 각 인자만 따옴표로 감싼다.
@@ -447,6 +470,7 @@ pub fn agy_hook_spec(fit_exe: &Path) -> Value {
     let command = format!("\"{}\" agy-hook", fit_exe.to_string_lossy());
     let handler = json!({ "type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECS });
     json!({
+        "SessionStart": [handler],
         "PreInvocation": [handler],
         "Stop": [handler],
         "PreToolUse": [{ "matcher": "*", "hooks": [handler] }],
@@ -602,7 +626,13 @@ pub fn payload_final_message(payload: &Value) -> Option<String> {
 /// codex 실행 옵션으로 넣는 hook 설정 (`-c hooks.<이벤트>=[...]`). 개인 `~/.codex` 설정은 건드리지 않는다.
 /// - codex는 hook 명령을 셸 문자열로 실행한다 (Windows는 PowerShell → `& '경로' '인자'` 꼴).
 /// - FIT가 방금 만든 hook이라 신뢰 확인을 건너뛴다 (`--dangerously-bypass-hook-trust`, 이번 실행에만 적용).
-pub fn codex_hook_args(fit_exe: &Path, url: &str, token: &str, worktree: &Path) -> Vec<String> {
+pub fn codex_hook_args(
+    fit_exe: &Path,
+    url: &str,
+    token: &str,
+    worktree: &Path,
+    project: Option<&str>,
+) -> Vec<String> {
     let exe = fit_exe.to_string_lossy();
     let worktree = worktree.to_string_lossy();
     let hook = shell_command(&[&exe, "hook", url, token]);
@@ -631,6 +661,12 @@ pub fn codex_hook_args(fit_exe: &Path, url: &str, token: &str, worktree: &Path) 
         "hooks.PreToolUse={}",
         handler(&guard, Some(CODEX_GUARDED_TOOLS))
     ));
+    if let Some(project) = project {
+        // 프로젝트 기억 카드 요약 (claude와 같은 `additionalContext` 답). 실제 codex로는 아직 확인하지 않았다.
+        let memory = shell_command(&[&exe, "memory", "context", "--project", project]);
+        args.push("-c".to_string());
+        args.push(format!("hooks.SessionStart={}", handler(&memory, None)));
+    }
     args
 }
 

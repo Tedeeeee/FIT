@@ -4,6 +4,7 @@
 //! - `--server`: 창 없이 서버만 띄운다 (브라우저로 `http://127.0.0.1:<포트>` 접속, Ctrl+C로 종료).
 //! - `fit hook <주소> <토큰>`: FIT가 띄운 claude의 hook이 부르는 내부 명령. stdin의 hook JSON을 FIT로 보낸다.
 //!   아무것도 출력하지 않고 항상 정상 종료한다 (출력이 claude 대화에 끼어들지 않게).
+//! - `fit memory read|search|context …`: 프로젝트 기억 카드를 읽기만 하는 명령 (에이전트·세션 시작 hook이 부른다).
 
 mod desktop;
 
@@ -79,6 +80,9 @@ fn main() -> ExitCode {
         run_guard(&raw[1..]);
         return ExitCode::SUCCESS;
     }
+    if raw.first().map(String::as_str) == Some("memory") {
+        return run_memory(&raw[1..]);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -141,12 +145,31 @@ fn run_hook(args: &[String]) {
 fn run_agy_hook(args: &[String]) {
     use fit::control::guard::GuardDecision;
     use fit::control::hooks::{
-        AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE, GUARD_BLOCKED_EVENT, agy_to_claude,
-        forward_hook,
+        AGY_ENV_PROJECT, AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE, GUARD_BLOCKED_EVENT,
+        agy_to_claude, forward_hook,
     };
     use std::io::Read;
+    let mut body = Vec::new();
+    let payload = std::io::stdin()
+        .read_to_end(&mut body)
+        .ok()
+        .and_then(|_| serde_json::from_slice::<serde_json::Value>(&body).ok());
     // 세션 정보는 인자 또는 FIT가 agy에 넣은 환경값. 둘 다 없으면 FIT가 띄운 agy가 아니다.
     let from_env = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+    // 새 대화 시작: 프로젝트 기억 카드 요약을 넣는다 (카드가 없으면 `{}`).
+    if payload
+        .as_ref()
+        .is_some_and(|p| p["hookEventName"] == "SessionStart")
+    {
+        let reply = from_env(AGY_ENV_PROJECT)
+            .zip(fit::control::config::fit_data_dir().ok())
+            .and_then(|(project, data)| {
+                let store = fit::control::memory::MemoryStore::new(data.join("memory"));
+                fit::control::memory::session_start_reply(&store, &project, &fit_exe_path(), true)
+            });
+        println!("{}", reply.as_deref().unwrap_or("{}"));
+        return;
+    }
     let (Some(worktree), Some(url), Some(token)) = (
         args.first()
             .cloned()
@@ -157,11 +180,6 @@ fn run_agy_hook(args: &[String]) {
         println!("{{}}");
         return;
     };
-    let mut body = Vec::new();
-    let payload = std::io::stdin()
-        .read_to_end(&mut body)
-        .ok()
-        .and_then(|_| serde_json::from_slice::<serde_json::Value>(&body).ok());
     let Some(mut claude) = payload.as_ref().and_then(agy_to_claude) else {
         println!("{{}}");
         return;
@@ -194,6 +212,35 @@ fn run_agy_hook(args: &[String]) {
             forward(&claude);
         }
     }
+}
+
+/// `fit memory …`: 프로젝트 기억 카드 읽기 ([`fit::control::memory::memory_command`]).
+/// 세션 시작 hook(`context`)은 무엇이 잘못돼도 조용히 정상 종료한다.
+fn run_memory(args: &[String]) -> ExitCode {
+    use std::io::Write;
+    let context = args.first().map(String::as_str) == Some("context");
+    let data_dir = match fit::control::config::fit_data_dir() {
+        Ok(dir) => dir,
+        Err(_) if context => return ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let exe = fit_exe_path();
+    let out = fit::control::memory::memory_command(args, &data_dir, &cwd, &exe);
+    print!("{}", out.stdout);
+    eprint!("{}", out.stderr);
+    let _ = std::io::stdout().flush();
+    ExitCode::from(out.code)
+}
+
+/// 지금 실행 중인 `fit.exe` 경로 (모르면 `fit`).
+fn fit_exe_path() -> PathBuf {
+    std::env::current_exe()
+        .map(|p| dunce::simplified(&p).to_path_buf())
+        .unwrap_or_else(|_| PathBuf::from("fit"))
 }
 
 /// claude PreToolUse hook: 안전장치 규칙에 걸리면 거절 JSON을 stdout에 쓰고 FIT에 알린다.

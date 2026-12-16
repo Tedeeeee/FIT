@@ -27,11 +27,16 @@ use super::flow::{
 };
 use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
 use super::journal::{JournalView, ProjectJournal};
+use super::memory::{CardInput, CardSummary, MemoryCard, MemoryError, MemoryStore};
 use super::model::{
     AutonomyLevel, NotificationLevel, SessionSnapshot, SessionStatus, WorkspaceKind,
 };
 use super::projects::{FoundRepo, Project, ProjectError, ProjectRegistry};
 use super::rollback::{RestorePoint, RollbackPreview, RollbackResult, RollbackStore};
+use super::search::{
+    DEFAULT_LIMIT, DocKind, SearchHit, SearchIndex, SearchQuery, card_docs, journal_docs,
+    session_docs, terms,
+};
 use super::session_manager::{NewSession, SessionBroadcaster, SessionError, SessionManager};
 use super::session_store::SessionStore;
 use super::terminal::{Terminal, TerminalEvent, TerminalRegistry};
@@ -64,6 +69,10 @@ pub struct AppState {
     rollback: Option<Arc<RollbackStore>>,
     /// 프로젝트별 기록. FIT 데이터 폴더가 없으면 None — 그때는 빈 기록.
     journal: Option<Arc<ProjectJournal>>,
+    /// 프로젝트 기억 카드. FIT 데이터 폴더가 없으면 None — 그때는 카드 API가 404.
+    memory: Option<Arc<MemoryStore>>,
+    /// 통합 검색 색인 (메모리, 검색할 때마다 원본과 맞춘다). SQLite를 못 열면 None — 그때는 검색 API가 500.
+    search: Option<Arc<SearchIndex>>,
 }
 
 /// 어댑터와 이벤트 영구 기록기로 SessionManager와 WebSocket 브로드캐스트를 묶어 라우터를 만든다.
@@ -143,6 +152,14 @@ pub fn build_app_full(
     if let Some(journal) = &journal {
         manager.set_journal(journal.clone());
     }
+    let memory = projects
+        .as_ref()
+        .and_then(|p| p.data_dir())
+        .map(|dir| MemoryStore::new(dir.join("memory")));
+    let search = SearchIndex::new()
+        .inspect_err(|e| tracing::warn!("검색을 끄고 시작합니다: {e}"))
+        .ok()
+        .map(Arc::new);
     if let Some(store) = &session_store {
         let restored = manager.restore(store.load());
         if !restored.is_empty() {
@@ -193,6 +210,8 @@ pub fn build_app_full(
         diffs,
         rollback,
         journal,
+        memory,
+        search,
     })
 }
 
@@ -235,6 +254,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/create", post(create_project))
         .route("/api/projects/{id}", axum::routing::delete(remove_project))
         .route("/api/projects/{id}/journal", get(project_journal))
+        .route(
+            "/api/projects/{id}/memory",
+            get(list_cards).post(create_card),
+        )
+        .route(
+            "/api/projects/{id}/memory/{card}",
+            get(get_card).put(update_card).delete(delete_card),
+        )
+        .route("/api/search", get(search))
         .route("/api/projects/{id}/worktrees", post(create_named_worktree))
         .route(
             "/api/projects/{id}/worktrees/remove",
@@ -715,6 +743,205 @@ async fn project_journal(
         .map(|journal| journal.view(&id))
         .unwrap_or_default();
     Ok(Json(view))
+}
+
+// ---- 프로젝트 기억 카드 · 통합 검색 (ADR-0007) ----
+
+impl From<MemoryError> for ApiError {
+    fn from(error: MemoryError) -> Self {
+        let status = match error {
+            MemoryError::NotFound(_) => StatusCode::NOT_FOUND,
+            MemoryError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            MemoryError::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self(status, error.message().to_string())
+    }
+}
+
+/// 카드 API를 쓸 수 있는지(FIT 데이터 폴더)와 프로젝트가 목록에 있는지 확인한다 (git을 부르지 않는 확인).
+fn memory_of(state: &AppState, project: &str) -> Result<Arc<MemoryStore>, ApiError> {
+    let projects = projects_of(state)?;
+    projects.get(Some(project)).map_err(ApiError::from)?;
+    state.memory.clone().ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_FOUND,
+            "FIT 데이터 폴더가 없어 기억 카드를 쓸 수 없어요.".to_string(),
+        )
+    })
+}
+
+#[derive(serde::Serialize)]
+struct CardList {
+    cards: Vec<CardSummary>,
+}
+
+/// 프로젝트 기억 카드 목록 (본문 뺌, 최근에 고친 것부터).
+async fn list_cards(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<CardList> {
+    let memory = memory_of(&state, &id)?;
+    Ok(Json(CardList {
+        cards: memory.list(&id).iter().map(CardSummary::from).collect(),
+    }))
+}
+
+async fn get_card(
+    State(state): State<AppState>,
+    Path((id, card)): Path<(String, String)>,
+) -> ApiResult<MemoryCard> {
+    let memory = memory_of(&state, &id)?;
+    Ok(Json(memory.get(&id, &card)?))
+}
+
+/// 새 카드 (사람만 쓴다). 길이를 넘거나 비밀값이 있으면 400.
+async fn create_card(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<CardInput>, JsonRejection>,
+) -> Result<(StatusCode, Json<MemoryCard>), Response> {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return Err(forbidden);
+    }
+    let memory = memory_of(&state, &id).map_err(IntoResponse::into_response)?;
+    let Json(input) = body.map_err(|e| ApiError::from(e).into_response())?;
+    let card = memory
+        .create(&id, input)
+        .map_err(|e| ApiError::from(e).into_response())?;
+    Ok((StatusCode::CREATED, Json(card)))
+}
+
+/// 카드를 통째로 바꾼다.
+async fn update_card(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, card)): Path<(String, String)>,
+    body: Result<Json<CardInput>, JsonRejection>,
+) -> Result<Json<MemoryCard>, Response> {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return Err(forbidden);
+    }
+    let memory = memory_of(&state, &id).map_err(IntoResponse::into_response)?;
+    let Json(input) = body.map_err(|e| ApiError::from(e).into_response())?;
+    memory
+        .update(&id, &card, input)
+        .map(Json)
+        .map_err(|e| ApiError::from(e).into_response())
+}
+
+async fn delete_card(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, card)): Path<(String, String)>,
+) -> Response {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
+    }
+    match memory_of(&state, &id).and_then(|m| m.delete(&id, &card).map_err(ApiError::from)) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SearchParams {
+    q: Option<String>,
+    project: Option<String>,
+    /// `CARD,SESSION,JOURNAL` 중 쉼표로. 비우면 모두.
+    kind: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(serde::Serialize)]
+struct SearchResults {
+    results: Vec<SearchHit>,
+    /// 찾은 검색어 (화면이 글 조각에서 표시할 때 쓴다)
+    terms: Vec<String>,
+}
+
+/// 통합 검색: 기억 카드·FIT 세션 기록·프로젝트 기록을 관련도 순으로.
+/// 찾기 전에 고른 종류의 원본을 색인과 맞춘다 (파일을 읽으므로 블로킹 스레드에서).
+async fn search(
+    State(state): State<AppState>,
+    params: Result<Query<SearchParams>, QueryRejection>,
+) -> ApiResult<SearchResults> {
+    let Query(params) = params?;
+    let text = params.q.unwrap_or_default();
+    let terms = terms(&text);
+    if terms.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "검색어를 적어 주세요.".to_string(),
+        ));
+    }
+    let mut kinds: Vec<DocKind> = Vec::new();
+    for part in params.kind.as_deref().unwrap_or_default().split(',') {
+        if part.trim().is_empty() {
+            continue;
+        }
+        let kind = DocKind::parse(part).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("알 수 없는 종류예요: {part} (CARD, SESSION, JOURNAL 중에서)"),
+            )
+        })?;
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    if kinds.is_empty() {
+        kinds = DocKind::ALL.to_vec();
+    }
+    let index = state.search.clone().ok_or_else(|| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "검색 색인을 만들지 못해 검색을 쓸 수 없어요.".to_string(),
+        )
+    })?;
+    let project = params
+        .project
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    let limit = params.limit.unwrap_or(DEFAULT_LIMIT);
+    let results = tokio::task::spawn_blocking(move || {
+        let projects: Vec<String> = state
+            .projects
+            .as_ref()
+            .map(|p| p.all().into_iter().map(|(project, _)| project.id).collect())
+            .unwrap_or_default();
+        for kind in &kinds {
+            let docs = match kind {
+                DocKind::Card => match &state.memory {
+                    Some(memory) => projects
+                        .iter()
+                        .flat_map(|p| card_docs(p, &memory.list(p)))
+                        .collect(),
+                    None => Vec::new(),
+                },
+                DocKind::Session => session_docs(&state.manager.list_sessions(false)),
+                DocKind::Journal => match &state.journal {
+                    Some(journal) => projects
+                        .iter()
+                        .flat_map(|p| journal_docs(p, &journal.view(p).entries))
+                        .collect(),
+                    None => Vec::new(),
+                },
+            };
+            index.sync(*kind, docs);
+        }
+        index.search(&SearchQuery {
+            text: &text,
+            project: project.as_deref(),
+            kinds: &kinds,
+            limit,
+        })
+    })
+    .await
+    .map_err(|e| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("검색 중 오류: {e}"),
+        )
+    })?;
+    Ok(Json(SearchResults { results, terms }))
 }
 
 #[derive(serde::Deserialize)]
