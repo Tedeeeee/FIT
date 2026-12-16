@@ -5,6 +5,7 @@
 //! - `fit hook <주소> <토큰>`: FIT가 띄운 claude의 hook이 부르는 내부 명령. stdin의 hook JSON을 FIT로 보낸다.
 //!   아무것도 출력하지 않고 항상 정상 종료한다 (출력이 claude 대화에 끼어들지 않게).
 //! - `fit memory read|search|context …`: 프로젝트 기억 카드를 읽기만 하는 명령 (에이전트·세션 시작 hook이 부른다).
+//!   `fit memory propose …`: 에이전트가 카드를 제안한다 (FIT 세션 안에서만, 사람이 승인해야 카드가 된다).
 
 mod desktop;
 
@@ -163,7 +164,7 @@ fn run_agy_hook(args: &[String]) {
     {
         let reply = from_env(AGY_ENV_PROJECT)
             .zip(fit::control::config::fit_data_dir().ok())
-            .and_then(|(project, data)| {
+            .map(|(project, data)| {
                 let store = fit::control::memory::MemoryStore::new(data.join("memory"));
                 fit::control::memory::session_start_reply(&store, &project, &fit_exe_path(), true)
             });
@@ -199,7 +200,30 @@ fn run_agy_hook(args: &[String]) {
         );
     };
     match fit::control::guard::decide(&claude, std::path::Path::new(&worktree)) {
-        GuardDecision::Pass => reply("allow", ""),
+        // agy 터미널 sandbox는 localhost를 막아 `fit memory propose`가 FIT에 닿지 못한다
+        // (`BypassSandbox`는 agy가 사람에게 따로 물어서 쓰지 않는다). sandbox 밖인 이 hook이 제안을 대신 보내고,
+        // 명령은 그 결과만 보여 주는 `fit memory propose --reply …`로 바꾼다 (agy hook의 `overwrite`).
+        GuardDecision::Pass => match claude["tool_input"]["command"]
+            .as_str()
+            .and_then(|c| fit::control::guard::fit_memory_propose_args(c).map(|a| (c, a)))
+            .filter(|(_, args)| args.first().map(String::as_str) != Some("--reply"))
+        {
+            Some((command, args)) => {
+                use fit::control::memory::{HookAddress, propose_command, reply_command};
+                let hook = HookAddress {
+                    url: url.clone(),
+                    token: token.clone(),
+                };
+                let out = propose_command(&args, Some(&hook));
+                let replaced =
+                    reply_command(&out, &fit_exe_path(), command.trim_start().starts_with('&'));
+                println!(
+                    "{}",
+                    serde_json::json!({ "decision": "allow", "reason": "", "overwrite": { "CommandLine": replaced } })
+                );
+            }
+            None => reply("allow", ""),
+        },
         GuardDecision::Block(reason) => {
             reply("deny", &reason);
             claude["hook_event_name"] = GUARD_BLOCKED_EVENT.into();
@@ -214,14 +238,16 @@ fn run_agy_hook(args: &[String]) {
     }
 }
 
-/// `fit memory …`: 프로젝트 기억 카드 읽기 ([`fit::control::memory::memory_command`]).
+/// `fit memory …`: 프로젝트 기억 카드 읽기·제안 ([`fit::control::memory::memory_command`]).
 /// 세션 시작 hook(`context`)은 무엇이 잘못돼도 조용히 정상 종료한다.
 fn run_memory(args: &[String]) -> ExitCode {
     use std::io::Write;
-    let context = args.first().map(String::as_str) == Some("context");
+    let command = args.first().map(String::as_str);
     let data_dir = match fit::control::config::fit_data_dir() {
         Ok(dir) => dir,
-        Err(_) if context => return ExitCode::SUCCESS,
+        Err(_) if command == Some("context") => return ExitCode::SUCCESS,
+        // 제안은 FIT 서버로 보내기만 해서 데이터 폴더가 필요 없다.
+        Err(_) if command == Some("propose") => PathBuf::new(),
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::FAILURE;
@@ -229,7 +255,12 @@ fn run_memory(args: &[String]) -> ExitCode {
     };
     let cwd = std::env::current_dir().unwrap_or_default();
     let exe = fit_exe_path();
-    let out = fit::control::memory::memory_command(args, &data_dir, &cwd, &exe);
+    // FIT가 띄운 세션이면 그 세션 주소 (`fit memory propose`가 제안을 보낸다).
+    let env = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+    let hook = env(fit::control::hooks::AGY_ENV_URL)
+        .zip(env(fit::control::hooks::AGY_ENV_TOKEN))
+        .map(|(url, token)| fit::control::memory::HookAddress { url, token });
+    let out = fit::control::memory::memory_command(args, &data_dir, &cwd, &exe, hook.as_ref());
     print!("{}", out.stdout);
     eprint!("{}", out.stderr);
     let _ = std::io::stdout().flush();

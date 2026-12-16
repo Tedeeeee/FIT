@@ -878,6 +878,50 @@ fn hook을_켜면_프롬프트_구분자_앞에_settings를_넣고_끝나면_설
 }
 
 #[test]
+fn claude_세션에도_기억_카드를_제안할_세션_주소와_토큰을_환경값으로_넣는다() {
+    use fit::control::hooks::HookRegistry;
+
+    let repo = repo();
+    let terminals = TerminalRegistry::new();
+    let hooks_dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(hooks_dir.path().to_path_buf());
+    registry.set_base_url("http://127.0.0.1:9");
+    let worktrees = Arc::new(WorktreeManager::new(&repo.repo, &repo.worktrees).unwrap());
+    // 에이전트가 돌린 `fit memory propose`도 같은 환경값을 물려받는다.
+    let command = if cfg!(windows) {
+        "echo [%FIT_HOOK_URL%]& echo [%FIT_HOOK_TOKEN%]"
+    } else {
+        "echo \"[$FIT_HOOK_URL]\"; echo \"[$FIT_HOOK_TOKEN]\""
+    };
+    let adapter: Arc<dyn AgentAdapter> = Arc::new(
+        TerminalAgentAdapter::new(
+            "hooked",
+            "hook 테스트",
+            "테스트용",
+            worktrees,
+            terminals.clone(),
+            move |_run, worktree| {
+                let (program, args) = shell(command);
+                TerminalSpec::new(&program, args, worktree.path.clone())
+            },
+        )
+        .with_hooks(registry.clone(), PathBuf::from("C:/tools/fit.exe")),
+    );
+    let manager = SessionManager::new(vec![adapter], noop_listener(), noop_broadcaster());
+
+    let id = start(&manager, "hooked").id;
+    wait_status(&manager, &id, SessionStatus::Unread);
+
+    let output = terminals.get(&id).unwrap().history_text();
+    assert!(
+        output.contains(&format!("[http://127.0.0.1:9/api/hooks/{id}]")),
+        "{output}"
+    );
+    let token = regex::Regex::new(r"\[[0-9a-f]{64}\]").unwrap();
+    assert!(token.is_match(&output), "세션 토큰: {output}");
+}
+
+#[test]
 fn claude_신뢰는_어댑터에_준_설정_파일에만_써_넣는다() {
     use fit::control::hooks::HookRegistry;
 

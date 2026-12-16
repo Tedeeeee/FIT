@@ -8,7 +8,8 @@
 //!   2. 비밀 파일 접근 금지: `.env`·`.env.*`(예시 파일 `.env.example` 등 제외), `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`,
 //!      `credentials.json`, `.netrc` — 파일 도구(읽기 포함)와 Bash 명령 모두.
 //!   3. 위험한 git push 금지: `main`/`master`로 직접 push, 강제 push(`--force`, `-f`, `--force-with-lease`, `+refspec`).
-//!   4. 그 밖의 셸 명령 중 읽기·테스트·빌드가 아닌 것(FIT 실행 파일의 `memory read|search`는 읽기로 본다)(삭제·설치·`>` 내보내기 등)은 사람 확인([`decide`]):
+//!   4. 그 밖의 셸 명령 중 읽기·테스트·빌드가 아닌 것(FIT 실행 파일의 `memory read|search`는 읽기로, `memory propose`는
+//!      사람이 나중에 승인하는 제안이라 자동 허락)(삭제·설치·`>` 내보내기 등)은 사람 확인([`decide`]):
 //!      claude는 터미널에 허락 창을 띄우고(`permissionDecision: ask`), codex는 실행하지 않고 사람에게 물어보라고 돌려보낸다.
 //! - 한계: 명령은 이름과 모양으로만 나눈다. 자동 허락 명령(테스트·빌드)이 실행하는 스크립트 안까지는 보지 않는다.
 //!   셸 명령의 경로도 글자로만 푼다 — 모르는 변수(`$OUT`), 스크립트(`python x.py`)·다운로드(`curl -o`)가 쓰는 파일은 못 본다
@@ -746,9 +747,10 @@ fn is_auto_allowed(words: &[String]) -> bool {
     let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     let sub = args.first().copied().unwrap_or_default();
     let next = args.get(1).copied().unwrap_or_default();
-    // 프로젝트 기억 카드 읽기 (`fit memory read|search`). 세션 시작 때 넣은 글에 이 경로로 적혀 있다.
+    // 프로젝트 기억 카드 읽기·제안 (`fit memory read|search|propose`). 세션 시작 때 넣은 글에 이 경로로 적혀 있다.
+    // 제안은 저장소를 바꾸지 않고, 사람이 남기기를 눌러야 카드가 된다 (ADR-0008).
     if is_fit_exe(first) {
-        return sub == "memory" && matches!(next, "read" | "search");
+        return sub == "memory" && matches!(next, "read" | "search" | "propose");
     }
     match program.as_str() {
         p if READ_ONLY.contains(&p) => true,
@@ -790,6 +792,22 @@ fn is_auto_allowed(words: &[String]) -> bool {
         "gradle" | "gradlew" => matches!(sub, "test" | "build" | "check"),
         _ => false,
     }
+}
+
+/// 명령 전체가 진짜 FIT 실행 파일의 `memory propose` 한 줄뿐이면(다른 명령을 잇지 않았으면) `propose` 뒤 인자.
+/// agy 터미널 sandbox는 localhost를 막아서 `fit agy-hook`이 이 제안을 sandbox 밖에서 대신 보낸다.
+pub fn fit_memory_propose_args(command: &str) -> Option<Vec<String>> {
+    let segments = split_commands(command);
+    let [segment] = segments.as_slice() else {
+        return None;
+    };
+    if has_unquoted(command, &['>', '`']) || command.contains("$(") {
+        return None;
+    }
+    let words = shell_words(segment);
+    let is_propose =
+        words.len() >= 3 && is_fit_exe(&words[0]) && words[1] == "memory" && words[2] == "propose";
+    is_propose.then(|| words[3..].to_vec())
 }
 
 /// 지금 실행 중인 FIT 실행 파일인지 (안전장치는 `fit.exe guard`·`agy-hook` 안에서 돈다).

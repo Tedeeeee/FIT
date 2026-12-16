@@ -9,10 +9,11 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::Utc;
 use fit::control::guard::{CommandVerdict, classify_command};
-use fit::control::hooks::{agy_hook_spec, claude_hook_settings, codex_hook_args};
+use fit::control::hooks::{HookRegistry, agy_hook_spec, claude_hook_settings, codex_hook_args};
 use fit::control::journal::{JournalKind, ProjectJournal};
 use fit::control::memory::{
-    CONTEXT_BUDGET, CardInput, MAX_BODY, MAX_SUMMARY, MemoryError, MemoryStore, context_text,
+    CONTEXT_BUDGET, CardInput, CliOutput, HookAddress, MAX_BODY, MAX_PROJECT_PROPOSALS,
+    MAX_SESSION_PROPOSALS, MAX_SUMMARY, MemoryError, MemoryStore, ProposalStatus, context_text,
     memory_command, session_start_reply,
 };
 use fit::control::projects::ProjectRegistry;
@@ -323,6 +324,11 @@ impl Fixture {
 
     /// FIT를 켠다 (같은 데이터 폴더면 껐다 켠 것과 같다).
     fn app(&self) -> axum::Router {
+        self.app_with_hooks(None)
+    }
+
+    /// hook 수신처(세션 토큰)까지 연결해 켠다.
+    fn app_with_hooks(&self, hooks: Option<Arc<HookRegistry>>) -> axum::Router {
         let manager = Arc::new(
             WorktreeManager::new(
                 &self.root.join("repo"),
@@ -341,7 +347,7 @@ impl Fixture {
             noop_listener(),
             TerminalRegistry::new(),
             None,
-            None,
+            hooks,
             Some(projects),
         )
     }
@@ -353,7 +359,21 @@ async fn call(
     uri: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    call_with(app, method, uri, &[], body).await
+}
+
+/// 헤더(hook 토큰, 출처)를 붙여 부른다.
+async fn call_with(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut request = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
     if body.is_some() {
         request = request.header("content-type", "application/json");
     }
@@ -657,7 +677,7 @@ async fn 다른_프로젝트_카드는_섞이지_않는다() {
 
     // 세션 시작 때 넣는 글도 그 프로젝트 카드만.
     let store = MemoryStore::new(fx.data.join("memory"));
-    let reply = session_start_reply(&store, "shop", Path::new("C:/fit/fit.exe"), false).unwrap();
+    let reply = session_start_reply(&store, "shop", Path::new("C:/fit/fit.exe"), false);
     let context: Value = serde_json::from_str(&reply).unwrap();
     let text = context["hookSpecificOutput"]["additionalContext"]
         .as_str()
@@ -741,11 +761,6 @@ fn 세션을_시작하면_그_프로젝트_카드_요약만_글자_예산_안에
     // 카드 40개 (요약 250자씩): 최근 것부터 예산 안에서만, 넘치면 개수만 알린다.
     let dir = TempDir::new().unwrap();
     let store = MemoryStore::new(dir.path().join("memory"));
-    assert_eq!(
-        session_start_reply(&store, "repo", exe, false),
-        None,
-        "카드가 없으면 아무것도 넣지 않는다"
-    );
     for n in 0..40 {
         let file = dir.path().join("memory").join("repo");
         fs::create_dir_all(&file).unwrap();
@@ -759,7 +774,7 @@ fn 세션을_시작하면_그_프로젝트_카드_요약만_글자_예산_안에
         .unwrap();
     }
     let cards = store.list("repo");
-    let text = context_text("repo", &cards, exe).unwrap();
+    let text = context_text("repo", &cards, exe);
     assert!(
         text.chars().count() <= CONTEXT_BUDGET,
         "{}",
@@ -780,9 +795,13 @@ fn 세션을_시작하면_그_프로젝트_카드_요약만_글자_예산_안에
         text.contains("\"C:/tools/fit.exe\" memory read <카드ID> --project repo"),
         "{text}"
     );
+    assert!(
+        text.contains("\"C:/tools/fit.exe\" memory propose --title"),
+        "제안 방법도 예산 안에: {text}"
+    );
 
     // hook 답: claude·codex는 additionalContext, agy는 injectSteps. ASCII만 써서 인코딩과 상관없다.
-    let claude = session_start_reply(&store, "repo", exe, false).unwrap();
+    let claude = session_start_reply(&store, "repo", exe, false);
     assert!(claude.is_ascii());
     let claude: Value = serde_json::from_str(&claude).unwrap();
     assert_eq!(
@@ -793,19 +812,24 @@ fn 세션을_시작하면_그_프로젝트_카드_요약만_글자_예산_안에
         claude["hookSpecificOutput"]["additionalContext"],
         json!(text)
     );
-    let agy: Value =
-        serde_json::from_str(&session_start_reply(&store, "repo", exe, true).unwrap()).unwrap();
+    let agy: Value = serde_json::from_str(&session_start_reply(&store, "repo", exe, true)).unwrap();
     assert_eq!(
         agy["injectSteps"][0]["systemMessage"]["systemMessage"],
         json!(text)
     );
 
-    // `fit memory context`가 hook 답을 그대로 쓴다. 카드가 없는 프로젝트는 아무것도 안 쓰고 정상 종료.
+    // `fit memory context`가 hook 답을 그대로 쓴다. 프로젝트를 모르면 아무것도 안 쓰고 정상 종료.
     let data = dir.path();
-    let out = memory_command(&args(&["context", "--project", "repo"]), data, data, exe);
+    let out = memory_command(
+        &args(&["context", "--project", "repo"]),
+        data,
+        data,
+        exe,
+        None,
+    );
     assert_eq!(out.code, 0);
     assert_eq!(serde_json::from_str::<Value>(&out.stdout).unwrap(), claude);
-    let out = memory_command(&args(&["context", "--project", "shop"]), data, data, exe);
+    let out = memory_command(&args(&["context"]), data, data, exe, None);
     assert_eq!((out.code, out.stdout.as_str()), (0, ""));
 }
 
@@ -850,7 +874,7 @@ fn fit_memory_read는_지금_폴더의_프로젝트_카드_원문_한_건만_보
         root.join("repo").join("src"),
         data.join("worktrees").join("repo").join("sess-1234"),
     ] {
-        let out = memory_command(&args(&["read", &mine.id]), &data, &cwd, &exe);
+        let out = memory_command(&args(&["read", &mine.id]), &data, &cwd, &exe, None);
         assert_eq!(out.code, 0, "{}", out.stderr);
         assert!(out.stdout.starts_with("# 빌드 규칙\n"), "{}", out.stdout);
         assert!(out.stdout.contains("요약: release로 빌드"));
@@ -859,7 +883,13 @@ fn fit_memory_read는_지금_폴더의_프로젝트_카드_원문_한_건만_보
         assert!(!out.stdout.contains("shop 원문"), "한 건만");
     }
     // 다른 프로젝트 카드는 그 폴더에서 못 읽는다. `--project`로 고르면 읽는다.
-    let out = memory_command(&args(&["read", &other.id]), &data, &root.join("repo"), &exe);
+    let out = memory_command(
+        &args(&["read", &other.id]),
+        &data,
+        &root.join("repo"),
+        &exe,
+        None,
+    );
     assert_eq!(out.code, 1);
     assert!(out.stderr.contains("찾을 수 없어요"), "{}", out.stderr);
     let out = memory_command(
@@ -867,17 +897,24 @@ fn fit_memory_read는_지금_폴더의_프로젝트_카드_원문_한_건만_보
         &data,
         &root.join("repo"),
         &exe,
+        None,
     );
     assert!(out.stdout.contains("shop 원문"));
     // 어느 프로젝트도 아닌 폴더는 `--project`를 붙이라고 한다.
-    let out = memory_command(&args(&["read", &mine.id]), &data, &root, &exe);
+    let out = memory_command(&args(&["read", &mine.id]), &data, &root, &exe, None);
     assert_eq!(out.code, 1);
     assert!(out.stderr.contains("--project"), "{}", out.stderr);
-    let out = memory_command(&args(&["read"]), &data, &root.join("repo"), &exe);
+    let out = memory_command(&args(&["read"]), &data, &root.join("repo"), &exe, None);
     assert!(out.stderr.contains("사용법"), "{}", out.stderr);
 
     // 찾기도 그 프로젝트 카드만.
-    let out = memory_command(&args(&["search", "규칙"]), &data, &root.join("repo"), &exe);
+    let out = memory_command(
+        &args(&["search", "규칙"]),
+        &data,
+        &root.join("repo"),
+        &exe,
+        None,
+    );
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(
         out.stdout.contains(&mine.id) && !out.stdout.contains(&other.id),
@@ -889,6 +926,7 @@ fn fit_memory_read는_지금_폴더의_프로젝트_카드_원문_한_건만_보
         &data,
         &root.join("repo"),
         &exe,
+        None,
     );
     assert!(
         out.stdout.contains("맞는 기억 카드가 없어요"),
@@ -919,4 +957,699 @@ fn fit_memory_read는_지금_폴더의_프로젝트_카드_원문_한_건만_보
             "{command}"
         );
     }
+}
+
+// ---- 4-3: 에이전트 카드 제안 + 사람 승인 (ADR-0008) ----
+
+const TOKEN_HEADER: &str = "x-fit-hook-token";
+
+/// 저장해 둔 FIT 세션 (FIT를 켤 때 불러온다). 제안의 프로젝트는 이 세션의 프로젝트로 정해진다.
+fn save_session(data: &Path, id: &str, project: &str) {
+    let sessions = data.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let session = json!({
+        "id": id, "title": "제안 세션", "adapterId": "claude-terminal",
+        "projectId": project, "model": null, "prompt": "일해 줘",
+        "status": "UNREAD", "autonomyLevel": "ASSISTED", "notificationLevel": "ALL",
+        "attentionReason": null, "finalMessage": null, "shouldNotify": false,
+        "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z", "logs": []
+    });
+    fs::write(sessions.join(format!("{id}.json")), session.to_string()).unwrap();
+}
+
+/// 세션 하나를 저장하고 hook 토큰을 받아 FIT를 켠다.
+fn app_with_session(fx: &Fixture, id: &str, project: &str) -> (axum::Router, String) {
+    save_session(&fx.data, id, project);
+    let hooks = HookRegistry::new(fx.data.join("hooks"));
+    let token = hooks.register(id, fit::harness::event::noop_listener());
+    (fx.app_with_hooks(Some(hooks)), token)
+}
+
+#[tokio::test]
+async fn 제안한_카드는_남기기_전에는_카드_목록_검색_시작_요약에_안_나온다() {
+    let fx = Fixture::new();
+    let (app, token) = app_with_session(&fx, "sess-prop0001", "repo");
+
+    let (status, reply) = call_with(
+        &app,
+        "POST",
+        "/api/hooks/sess-prop0001/memory",
+        &[(TOKEN_HEADER, &token)],
+        Some(json!({
+            "title": "배포는 금요일 금지", "summary": "금요일 배포는 롤백이 어렵다",
+            "tags": ["deploy"], "body": "노을-제안-본문"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{reply}");
+    let id = reply["id"].as_str().unwrap().to_string();
+    assert!(id.starts_with("p-") && id.len() == 10, "{id}");
+    assert_eq!(reply["projectId"], json!("repo"));
+    assert!(
+        reply["message"].as_str().unwrap().contains("남기기"),
+        "{reply}"
+    );
+    assert!(
+        fx.data
+            .join("memory")
+            .join("repo")
+            .join("proposals")
+            .join(format!("{id}.md"))
+            .is_file()
+    );
+
+    // 사람이 보는 제안 목록에는 있다.
+    let (status, list) = call(&app, "GET", "/api/projects/repo/memory/proposals", None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let proposal = &list["proposals"][0];
+    assert_eq!(proposal["id"], json!(id));
+    assert_eq!(proposal["status"], json!("PENDING"));
+    assert_eq!(proposal["sessionId"], json!("sess-prop0001"));
+    assert_eq!(proposal["agent"], json!("claude-terminal"));
+    assert_eq!(proposal["body"], json!("노을-제안-본문"));
+
+    // 카드 목록·검색·다른 세션의 시작 요약에는 없다.
+    let (_, cards) = call(&app, "GET", "/api/projects/repo/memory", None).await;
+    assert_eq!(cards["cards"], json!([]));
+    assert!(
+        search_ids(&app, &format!("q={}&kind=CARD", encode("노을-제안")))
+            .await
+            .is_empty()
+    );
+    let store = MemoryStore::new(fx.data.join("memory"));
+    let start = context_text("repo", &store.list("repo"), Path::new("fit.exe"));
+    assert!(!start.contains("배포는 금요일"), "{start}");
+    // 카드 API로는 제안을 읽지 못한다 (제안은 카드가 아니다).
+    let (status, _) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/repo/memory/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn 남기기를_누르면_사람이_고친_내용으로_카드가_되고_제안은_사라진다() {
+    let fx = Fixture::new();
+    let app = fx.app();
+    let store = MemoryStore::new(fx.data.join("memory"));
+    let first = store
+        .propose(
+            "repo",
+            card("빌드 규칙", "releas로 빌드", &["build"], "오타 있는 본문"),
+            "sess-a",
+            "agy-terminal",
+        )
+        .unwrap();
+    let second = store
+        .propose(
+            "repo",
+            card("테스트 규칙", "cargo test 먼저", &[], ""),
+            "sess-a",
+            "agy-terminal",
+        )
+        .unwrap();
+
+    // 사람이 고쳐서 남긴다.
+    let (status, made) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/repo/memory/proposals/{}/keep", first.id),
+        Some(json!({ "title": "빌드 규칙", "summary": "release로 빌드", "tags": ["build"], "body": "고친 본문" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let card_id = made["id"].as_str().unwrap().to_string();
+    assert!(card_id.starts_with("m-"), "{card_id}");
+    assert_eq!(made["summary"], json!("release로 빌드"));
+    assert_eq!(made["body"], json!("고친 본문"));
+    // 고친 내용 없이 남기면 제안 그대로.
+    let (status, kept) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/repo/memory/proposals/{}/keep", second.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{kept}");
+    assert_eq!(kept["summary"], json!("cargo test 먼저"));
+
+    // 제안은 사라지고, 카드로서 목록·검색·시작 요약에 나온다.
+    let (_, list) = call(&app, "GET", "/api/projects/repo/memory/proposals", None).await;
+    assert_eq!(list["proposals"], json!([]));
+    let (status, saved) = call(
+        &app,
+        "GET",
+        &format!("/api/projects/repo/memory/{card_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["body"], json!("고친 본문"));
+    assert_eq!(
+        search_ids(&app, &format!("q={}&kind=CARD", encode("고친 본문"))).await,
+        vec![card_id.clone()]
+    );
+    let start = context_text("repo", &store.list("repo"), Path::new("fit.exe"));
+    assert!(start.contains(&format!("{card_id}: 빌드 규칙")), "{start}");
+
+    // 없는 제안·고친 내용이 규칙을 어기면 남기지 않는다. 다른 사이트에서 부르면 403.
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/repo/memory/proposals/{}/keep", first.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let third = store
+        .propose(
+            "repo",
+            card("세 번째", "", &[], ""),
+            "sess-a",
+            "agy-terminal",
+        )
+        .unwrap();
+    let (status, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/repo/memory/proposals/{}/keep", third.id),
+        Some(json!({ "title": "세 번째", "summary": "요".repeat(MAX_SUMMARY + 1) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        store.proposals("repo").len(),
+        1,
+        "거절된 남기기는 제안을 그대로 둔다"
+    );
+    let (status, _) = call_with(
+        &app,
+        "POST",
+        &format!("/api/projects/repo/memory/proposals/{}/keep", third.id),
+        &[("origin", "https://evil.example")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn 거절하면_지워지고_나중에를_누르면_보류로_남는다() {
+    let fx = Fixture::new();
+    let app = fx.app();
+    let store = MemoryStore::new(fx.data.join("memory"));
+    let refused = store
+        .propose(
+            "repo",
+            card("거절할 제안", "", &[], ""),
+            "sess-a",
+            "claude-terminal",
+        )
+        .unwrap();
+    let deferred = store
+        .propose(
+            "repo",
+            card("보류할 제안", "", &[], ""),
+            "sess-a",
+            "claude-terminal",
+        )
+        .unwrap();
+
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/repo/memory/proposals/{}/refuse", refused.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/repo/memory/proposals/{}/defer", deferred.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], json!("DEFERRED"));
+
+    // FIT를 다시 켜도(새 저장소) 보류는 보류로 남고, 거절한 것은 없다. 카드도 생기지 않았다.
+    let reopened = MemoryStore::new(fx.data.join("memory"));
+    let left = reopened.proposals("repo");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, deferred.id);
+    assert_eq!(left[0].status, ProposalStatus::Deferred);
+    assert!(reopened.list("repo").is_empty());
+
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/api/projects/repo/memory/proposals/{}/refuse", refused.id),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!(
+            "/api/projects/repo/memory/proposals/{}/approve",
+            deferred.id
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "keep·refuse·defer만");
+}
+
+#[test]
+fn 제안도_길이_비밀값_규칙으로_거르고_같은_제목의_카드나_제안이_있으면_받지_않는다() {
+    let dir = TempDir::new().unwrap();
+    let store = MemoryStore::new(dir.path().join("memory"));
+    let rejected =
+        |input: CardInput| match store.propose("repo", input, "sess-a", "claude-terminal") {
+            Err(MemoryError::BadRequest(message)) => message,
+            other => panic!("받으면 안 된다: {other:?}"),
+        };
+
+    let long = rejected(card("긴 요약", &"요".repeat(MAX_SUMMARY + 1), &[], ""));
+    assert!(long.contains("요약이 너무 길어요"), "{long}");
+    let secret = rejected(card(
+        "토큰 메모",
+        "",
+        &[],
+        "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    ));
+    assert!(secret.contains("GitHub 토큰"), "{secret}");
+    assert!(!secret.contains("ghp_abc"), "값은 되풀이하지 않는다");
+
+    let made = store
+        .create("repo", card("커밋 규칙", "", &[], ""))
+        .unwrap();
+    let same_card = rejected(card("  커밋   규칙 ", "", &[], ""));
+    assert!(same_card.contains(&made.id), "{same_card}");
+    let waiting = store
+        .propose(
+            "repo",
+            card("Build Rule", "", &[], ""),
+            "sess-a",
+            "claude-terminal",
+        )
+        .unwrap();
+    let same_proposal = rejected(card("build rule", "", &[], ""));
+    assert!(same_proposal.contains(&waiting.id), "{same_proposal}");
+
+    // 걸러진 제안은 파일로 남지 않는다. 다른 프로젝트에는 같은 제목도 된다.
+    assert_eq!(store.proposals("repo").len(), 1);
+    assert!(
+        store
+            .propose(
+                "shop",
+                card("커밋 규칙", "", &[], ""),
+                "sess-b",
+                "claude-terminal"
+            )
+            .is_ok()
+    );
+}
+
+#[test]
+fn 세션_하나는_5개_프로젝트는_쌓인_제안_20개까지만_받는다() {
+    let dir = TempDir::new().unwrap();
+    let store = MemoryStore::new(dir.path().join("memory"));
+    let propose = |session: &str, n: usize| {
+        store.propose(
+            "repo",
+            card(&format!("{session} 제안 {n}"), "", &[], ""),
+            session,
+            "claude-terminal",
+        )
+    };
+    let mine: Vec<_> = (0..MAX_SESSION_PROPOSALS)
+        .map(|n| propose("sess-a", n).unwrap())
+        .collect();
+    let Err(MemoryError::BadRequest(message)) = propose("sess-a", 99) else {
+        panic!("세션 하나는 {MAX_SESSION_PROPOSALS}개까지");
+    };
+    assert!(message.contains("사람이 확인한 뒤에"), "{message}");
+    // 사람이 하나를 정리하면 다시 받는다 (보류는 쌓인 것으로 센다).
+    store.defer_proposal("repo", &mine[0].id).unwrap();
+    assert!(propose("sess-a", 99).is_err(), "보류도 센다");
+    store.refuse_proposal("repo", &mine[1].id).unwrap();
+    assert!(propose("sess-a", 100).is_ok());
+
+    // 여러 세션이 쌓아도 프로젝트에는 20개까지.
+    let mut n = 0;
+    while store.proposals("repo").len() < MAX_PROJECT_PROPOSALS {
+        let session = format!("sess-{}", n / MAX_SESSION_PROPOSALS + 100);
+        propose(&session, n).unwrap();
+        n += 1;
+    }
+    let Err(MemoryError::BadRequest(message)) = propose("sess-new", 0) else {
+        panic!("프로젝트는 {MAX_PROJECT_PROPOSALS}개까지");
+    };
+    assert!(message.contains("정리한 뒤에"), "{message}");
+}
+
+#[tokio::test]
+async fn 토큰이_틀리거나_브라우저에서_보낸_제안은_받지_않고_프로젝트는_세션이_정한다() {
+    let fx = Fixture::new();
+    let (app, token) = app_with_session(&fx, "sess-shop0001", "shop");
+    let uri = "/api/hooks/sess-shop0001/memory";
+    let body = || Some(json!({ "title": "가게 규칙", "project": "repo" }));
+
+    let (status, _) = call_with(&app, "POST", uri, &[(TOKEN_HEADER, "wrong-token")], body()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call_with(&app, "POST", uri, &[], body()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "토큰이 없으면");
+    let (status, _) = call_with(
+        &app,
+        "POST",
+        uri,
+        &[(TOKEN_HEADER, &token), ("origin", "http://127.0.0.1:8080")],
+        body(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "브라우저(출처가 있는 요청)는 FIT 화면이라도 안 된다"
+    );
+    let (status, _) = call_with(
+        &app,
+        "POST",
+        "/api/hooks/sess-none0001/memory",
+        &[(TOKEN_HEADER, &token)],
+        body(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "등록된 세션이 아니면");
+    let store = MemoryStore::new(fx.data.join("memory"));
+    assert!(store.proposals("shop").is_empty() && store.proposals("repo").is_empty());
+
+    // 몸에 다른 프로젝트를 적어도 세션의 프로젝트로 간다.
+    let (status, reply) = call_with(&app, "POST", uri, &[(TOKEN_HEADER, &token)], body()).await;
+    assert_eq!(status, StatusCode::CREATED, "{reply}");
+    assert_eq!(reply["projectId"], json!("shop"));
+    assert_eq!(store.proposals("shop").len(), 1);
+    assert!(store.proposals("repo").is_empty());
+    // 규칙에 걸리면 에이전트가 읽을 이유와 함께 400.
+    let (status, reply) = call_with(
+        &app,
+        "POST",
+        uri,
+        &[(TOKEN_HEADER, &token)],
+        Some(json!({ "title": "가게 규칙" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("같은 제목의 제안"),
+        "{reply}"
+    );
+}
+
+#[tokio::test]
+async fn 제안하면_그_세션_기록에_한_줄이_남는다() {
+    let fx = Fixture::new();
+    let (app, token) = app_with_session(&fx, "sess-log00001", "repo");
+    let (_, before) = call(&app, "GET", "/api/sessions/sess-log00001", None).await;
+
+    let (status, reply) = call_with(
+        &app,
+        "POST",
+        "/api/hooks/sess-log00001/memory",
+        &[(TOKEN_HEADER, &token)],
+        Some(json!({ "title": "로그는 30일 보관" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{reply}");
+
+    let (status, session) = call(&app, "GET", "/api/sessions/sess-log00001", None).await;
+    assert_eq!(status, StatusCode::OK, "{session}");
+    let last = session["logs"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["eventType"], json!("MemoryProposed"));
+    let summary = last["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("로그는 30일 보관") && summary.contains(reply["id"].as_str().unwrap()),
+        "{summary}"
+    );
+    assert_eq!(session["status"], before["status"], "상태는 그대로");
+}
+
+/// `fit memory propose`를 블로킹 스레드에서 돌린다 (FIT 서버는 같은 런타임에서 돈다).
+async fn propose_cli(list: &[&str], hook: Option<HookAddress>) -> CliOutput {
+    let args = args(list);
+    tokio::task::spawn_blocking(move || {
+        memory_command(
+            &args,
+            Path::new("."),
+            Path::new("."),
+            Path::new("fit.exe"),
+            hook.as_ref(),
+        )
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn fit_memory_propose는_세션_환경값으로_보내고_세션_밖에서는_안내만_한다() {
+    let fx = Fixture::new();
+    let (app, token) = app_with_session(&fx, "sess-cli00001", "repo");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let hook = HookAddress {
+        url: format!("http://{address}/api/hooks/sess-cli00001"),
+        token: token.clone(),
+    };
+
+    let out = propose_cli(
+        &[
+            "propose",
+            "--title",
+            "빌드는 release로",
+            "--summary",
+            "debug는 느리다",
+            "--tags",
+            "build, release",
+            "--body",
+            "줄 하나\n줄 둘 \"따옴표\"",
+        ],
+        Some(hook.clone()),
+    )
+    .await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.starts_with("제안했어요 (p-"), "{}", out.stdout);
+    let store = MemoryStore::new(fx.data.join("memory"));
+    let saved = &store.proposals("repo")[0];
+    assert_eq!(saved.title, "빌드는 release로");
+    assert_eq!(saved.tags, vec!["build", "release"]);
+    assert_eq!(saved.body, "줄 하나\n줄 둘 \"따옴표\"");
+    assert_eq!(saved.session_id, "sess-cli00001");
+
+    // FIT가 거절하면 그 이유를 보여 주고 1로 끝난다.
+    let out = propose_cli(
+        &["propose", "--title", "키", "--body", "AKIAABCDEFGHIJKLMNOP"],
+        Some(hook.clone()),
+    )
+    .await;
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr.contains("제안하지 못했어요") && out.stderr.contains("AWS"),
+        "{}",
+        out.stderr
+    );
+    let wrong = HookAddress {
+        token: "wrong-token".into(),
+        ..hook.clone()
+    };
+    let out = propose_cli(&["propose", "--title", "아무거나"], Some(wrong)).await;
+    assert!(out.stderr.contains("토큰"), "{}", out.stderr);
+    // 제목이 없거나 모르는 인자면 사용법.
+    let out = propose_cli(&["propose", "--summary", "제목 없음"], Some(hook.clone())).await;
+    assert!(out.stderr.contains("--title"), "{}", out.stderr);
+    let out = propose_cli(&["propose", "--title", "x", "--what", "y"], Some(hook)).await;
+    assert!(out.stderr.contains("사용법"), "{}", out.stderr);
+
+    // FIT 세션 밖(환경값 없음): 안내만 하고 아무것도 보내지 않는다.
+    let out = propose_cli(&["propose", "--title", "밖에서"], None).await;
+    assert_eq!(out.code, 1);
+    assert!(
+        out.stderr.contains("FIT가 띄운 세션 안에서만"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(store.proposals("repo").len(), 1);
+
+    // 안전장치: 진짜 FIT 실행 파일의 memory propose는 자동 허락 (따옴표 안의 `;`·`&`·`|`는 글자다).
+    let exe = std::env::current_exe().unwrap();
+    let exe_text = exe.to_string_lossy().replace('\\', "/");
+    for command in [
+        format!(
+            "\"{exe_text}\" memory propose --title \"빌드 규칙\" --summary \"fmt; clippy & test\" --body \"a | b\""
+        ),
+        format!("& \"{}\" memory propose --title \"규칙\"", exe.display()),
+    ] {
+        assert_eq!(
+            classify_command(&command),
+            CommandVerdict::Allow,
+            "{command}"
+        );
+    }
+    assert!(matches!(
+        classify_command("C:/elsewhere/fit.exe memory propose --title x"),
+        CommandVerdict::Ask(_)
+    ));
+}
+
+#[test]
+fn 카드가_없어도_시작_안내에_제안_방법이_들어간다() {
+    let dir = TempDir::new().unwrap();
+    let store = MemoryStore::new(dir.path().join("memory"));
+    let exe = Path::new("C:/tools/fit.exe");
+    let reply: Value =
+        serde_json::from_str(&session_start_reply(&store, "repo", exe, false)).unwrap();
+    let text = reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        text.starts_with("[FIT 프로젝트 기억 — 프로젝트 \"repo\", 카드 0개]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\"C:/tools/fit.exe\" memory propose --title \"<제목>\""),
+        "{text}"
+    );
+    assert!(text.contains("사람이 승인해야"), "{text}");
+    assert!(
+        !text.contains("memory read"),
+        "읽을 카드가 없으면 읽기 안내는 뺀다"
+    );
+    assert!(text.chars().count() < 400, "짧게: {}", text.chars().count());
+    let agy: Value = serde_json::from_str(&session_start_reply(&store, "repo", exe, true)).unwrap();
+    assert_eq!(
+        agy["injectSteps"][0]["systemMessage"]["systemMessage"],
+        json!(text)
+    );
+}
+
+#[tokio::test]
+async fn agy는_sandbox가_localhost를_막아서_hook이_제안을_대신_보내고_명령은_결과만_보여_준다() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let fx = Fixture::new();
+    let (app, token) = app_with_session(&fx, "sess-agy00001", "repo");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    // agy가 돌리려는 명령: hook을 돌리는 그 FIT 실행 파일의 `memory propose` (PowerShell 호출 연산자 `&`).
+    let fit_bin = env!("CARGO_BIN_EXE_fit").replace('\\', "/");
+    let workspace = fx.root.join("repo").to_string_lossy().into_owned();
+    let run = |command: String| {
+        let (url, token, workspace) = (
+            format!("http://{address}/api/hooks/sess-agy00001"),
+            token.clone(),
+            workspace.clone(),
+        );
+        let payload = json!({
+            "hookEventName": "PreToolUse",
+            "cwd": workspace,
+            "toolCall": { "name": "run_command", "args": { "CommandLine": command } }
+        });
+        tokio::task::spawn_blocking(move || {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_fit"))
+                .arg("agy-hook")
+                .env("FIT_HOOK_URL", url)
+                .env("FIT_HOOK_TOKEN", token)
+                .env("FIT_WORKSPACE", workspace)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(payload.to_string().as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        })
+    };
+
+    let reply = run(format!(
+        "& \"{fit_bin}\" memory propose --title \"에이전트 규칙\" --summary \"hook이 대신 보낸다\""
+    ))
+    .await
+    .unwrap();
+    assert_eq!(reply["decision"], json!("allow"), "{reply}");
+    let replaced = reply["overwrite"]["CommandLine"].as_str().unwrap();
+    assert!(
+        replaced.starts_with("& \"") && replaced.contains("\" memory propose --reply "),
+        "{replaced}"
+    );
+    let store = MemoryStore::new(fx.data.join("memory"));
+    let saved = store.proposals("repo");
+    assert_eq!(saved.len(), 1, "hook이 sandbox 밖에서 이미 보냈다");
+    assert_eq!(saved[0].title, "에이전트 규칙");
+    assert_eq!(saved[0].session_id, "sess-agy00001");
+
+    // 바뀐 명령(sandbox 안에서 돈다)은 FIT에 다시 보내지 않고 결과만 보여 준다.
+    let hex = replaced.rsplit(' ').next().unwrap().to_string();
+    let output = Command::new(env!("CARGO_BIN_EXE_fit"))
+        .args(["memory", "propose", "--reply", &hex])
+        .env_remove("FIT_HOOK_URL")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.starts_with(&format!("제안했어요 ({}", saved[0].id)),
+        "{stdout}"
+    );
+    assert_eq!(store.proposals("repo").len(), 1);
+
+    // 규칙에 걸린 제안은 거절 이유를 보여 주고 1로 끝나게 바꾼다.
+    let reply = run(format!(
+        "& \"{fit_bin}\" memory propose --title \"에이전트 규칙\""
+    ))
+    .await
+    .unwrap();
+    let replaced = reply["overwrite"]["CommandLine"].as_str().unwrap();
+    let hex = replaced.rsplit(' ').next().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fit"))
+        .args(["memory", "propose", "--reply", hex])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("같은 제목의 제안"),
+        "{output:?}"
+    );
+
+    // 다른 명령을 이어 붙였거나 다른 실행 파일이면 대신 보내지 않는다 (평소 안전장치 판단).
+    let reply = run(format!(
+        "& \"{fit_bin}\" memory propose --title \"이어 붙인 것\"; Remove-Item a.txt"
+    ))
+    .await
+    .unwrap();
+    assert!(reply.get("overwrite").is_none(), "{reply}");
+    let reply = run("& \"C:/elsewhere/fit.exe\" memory propose --title \"가짜\"".to_string())
+        .await
+        .unwrap();
+    assert!(reply.get("overwrite").is_none(), "{reply}");
+    assert_eq!(store.proposals("repo").len(), 1);
 }

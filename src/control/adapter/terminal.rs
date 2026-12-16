@@ -813,15 +813,23 @@ impl TerminalAgentAdapter {
                 run.session_id
             );
         }
+        // 에이전트가 돌린 `fit memory propose`가 이 세션으로 제안을 보내게 주소·토큰을 환경값으로 넣는다 (agy는 hook도 이걸 쓴다).
+        let session_env = |url: String| {
+            vec![
+                (AGY_ENV_URL.to_string(), url),
+                (AGY_ENV_TOKEN.to_string(), token.clone()),
+            ]
+        };
         let prepared = match self.hook_style {
             HookStyle::Claude => hooks
                 .registry
                 .write_claude_settings(&run.session_id, &token, &hooks.fit_exe, worktree, project)
                 .map(|path| {
+                    let base = hooks.registry.base_url()?;
                     path.map(|p| {
                         (
                             vec!["--settings".to_string(), p.to_string_lossy().into_owned()],
-                            Vec::new(),
+                            session_env(format!("{base}/api/hooks/{}", run.session_id)),
                         )
                     })
                 }),
@@ -829,7 +837,7 @@ impl TerminalAgentAdapter {
                 let url = format!("{base}/api/hooks/{}", run.session_id);
                 (
                     codex_hook_args(&hooks.fit_exe, &url, &token, worktree, project),
-                    Vec::new(),
+                    session_env(url),
                 )
             })),
             HookStyle::Antigravity => match hooks.registry.base_url() {
@@ -854,14 +862,11 @@ impl TerminalAgentAdapter {
                                 run.session_id
                             );
                         }
-                        let mut env = vec![
-                            (AGY_ENV_URL.to_string(), url),
-                            (AGY_ENV_TOKEN.to_string(), token.clone()),
-                            (
-                                AGY_ENV_WORKSPACE.to_string(),
-                                worktree.to_string_lossy().into_owned(),
-                            ),
-                        ];
+                        let mut env = session_env(url);
+                        env.push((
+                            AGY_ENV_WORKSPACE.to_string(),
+                            worktree.to_string_lossy().into_owned(),
+                        ));
                         if let Some(project) = project {
                             env.push((AGY_ENV_PROJECT.to_string(), project.to_string()));
                         }

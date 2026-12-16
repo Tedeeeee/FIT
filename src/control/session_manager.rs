@@ -336,6 +336,27 @@ impl SessionManager {
         safe_broadcast(&self.broadcaster, &snapshot);
     }
 
+    /// 에이전트가 기억 카드를 제안한 것을 세션 기록에 남긴다 (`MemoryProposed`). 상태는 그대로다.
+    /// 화면은 이 줄이 붙은 세션 소식으로 제안이 생긴 것을 안다 (WebSocket 모양은 그대로).
+    pub fn record_memory_proposal(&self, id: &str, summary: &str) {
+        let Ok(managed) = self.require(id) else {
+            return;
+        };
+        let snapshot = {
+            let mut state = managed.lock();
+            state.updated_at = Utc::now();
+            let at = state.updated_at;
+            state.logs.push(SessionLogEntry {
+                event_type: "MemoryProposed".into(),
+                summary: summary.into(),
+                is_error: false,
+                timestamp: at,
+            });
+            managed.snapshot_of(&state)
+        };
+        safe_broadcast(&self.broadcaster, &snapshot);
+    }
+
     /// 끝난 세션을 목록에서 뺀다. 작업 폴더와 브랜치는 그대로 남는다 (작업 폴더 화면에서 정리).
     pub fn remove_session(&self, id: &str) -> Result<(), SessionError> {
         let mut sessions = self.lock_sessions();

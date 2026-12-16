@@ -217,6 +217,19 @@ impl HookRegistry {
             .map(|t| t.turns.load(Ordering::SeqCst))
     }
 
+    /// 토큰만 확인한다 (상태는 바꾸지 않는다). hook이 아닌 세션 요청(`fit memory propose`)에 쓴다.
+    pub fn check_token(&self, session_id: &str, token: &str) -> Result<(), HookError> {
+        let target = lock(&self.targets)
+            .get(session_id)
+            .cloned()
+            .ok_or(HookError::NotFound)?;
+        if constant_time_eq(target.token.as_bytes(), token.as_bytes()) {
+            Ok(())
+        } else {
+            Err(HookError::Forbidden)
+        }
+    }
+
     pub fn unregister(&self, session_id: &str) {
         lock(&self.targets).remove(session_id);
         let _ = fs::remove_file(self.settings_path(session_id));
@@ -454,6 +467,7 @@ pub const AGY_HOOKS_NAME: &str = "fit";
 
 /// agy hook이 받는 세션 정보 (FIT가 agy를 띄울 때 환경값으로 넣고, agy가 hook 명령에 그대로 물려준다).
 /// 환경값이 없으면(사람이 그 폴더에서 agy를 직접 띄움) hook은 아무것도 하지 않는다 — Orca의 `ORCA_PANE_KEY`와 같은 방식.
+/// 주소·토큰은 claude·codex 세션에도 넣는다: 에이전트가 돌린 `fit memory propose`가 이 세션으로 제안을 보낸다.
 pub const AGY_ENV_URL: &str = "FIT_HOOK_URL";
 pub const AGY_ENV_TOKEN: &str = "FIT_HOOK_TOKEN";
 pub const AGY_ENV_WORKSPACE: &str = "FIT_WORKSPACE";
@@ -1020,6 +1034,40 @@ fn message_text(content: &Value) -> String {
 
 /// `fit.exe hook <주소> <토큰>`: stdin의 hook JSON을 FIT 서버로 보낸다. 실패해도 조용히 넘어간다.
 pub fn forward_hook(url: &str, token: &str, body: &[u8]) -> Result<(), String> {
+    let mut stream = send_post(url, token, body)?;
+    let mut status = [0u8; 12];
+    stream.read_exact(&mut status).map_err(|e| e.to_string())?;
+    if status.starts_with(b"HTTP/1.1 2") {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&status).into_owned())
+    }
+}
+
+/// hook 주소로 JSON을 보내고 답(상태 코드, 본문)을 받는다. `fit memory propose`가 쓴다.
+pub fn post_hook(url: &str, token: &str, body: &[u8]) -> Result<(u16, String), String> {
+    let mut stream = send_post(url, token, body)?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    let unreadable = || "FIT 답을 읽지 못했습니다".to_string();
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(unreadable)?;
+    // FIT의 답(JSON·글)은 늘 길이를 알려 주는 한 덩어리라 `Connection: close`로 끝까지 읽으면 된다.
+    let status = String::from_utf8_lossy(&raw[..end])
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(unreadable)?;
+    Ok((
+        status,
+        String::from_utf8_lossy(&raw[end + 4..]).into_owned(),
+    ))
+}
+
+/// `http://<호스트>/<경로>`로 hook 토큰을 붙인 POST를 보낸다 (응답은 부르는 쪽이 읽는다).
+fn send_post(url: &str, token: &str, body: &[u8]) -> Result<TcpStream, String> {
     let rest = url
         .strip_prefix("http://")
         .ok_or("http:// 주소만 지원합니다")?;
@@ -1045,13 +1093,7 @@ pub fn forward_hook(url: &str, token: &str, body: &[u8]) -> Result<(), String> {
         .write_all(head.as_bytes())
         .and_then(|()| stream.write_all(body))
         .map_err(|e| e.to_string())?;
-    let mut status = [0u8; 12];
-    stream.read_exact(&mut status).map_err(|e| e.to_string())?;
-    if status.starts_with(b"HTTP/1.1 2") {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&status).into_owned())
-    }
+    Ok(stream)
 }
 
 fn abbreviate(text: &str, limit: usize) -> String {

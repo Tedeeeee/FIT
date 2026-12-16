@@ -27,7 +27,7 @@ use super::flow::{
 };
 use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
 use super::journal::{JournalView, ProjectJournal};
-use super::memory::{CardInput, CardSummary, MemoryCard, MemoryError, MemoryStore};
+use super::memory::{CardInput, CardSummary, MemoryCard, MemoryError, MemoryProposal, MemoryStore};
 use super::model::{
     AutonomyLevel, NotificationLevel, SessionSnapshot, SessionStatus, WorkspaceKind,
 };
@@ -249,6 +249,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ws/sessions", get(session_socket))
         .route("/ws/terminals/{id}", get(terminal_socket))
         .route("/api/hooks/{id}", post(receive_hook))
+        .route("/api/hooks/{id}/memory", post(propose_card))
         .route("/api/projects", get(list_projects).post(add_project))
         .route("/api/projects/discover", get(discover_projects))
         .route("/api/projects/create", post(create_project))
@@ -261,6 +262,11 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/projects/{id}/memory/{card}",
             get(get_card).put(update_card).delete(delete_card),
+        )
+        .route("/api/projects/{id}/memory/proposals", get(list_proposals))
+        .route(
+            "/api/projects/{id}/memory/proposals/{proposal}/{action}",
+            post(decide_proposal),
         )
         .route("/api/search", get(search))
         .route("/api/projects/{id}/worktrees", post(create_named_worktree))
@@ -839,6 +845,170 @@ async fn delete_card(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.into_response(),
     }
+}
+
+#[derive(serde::Serialize)]
+struct ProposalList {
+    proposals: Vec<MemoryProposal>,
+}
+
+/// 에이전트가 제안한 카드 목록 (보류 포함, 최근 것부터). 사람이 남기기 전에는 카드가 아니다 (ADR-0008).
+async fn list_proposals(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<ProposalList> {
+    let memory = memory_of(&state, &id)?;
+    Ok(Json(ProposalList {
+        proposals: memory.proposals(&id),
+    }))
+}
+
+/// 사람이 제안을 정한다: `keep`(카드로, 본문에 고친 내용을 줄 수 있다 → 201 카드) ·
+/// `refuse`(지움 → 204) · `defer`(보류 → 200 제안).
+async fn decide_proposal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, proposal, action)): Path<(String, String, String)>,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
+    }
+    let memory = match memory_of(&state, &id) {
+        Ok(memory) => memory,
+        Err(e) => return e.into_response(),
+    };
+    let result = match action.as_str() {
+        "keep" => {
+            // 고친 내용이 없으면 제안 그대로 남긴다.
+            let edited = if body.iter().all(u8::is_ascii_whitespace) {
+                None
+            } else {
+                match serde_json::from_slice::<CardInput>(&body) {
+                    Ok(input) => Some(input),
+                    Err(e) => {
+                        return ApiError(
+                            StatusCode::BAD_REQUEST,
+                            format!("카드 내용을 읽지 못했어요: {e}"),
+                        )
+                        .into_response();
+                    }
+                }
+            };
+            memory
+                .keep_proposal(&id, &proposal, edited)
+                .map(|card| (StatusCode::CREATED, Json(card)).into_response())
+        }
+        "refuse" => memory
+            .refuse_proposal(&id, &proposal)
+            .map(|()| StatusCode::NO_CONTENT.into_response()),
+        "defer" => memory
+            .defer_proposal(&id, &proposal)
+            .map(|p| Json(p).into_response()),
+        other => {
+            return ApiError(
+                StatusCode::NOT_FOUND,
+                format!("알 수 없는 동작이에요: {other} (keep, refuse, defer 중에서)"),
+            )
+            .into_response();
+        }
+    };
+    result.unwrap_or_else(|e| ApiError::from(e).into_response())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProposalReply {
+    id: String,
+    project_id: String,
+    /// 제안한 에이전트가 읽는 글 (`fit memory propose`가 그대로 보여 준다)
+    message: String,
+}
+
+/// 에이전트의 기억 카드 제안 (`fit memory propose` → 세션 hook 주소 + `/memory`).
+/// - hook처럼 세션 토큰을 보고, 브라우저에서 온 요청은 받지 않는다.
+/// - 프로젝트는 에이전트가 고르지 않고 FIT가 그 세션의 프로젝트로 정한다.
+/// - 받으면 세션 기록에 한 줄 남긴다 (화면이 그 소식으로 제안을 다시 읽는다).
+async fn propose_card(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<CardInput>, JsonRejection>,
+) -> Response {
+    if headers.contains_key(header::ORIGIN) {
+        return ApiError(
+            StatusCode::FORBIDDEN,
+            "브라우저에서 보낸 제안은 받지 않아요.".to_string(),
+        )
+        .into_response();
+    }
+    let Some(hooks) = state.hooks.clone() else {
+        return ApiError(
+            StatusCode::NOT_FOUND,
+            "hook 수신이 꺼져 있어요.".to_string(),
+        )
+        .into_response();
+    };
+    let token = headers
+        .get(TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    match hooks.check_token(&id, token) {
+        Ok(()) => {}
+        Err(HookError::NotFound) => {
+            return ApiError(
+                StatusCode::NOT_FOUND,
+                "제안을 받을 세션이 없어요. FIT가 띄운 세션이 끝났을 수 있어요.".to_string(),
+            )
+            .into_response();
+        }
+        Err(HookError::Forbidden) => {
+            return ApiError(
+                StatusCode::FORBIDDEN,
+                "hook 토큰이 맞지 않아요.".to_string(),
+            )
+            .into_response();
+        }
+    }
+    let Json(input) = match body {
+        Ok(input) => input,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
+    let session = match state.manager.get_session(&id) {
+        Ok(session) => session,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
+    let project = match projects_of(&state)
+        .and_then(|p| p.get(session.project_id.as_deref()).map_err(ApiError::from))
+    {
+        Ok((project, _)) => project.id,
+        Err(e) => return e.into_response(),
+    };
+    let memory = match memory_of(&state, &project) {
+        Ok(memory) => memory,
+        Err(e) => return e.into_response(),
+    };
+    let proposal = match memory.propose(&project, input, &id, &session.adapter_id) {
+        Ok(proposal) => proposal,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
+    state.manager.record_memory_proposal(
+        &id,
+        &format!("기억 카드 제안: {} ({})", proposal.title, proposal.id),
+    );
+    let message = format!(
+        "제안했어요 ({}, 프로젝트 {project}). 사람이 남기기를 누르면 기억 카드가 돼요.",
+        proposal.id
+    );
+    (
+        StatusCode::CREATED,
+        Json(ProposalReply {
+            id: proposal.id,
+            project_id: project,
+            message,
+        }),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]

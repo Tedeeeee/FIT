@@ -269,7 +269,7 @@ sequenceDiagram
   - 경로 풀기: 같은 명령 안의 `cd`를 따라가고, `bash -c`·`powershell -Command`·`cmd /c` 안도 본다. `~`·`$HOME`·`$env:USERPROFILE`·`%USERPROFILE%` → 홈, `$TMPDIR`·`$env:TEMP`·`%TEMP%` → 임시 폴더, Windows에서 Git Bash 경로 `/c/…` → `C:/…`, `/tmp` → 임시 폴더. `*` 같은 이름 패턴은 그 앞 폴더까지만 본다. `/dev/null`·`nul`·`$null`은 뺀다. heredoc 본문(`<<EOF` … `EOF`)은 파일에 쓸 글이라 명령으로 보지 않는다.
   - agy가 명령에 실행 폴더(`Cwd`)를 주면 그 기준으로 푼다 (2026-12-16 실측에선 `Cwd` 없이 `CommandLine`만 왔다).
   - 실제 확인(2026-12-16): claude haiku `echo hi > ~/…` → `차단됨`, agy `Set-Content -Path ~/… -Value hi` → `차단됨`, 둘 다 파일 안 생김.
-- 자동 허락(사람 확인 없이 통과)에는 읽기·테스트·빌드 말고 `fit memory read|search`(6-7절)도 있다. 명령의 실행 파일이 **지금 도는 `fit.exe`와 같은 경로**일 때만이다 — 에이전트가 만든 `fit.bat`나 PATH의 다른 `fit`은 사람 확인. PowerShell의 `& "…\fit.exe" memory read …`도 같다.
+- 자동 허락(사람 확인 없이 통과)에는 읽기·테스트·빌드 말고 `fit memory read|search|propose`(6-7절)도 있다. 명령의 실행 파일이 **지금 도는 `fit.exe`와 같은 경로**일 때만이다 — 에이전트가 만든 `fit.bat`나 PATH의 다른 `fit`은 사람 확인. PowerShell의 `& "…\fit.exe" memory read …`도 같다.
 - 한계: 경로는 글자로만 푼다 — 모르는 변수(`$OUT`)·스크립트(`python x.py`)·다운로드(`curl -o`)가 쓰는 파일은 못 본다(그런 명령은 자동 허락이 아니라 사람 확인으로 간다). 입력이 깨졌으면 막지 않는다.
 - hook이 꺼지는 때: FIT 서버 주소는 서버가 요청을 받기 **전에** 정해져(`main.rs prepare` → `set_base_url`) 주소를 모르는 채 세션이 시작될 틈은 없다. 세션의 CLI는 FIT와 함께 꺼지고(`KILL_ON_JOB_CLOSE`) 실행 중인 `fit.exe`는 잠겨 덮어쓸 수 없어, "FIT를 다시 빌드하는 동안 hook이 실패"하는 때도 없다.
 
@@ -305,6 +305,7 @@ sequenceDiagram
           ─▶ 진짜 터미널에서 `agy --model <모델> -i <프롬프트>` (이어 가기: `agy --continue`)
 agy hook (모두 `fit.exe agy-hook <작업 폴더> <주소> <토큰>`, stdin = agy hook 입력)
    SessionStart ─▶ 프로젝트 기억 카드 요약을 injectSteps로 (6-7절)
+   PreToolUse(fit memory propose 한 줄) ─▶ hook이 제안을 대신 보내고 명령은 결과만 보여 주게 overwrite (6-7절, sandbox가 localhost를 막아서)
    PreInvocation(0번째) ─▶ 턴 시작
    PreToolUse ─▶ guard::decide ─▶ allow / deny(+FIT에 차단 기록) / force_ask(+FIT에 확인 필요)
    PostToolUse ─▶ 도구 기록 (실패면 claude의 PostToolUseFailure 모양으로 바꿔 실패 기록)
@@ -355,16 +356,18 @@ agy hook (모두 `fit.exe agy-hook <작업 폴더> <주소> <토큰>`, stdin = a
 - 브라우저 기본 오른쪽 클릭 메뉴(뒤로·새로 고침·인쇄…)는 막는다. 입력칸·터미널·고른 글자 위에서는 복사·붙여넣기 때문에 그대로 둔다.
 - **종료**(세션 화면·결정 카드)는 터미널(그 안의 CLI)만 끈다. 일하는 중이었으면 `종료됨`, 답을 끝내고 기다리던 중이면 상태는 그대로. 세션 줄·결과·작업 폴더·브랜치는 남고, 터미널 세션은 `이어 가기`로 다시 연다. 줄을 지우려면 `목록에서 빼기`, 작업 폴더까지 지우려면 `버리기`. 흐름은 `흐름 종료`
 
-## 6-7. 공용 기억: 기억 카드 · 통합 검색 (M4, [ADR-0007](adr/0007-shared-memory.md))
+## 6-7. 공용 기억: 기억 카드 · 통합 검색 · 에이전트 제안 (M4, [ADR-0007](adr/0007-shared-memory.md), [ADR-0008](adr/0008-memory-proposals.md))
 
 ```
 사람 ─▶ 기억 카드 쓰기 (화면·API) ─▶ <FIT 데이터>\memory\<프로젝트ID>\<카드ID>.md
-세션 시작 ─▶ CLI의 SessionStart hook ─▶ fit memory context ─▶ 카드 요약 목록(3,000자 안)을 한 번 넣음
+세션 시작 ─▶ CLI의 SessionStart hook ─▶ fit memory context ─▶ 카드 요약 목록(3,000자 안) + 제안 방법을 한 번 넣음
 에이전트 ─▶ 필요하면 "<fit.exe>" memory read <카드ID> / memory search <말> (안전장치 자동 허락)
+에이전트 ─▶ "<fit.exe>" memory propose --title … ─▶ 세션 hook 주소 /memory ─▶ …\<프로젝트ID>\proposals\<제안ID>.md
+사람 ─▶ 제안을 남기기(카드가 됨) · 거절(지움) · 나중에(보류)
 사람 ─▶ 통합 검색 /api/search ─▶ 카드·FIT 세션 기록·프로젝트 기록 (BM25 관련도 순)
 ```
 
-**기억 카드** (`control::memory`) — 지금은 사람만 쓴다 (에이전트가 제안하고 사람이 승인하는 것은 4-3에서)
+**기억 카드** (`control::memory`) — 카드는 사람만 쓴다. 에이전트는 제안만 하고, 사람이 남기기를 눌러야 카드가 된다 (아래 "에이전트 제안")
 - 파일 하나 = 카드 하나. 머리말(`---` 사이)에 `title`·`summary`·`tags`·`updated`, 그 아래 본문. 값은 JSON 글자 모양(`"…"`, `[…]`)으로 쓰고, 사람이 따옴표 없이 고쳐 써도(`title: 배포 메모`, `tags: [a, b]`) 읽는다. 머리말 없는 `.md`도 첫 `# 제목` 줄을 제목으로 읽는다. 카드 ID = 파일 이름(영문·숫자·`-`·`_`), FIT가 만들면 `m-` + 16진수 8자리.
 - 저장 전 규칙(`validate`, 400): 제목 필수·한 줄·100자, 요약 300자, 본문 8,000자, 태그 10개(각 30자, 쉼표·대괄호 안 됨). 비밀값 모양(`sk-…`, `ghp_…`·`github_pat_…`, `AKIA…`, `AIza…`, `xox?-…`, `-----BEGIN … PRIVATE KEY-----`)이 제목·요약·태그·본문 어디든 있으면 거절하고, 이유에는 종류만 적는다(값은 되풀이하지 않음).
 - API (모두 없는 프로젝트는 404, 바꾸는 요청은 다른 출처(Origin)면 403)
@@ -374,24 +377,38 @@ agy hook (모두 `fit.exe agy-hook <작업 폴더> <주소> <토큰>`, stdin = a
 - 프로젝트를 목록에서 빼도 카드 파일은 남긴다(사람이 쓴 것). 검색에서만 빠진다.
 
 **세션 시작 때 넣기** — 요약 목록만, 새 대화가 시작될 때 한 번 (매 지시마다 넣지 않아 프롬프트 캐시를 깨지 않는다)
-- 글(`context_text`): `[FIT 프로젝트 기억 — 프로젝트 "fit", 카드 N개]` + 안내 한 줄 + `- <카드ID>: <제목> — <요약> [태그]`(최근에 고친 것부터) + 원문 읽기·찾기 명령(`"<fit.exe 경로, / 구분>" memory read <카드ID> --project <ID>`). 3,000자를 넘는 카드는 빼고 "카드 N개 더 있어요"만. 본문은 넣지 않는다. 카드가 없으면 아무것도 안 넣는다.
+- 글(`context_text`): `[FIT 프로젝트 기억 — 프로젝트 "fit", 카드 N개]` + 안내 한 줄 + `- <카드ID>: <제목> — <요약> [태그]`(최근에 고친 것부터) + 원문 읽기·찾기 명령(`"<fit.exe 경로, / 구분>" memory read <카드ID> --project <ID>`) + 제안 안내(다음 세션도 알아야 할 규칙·함정·결정만, 이번 작업에만 해당하는 것·비밀값은 빼고) + `memory propose` 명령 모양. 3,000자를 넘는 카드는 빼고 "카드 N개 더 있어요"만. 본문은 넣지 않는다. 카드가 없어도 "카드 0개" 머리줄과 제안 안내는 넣는다(약 300자, 읽기·찾기 명령은 뺌).
 - 통로 (터미널 어댑터가 세션의 프로젝트 ID를 hook에 넘긴다. 프로젝트를 안 고른 세션은 목록의 첫 프로젝트)
   - claude: `--settings`의 `SessionStart`(matcher `startup|clear|compact` — 이어 가기는 이미 대화에 들어 있어 뺌) → `fit memory context --project <ID>` → `hookSpecificOutput.additionalContext`.
   - codex: `-c hooks.SessionStart=…` → 같은 명령·같은 답. **실제 codex로는 확인 안 함**(사용자가 안 씀).
   - agy: `.agents/hooks.json`의 `SessionStart` → `fit agy-hook`이 환경값 `FIT_PROJECT`로 → `{ injectSteps: [{ systemMessage: { systemMessage } }] }`.
   - hook 답 JSON은 한글을 `\uXXXX`로 적어 ASCII만 쓴다(읽는 쪽 글자 인코딩과 상관없게). 무엇이 잘못돼도 답 없이 정상 종료(CLI 시작을 막지 않음).
 
-**`fit memory` 명령** (읽기만, 에이전트·사람 둘 다)
+**`fit memory` 명령** (`read`·`search`는 읽기만, 에이전트·사람 둘 다. `propose`는 FIT 세션 안에서만)
 - `fit memory read <카드ID> [--project <ID>]` → `# 제목` / 카드·프로젝트·고친 때 / 태그 / 요약 / 본문.
 - `fit memory search <말…> [--project <ID>]` → 그 프로젝트 카드만, 관련도 순 10개(`- <ID>: <제목> — <글 조각>`).
 - `--project`가 없으면 지금 폴더로 찾는다(`projects::project_of_folder`): FIT 작업 폴더(`<FIT 데이터>\worktrees\<프로젝트ID>\…`)면 그 프로젝트, 프로젝트 폴더 안이면 그 프로젝트(`projects.json`에 적힌 순서로 ID를 다시 붙여 찾음). 못 찾으면 `--project`를 붙이라고 한다(종료 코드 1).
 - FIT 데이터 폴더는 `%LOCALAPPDATA%\FIT`(CLI가 FIT에서 물려받은 환경값).
+
+**에이전트 제안** (4-3, [ADR-0008](adr/0008-memory-proposals.md))
+- `fit memory propose --title <제목> [--summary <요약>] [--tags <a,b>] [--body <본문>]` — 글은 인자로만 받는다(Windows 명령줄은 UTF-16이라 한글이 그대로 온다. PowerShell 5.1 파이프는 한글이 깨져서 안 씀). 프로젝트는 고르지 않는다(`--project`는 무시).
+- 보내는 곳: FIT가 터미널 세션마다 넣는 환경값 `FIT_HOOK_URL`(`http://127.0.0.1:<포트>/api/hooks/<세션ID>`)·`FIT_HOOK_TOKEN` → `POST <FIT_HOOK_URL>/memory`(헤더 `x-fit-hook-token`). 이 환경값은 원래 agy hook용이었고 이제 claude·codex 세션에도 넣는다. 환경값이 없으면(사람이 자기 셸에서 실행) "FIT가 띄운 세션 안에서만…" 안내 후 종료 코드 1.
+- 서버(`propose_card`): 브라우저 출처가 붙은 요청 403, 등록 안 된 세션 404, 토큰이 틀리면 403. 프로젝트는 **그 세션의 프로젝트**로 정한다(몸에 다른 프로젝트를 적어도 무시). 받으면 201 `{ id, projectId, message }`, 세션 기록에 `MemoryProposed` 줄(`기억 카드 제안: <제목> (<제안ID>)`)을 남긴다 — 상태는 그대로, 화면은 이 세션 소식으로 제안이 생긴 걸 안다(WebSocket 모양은 그대로).
+- 규칙(`MemoryStore::propose`, 400 + 에이전트가 읽는 이유): 카드와 같은 길이·비밀값 검사 + 같은 제목(빈칸·대소문자 무시)의 카드나 제안이 있으면 거절(그 ID를 알려 줌) + 세션 하나가 쌓아 둔 제안 5개, 프로젝트에 쌓인 제안(보류 포함) 20개까지.
+- 저장: `<FIT 데이터>\memory\<프로젝트ID>\proposals\p-xxxxxxxx.md` — 카드와 같은 모양 + 머리말 `status`(`PENDING`/`DEFERRED`)·`session`·`agent`(어댑터 ID)·`proposed`. 카드 목록·검색·시작 요약은 이 폴더를 읽지 않는다 → **남기기 전에는 다른 세션에 퍼지지 않는다**.
+- 사람 API (없는 프로젝트 404, 다른 출처 403)
+  - `GET /api/projects/{id}/memory/proposals` → `{ proposals: [{ id, title, summary, tags, body, status, sessionId, agent, proposedAt }] }` (최근 것부터, 보류 포함)
+  - `POST …/memory/proposals/{제안ID}/keep` (몸은 비우거나 `{ title, summary?, tags?, body? }` — 사람이 고친 내용) → 201 + 새 카드(`m-…`), 제안 파일은 지움. 고친 내용이 규칙에 걸리면 400이고 제안은 그대로.
+  - `POST …/refuse` → 204, 지움(이력 안 남김). `POST …/defer` → 200 + 제안(`status: DEFERRED`). 그 밖의 동작은 404.
+- 안전장치: 진짜 `fit.exe`의 `memory propose`도 자동 허락(저장소를 바꾸지 않고 사람이 카드에서 승인하므로). 인자 글에 비밀 파일 이름처럼 보이는 낱말(`server.key`, `config/.env.local` 등)이 따로 있으면 평소처럼 막힌다.
+- **agy는 터미널 sandbox가 localhost를 막는다**(agy 문서: sandbox가 loopback HTTP를 막음. 실제로 `connection timed out`). `BypassSandbox`로 sandbox 밖에서 돌리면 agy가 자기 화면에서 사람에게 따로 묻고 FIT는 그걸 몰라 `작업 중`에 머문다(실제 확인) → 쓰지 않는다. 대신 sandbox 밖에서 도는 `fit agy-hook`(PreToolUse)이 명령 전체가 진짜 `fit.exe`의 `memory propose` 한 줄뿐일 때(`guard::fit_memory_propose_args`) 제안을 **대신 보내고**, `overwrite`로 명령을 `"<fit.exe>" memory propose --reply <16진수>`로 바꾼다. 바뀐 명령은 sandbox 안에서 FIT가 돌려준 결과(종료 코드·글, JSON→UTF-8→16진수)를 그대로 보여 주기만 한다. agy는 "hook이 인자를 바꿨다"는 알림과 함께 결과를 받는다.
 
 **통합 검색** (`control::search`, `GET /api/search?q=…&project=…&kind=CARD,SESSION,JOURNAL&limit=20`)
 - → `{ results: [{ kind, id, projectId, title, snippet, at, score }], terms: [검색어…] }`. `score`는 클수록 관련이 깊다. `terms`는 화면이 글 조각에서 검색어를 표시할 때 쓴다. 검색어가 없으면 400, 모르는 종류면 400.
 - 찾는 대상: 카드(제목 / 요약·태그·본문), FIT 세션 기록(제목 / 지시·최종 답·확인 필요 사유·로그 요약 — 목록에 있는 세션 전부), 프로젝트 기록(`<종류>: <세션 제목>` / 글, `id`는 그 일이 있었던 세션). 터미널 출력·CLI 대화 원문은 찾지 않는다.
 - SQLite FTS5(`trigram`), `bm25(제목 10 : 본문 1)`. 검색어는 공백으로 나눠 **모두** 들어 있어야 한다. 세 글자 이상은 FTS5로(조사가 붙어도: "로그인" → "로그인을"), 두 글자 이하는 `LIKE`로(`%`·`_`는 글자 그대로). 두 글자 이하만 있으면 제목(10)·본문(1)에 든 검색어 수로 줄 세운다. 같으면 최근 것부터. 대소문자는 가리지 않는다.
 - **색인은 메모리에만** 두고, 검색할 때마다 고른 종류의 원본을 다시 읽어 **바뀐 것만** 다시 넣고 사라진 것은 뺀다(`SearchIndex::sync`, 내용 해시 비교). 색인 파일이 없어 원본과 어긋날 일이 없고, 사람이 카드 파일을 직접 고쳐도 다음 검색에 반영된다.
+- 실제 확인 — 에이전트 제안(2026-12-16, 따로 띄운 서버·임시 저장소): claude haiku가 README 규칙을 `& "…/fit.exe" memory propose …`(claude의 PowerShell 도구)로 제안 → 사람 확인 없이 들어옴(한글 그대로, 세션 기록 `MemoryProposed`, `agent: claude-terminal`). API로 남기기 → 카드 `m-…`. 다음 agy hydrogen-low 세션이 시작 요약으로 그 카드 ID·제목을 답하고, 다른 규칙을 제안 → 처음엔 sandbox 때문에 `connection timed out` → hook이 대신 보내게 고친 뒤 사람 확인 없이 `제안했어요 (p-…)`를 답함.
 - 실제 확인(2026-12-16, 따로 띄운 서버·임시 저장소, 카드 본문에만 "확인 단어"): claude haiku는 시작 때 넣은 요약으로 카드 제목·ID를 알고 `"…/fit.exe" memory read m-… --project memrepo`를 스스로 돌려 본문의 단어를 답함 — 안전장치 사람 확인 없음. agy hydrogen-low도 같음(PowerShell `& "…/fit.exe" memory read …`, 한글 안 깨짐). 원본 폴더에서 `fit memory search 마이그레이션`이 `--project` 없이 그 프로젝트 카드를 찾음. `/api/search?q=노을`(두 글자)이 세션 2개 + 카드 1개.
 
 ## 7. 설정 (`fit.toml`)
@@ -441,7 +458,7 @@ src/
     guard.rs              안전장치: 도구 쓰기 직전 규칙 검사 (6-2절)
     rollback.rs           지시 되돌리기: 지시마다 폴더 모습을 git tree로 찍고 파일만 되돌림 (6-2절)
     journal.rs            프로젝트 기록: 막힘·멈춤·실패·되돌리기를 프로젝트마다 모음 (6-2절)
-    memory.rs             기억 카드(마크다운 파일)·세션 시작 때 넣는 글·`fit memory` 명령 (6-7절)
+    memory.rs             기억 카드(마크다운 파일)·에이전트 제안·세션 시작 때 넣는 글·`fit memory` 명령 (6-7절)
     search.rs             통합 검색: SQLite FTS5 trigram + BM25, 메모리 색인을 원본과 맞춤 (6-7절)
     flow.rs               멀티 에이전트 흐름: 계획→검토→Gate 1→작업자→합치기→검토→Gate 2 (6-3절)
     projects.rs           프로젝트(세션을 띄울 저장소) 목록 (6-1절)
