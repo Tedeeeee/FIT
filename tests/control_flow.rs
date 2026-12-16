@@ -1,24 +1,25 @@
 //! 멀티 에이전트 흐름 테스트: 가짜 AI(어댑터)로 계획 → 검토 → Gate 1 → 작업자 → 합치기 → 결과 검토 → Gate 2를 돈다.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use fit::control::adapter::{AdapterRun, AgentAdapter};
 use fit::control::flow::{
-    AgentChoice, ApprovedTask, FlowError, FlowManager, FlowSnapshot, FlowStage, FlowTask,
-    Gate1Decision, Gate2Decision, NewFlow, PLAN_FILE, PlanTask, RetryTask, TaskState, assign_ids,
-    parse_plan,
+    ADVICE_FILE, AdviceAction, AdviceState, AgentChoice, ApprovedTask, FlowError, FlowManager,
+    FlowSnapshot, FlowStage, FlowTask, Gate1Decision, Gate2Decision, LeaderAdvice, NewFlow,
+    PLAN_FILE, PlanTask, RetryTask, TaskState, assign_ids, parse_advice, parse_plan,
 };
 use fit::control::projects::ProjectRegistry;
 use fit::control::session_manager::{SessionManager, noop_broadcaster};
 use fit::control::terminal::TerminalRegistry;
 use fit::control::worktree::{Worktree, WorktreeManager};
 use fit::harness::agent_loop::{AgentLoopResult, LoopStatus};
-use fit::harness::event::{AgentEvent, noop_listener};
+use fit::harness::event::{AgentEvent, AgentEventListener, noop_listener};
 use tempfile::TempDir;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -632,7 +633,7 @@ fn 실패한_작업은_ai와_할_일을_바꿔_그_작업만_다시_할_수_있�
     ));
     let ghost = RetryTask {
         agent: Some(choice("ghost")),
-        detail: None,
+        ..Default::default()
     };
     assert!(matches!(
         flows.retry_task(&id, "t2", ghost),
@@ -642,6 +643,7 @@ fn 실패한_작업은_ai와_할_일을_바꿔_그_작업만_다시_할_수_있�
     let change = RetryTask {
         agent: Some(choice("worker-b")),
         detail: Some("  담기 버튼을 다시 만들기 ".into()),
+        ..Default::default()
     };
     let retried = flows.retry_task(&id, "t2", change).unwrap();
     let again = task(&retried, "t2");
@@ -976,6 +978,336 @@ fn 작업자와_검토_담당은_사람을_기다리지_않고_돌려보낸_명�
     assert_eq!(restored.deferred, gate2.deferred);
 }
 
+// ---- 리더 조언 (5-4) ----
+
+type Answer = dyn Fn(&str, &Path) -> Option<String> + Send + Sync;
+/// 세션 ID → (이벤트 받는 곳, 작업 폴더)
+type LeaderRuns = HashMap<String, (Arc<dyn AgentEventListener>, PathBuf)>;
+
+/// 메시지로 이어서 시킬 수 있는 가짜 리더 (ACP 세션처럼). 계획을 쓰고 기다리다가, 메시지를 받으면
+/// `answer(메시지, 작업 폴더)`가 돌려준 답으로 턴을 하나 더 끝낸다 (`None`이면 답하지 않는다).
+struct MessageLeader {
+    manager: Arc<WorktreeManager>,
+    runs: Mutex<LeaderRuns>,
+    received: Arc<Mutex<Vec<String>>>,
+    answer: Box<Answer>,
+}
+
+impl AgentAdapter for MessageLeader {
+    fn id(&self) -> &str {
+        "leader-ai"
+    }
+    fn display_name(&self) -> &str {
+        "리더"
+    }
+    fn description(&self) -> &str {
+        "테스트용 메시지 리더"
+    }
+    fn accepts_messages(&self) -> bool {
+        true
+    }
+    fn send_message(&self, session_id: &str, text: &str) -> Result<(), String> {
+        self.received.lock().unwrap().push(text.to_string());
+        let (listener, path) = self
+            .runs
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .cloned()
+            .ok_or("세션 없음")?;
+        let Some(reply) = (self.answer)(text, &path) else {
+            return Ok(());
+        };
+        let session = session_id.to_string();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            listener.on_event(&AgentEvent::TurnStarted {
+                session_id: session.clone(),
+                turn_index: 2,
+                timestamp: chrono::Utc::now(),
+            });
+            listener.on_event(&AgentEvent::TurnCompleted {
+                session_id: session,
+                final_message: reply,
+                turn_count: 2,
+                timestamp: chrono::Utc::now(),
+            });
+        });
+        Ok(())
+    }
+    fn execute(&self, run: AdapterRun) -> Result<AgentLoopResult, String> {
+        let wt = self
+            .manager
+            .create_from(&run.session_id, run.base_ref.as_deref())?;
+        write(&wt.path, PLAN_FILE, PLAN);
+        // 지난번 조언이 남아 있어도 FIT가 묻기 전에 지운다.
+        write(
+            &wt.path,
+            ADVICE_FILE,
+            r#"[{"taskId": "t2", "action": "skip", "note": "지난 조언"}]"#,
+        );
+        self.runs.lock().unwrap().insert(
+            run.session_id.clone(),
+            (run.listener.clone(), wt.path.clone()),
+        );
+        run.listener.on_event(&AgentEvent::TurnCompleted {
+            session_id: run.session_id.clone(),
+            final_message: "계획 저장".into(),
+            turn_count: 1,
+            timestamp: chrono::Utc::now(),
+        });
+        while !run.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(AgentLoopResult {
+            status: LoopStatus::Completed,
+            message: "끝".into(),
+            transcript: Vec::new(),
+            turns_used: 1,
+        })
+    }
+}
+
+fn message_leader(
+    fx: &Fixture,
+    received: Arc<Mutex<Vec<String>>>,
+    answer: impl Fn(&str, &Path) -> Option<String> + Send + Sync + 'static,
+) -> Arc<dyn AgentAdapter> {
+    Arc::new(MessageLeader {
+        manager: fx.manager.clone(),
+        runs: Mutex::new(HashMap::new()),
+        received,
+        answer: Box::new(answer),
+    })
+}
+
+fn leader_flow() -> NewFlow {
+    NewFlow {
+        planner: choice("leader-ai"),
+        ..new_flow(None, None)
+    }
+}
+
+#[test]
+fn 작업이_멈추면_리더_조언을_받아_붙이고_사람이_따르면_조언을_넣어_다시_한다() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let fx = Fixture::new();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let stale_removed = Arc::new(AtomicBool::new(false));
+    let removed = stale_removed.clone();
+    let leader = message_leader(&fx, received.clone(), move |_text, wt| {
+        removed.store(!wt.join(ADVICE_FILE).exists(), Ordering::SeqCst);
+        write(
+            wt,
+            ADVICE_FILE,
+            "조언입니다:\n[{\"taskId\": \"t2\", \"action\": \"RETRY\", \"note\": \"src/cart.txt만 고치라고 다시 시키세요\"}]",
+        );
+        Some("t2는 다시 하길 권해요".into())
+    });
+    let tries = Arc::new(AtomicUsize::new(0));
+    let (count, prompts) = (tries.clone(), Arc::new(Mutex::new(Vec::<String>::new())));
+    let seen = prompts.clone();
+    let flaky = fx.agent("flaky-ai", move |run, wt| {
+        seen.lock().unwrap().push(run.prompt.clone());
+        if count.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err("한도 초과".into());
+        }
+        write(&wt.path, "src/cart.txt", "장바구니\n");
+        Ok("다시 해서 됐어요".into())
+    });
+    let (flows, _) = fx.flows(vec![leader, flaky, worker(&fx, "worker-a", true)]);
+    let id = flows.start(leader_flow()).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["worker-a", "flaky-ai"]))
+        .unwrap();
+
+    let advised = wait_for(&flows, &id, |s| {
+        task(s, "t2")
+            .advice
+            .as_ref()
+            .is_some_and(|a| a.state == AdviceState::Ready)
+            && task(s, "t1").state == TaskState::Merged
+    });
+    let advice = task(&advised, "t2").advice.clone().unwrap();
+    assert_eq!(advice.action, Some(AdviceAction::Retry));
+    assert_eq!(advice.note, "src/cart.txt만 고치라고 다시 시키세요");
+    assert_eq!(
+        task(&advised, "t1").advice,
+        None,
+        "잘 끝난 작업으로는 부르지 않는다"
+    );
+    assert_eq!(
+        task(&advised, "t2").state,
+        TaskState::Failed,
+        "조언만 하고 정하지 않는다"
+    );
+    assert!(
+        stale_removed.load(Ordering::SeqCst),
+        "지난 조언 파일은 묻기 전에 지운다"
+    );
+    {
+        let received = received.lock().unwrap();
+        assert_eq!(received.len(), 1, "{received:?}");
+        let asked = &received[0];
+        assert!(!asked.contains('\n'), "한 줄로 보낸다");
+        assert!(!asked.contains(".."), "마침표가 겹치지 않는다: {asked}");
+        for part in [
+            "[t2] 장바구니",
+            "실패: 실패 — 한도 초과",
+            // t1은 이 순간 합쳤을 수도, 아직 일하는 중일 수도 있다.
+            "나머지 작업: [t1] 상품 목록 ",
+            ADVICE_FILE,
+            "retry",
+            "git -C",
+        ] {
+            assert!(asked.contains(part), "{part}: {asked}");
+        }
+    }
+
+    let retried = flows
+        .retry_task(
+            &id,
+            "t2",
+            RetryTask {
+                follow_advice: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(task(&retried, "t2").advice, None, "다시 하면 조언을 지운다");
+    let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+    assert_eq!(task(&gate2, "t2").state, TaskState::Merged);
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains("리더 조언: src/cart.txt만 고치라고 다시 시키세요"),
+        "{}",
+        prompts[1]
+    );
+    assert!(!prompts[0].contains("리더 조언"));
+    assert_eq!(
+        received.lock().unwrap().len(),
+        1,
+        "다시 해서 끝나면 더 묻지 않는다"
+    );
+}
+
+#[test]
+fn 리더가_조언을_남기지_않거나_이어서_시킬_수_없으면_받지_못했다고_남긴다() {
+    let fx = Fixture::new();
+    let broken = fx.agent("broken-ai", |_run, _wt| Err("CLI가 죽었어요".into()));
+
+    // 리더가 답은 했지만 조언 파일을 안 남김.
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let silent = message_leader(&fx, received.clone(), |_text, _wt| Some("음…".into()));
+    let (flows, _) = fx.flows(vec![silent, broken.clone(), worker(&fx, "worker-a", true)]);
+    let id = flows.start(leader_flow()).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["worker-a", "broken-ai"]))
+        .unwrap();
+    let missed = wait_for(&flows, &id, |s| {
+        task(s, "t2")
+            .advice
+            .as_ref()
+            .is_some_and(|a| a.state == AdviceState::Unavailable)
+    });
+    let advice = task(&missed, "t2").advice.clone().unwrap();
+    assert_eq!(advice.action, None);
+    assert!(advice.note.contains("남기지 않았어요"), "{}", advice.note);
+    assert!(matches!(
+        flows.retry_task(&id, "t2", RetryTask { follow_advice: true, ..Default::default() }),
+        Err(FlowError::Conflict(m)) if m.contains("따를 리더 조언")
+    ));
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        received.lock().unwrap().len(),
+        1,
+        "같은 멈춤으로 다시 묻지 않는다"
+    );
+    let skipped = flows.skip_task(&id, "t2").unwrap();
+    assert_eq!(task(&skipped, "t2").advice, None);
+
+    // 이어서 시킬 수 없는 리더(터미널이 닫힘).
+    let fx = Fixture::new();
+    let (flows, _) = fx.flows(vec![planner(&fx), broken, worker(&fx, "worker-a", true)]);
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["worker-a", "broken-ai"]))
+        .unwrap();
+    let closed = wait_for(&flows, &id, |s| task(s, "t2").advice.is_some());
+    let advice = task(&closed, "t2").advice.clone().unwrap();
+    assert_eq!(advice.state, AdviceState::Unavailable);
+    assert!(
+        advice.note.starts_with("리더에게 묻지 못했어요"),
+        "{}",
+        advice.note
+    );
+}
+
+#[test]
+fn 리더에게_묻던_중에_fit를_다시_켜면_조언을_받지_못했다고_남긴다() {
+    let fx = Fixture::new();
+    let dir = fx.store.with_file_name("flows");
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let never = message_leader(&fx, received.clone(), |_text, _wt| None);
+    let broken = fx.agent("broken-ai", |_run, _wt| Err("CLI가 죽었어요".into()));
+    let (flows, sessions) = fx.flows(vec![never, broken, worker(&fx, "worker-a", true)]);
+    flows.restore(dir.clone());
+    let id = flows.start(leader_flow()).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["worker-a", "broken-ai"]))
+        .unwrap();
+    let asking = wait_for(&flows, &id, |s| {
+        task(s, "t2")
+            .advice
+            .as_ref()
+            .is_some_and(|a| a.state == AdviceState::Asking)
+    });
+    assert_eq!(task(&asking, "t2").advice.as_ref().unwrap().note, "");
+
+    let again = restarted(&fx, &sessions);
+    assert_eq!(again.restore(dir), 1);
+    let advice = task(&again.get(&id).unwrap(), "t2").advice.clone().unwrap();
+    assert_eq!(advice.state, AdviceState::Unavailable);
+    assert!(advice.note.contains("FIT가 꺼져서"), "{}", advice.note);
+}
+
+#[test]
+fn 리더_조언_파일은_목록_하나_감싼_모양을_읽고_모르는_동작은_뺀다() {
+    let list = parse_advice(
+        r#"설명
+[{"taskId": "t1", "action": "retry", "note": "  다시  "}, {"taskId": "t2", "action": "다시"}, {"action": "skip"}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        list,
+        vec![LeaderAdvice {
+            task_id: "t1".into(),
+            action: AdviceAction::Retry,
+            note: "다시".into(),
+        }]
+    );
+    let one = parse_advice(r#"{"taskId": "t3", "action": "Wait"}"#).unwrap();
+    assert_eq!(one[0].action, AdviceAction::Wait);
+    assert_eq!(one[0].note, "");
+    let wrapped =
+        parse_advice(r#"{"advice": [{"taskId": "t1", "action": "skip", "note": "빼요"}]}"#)
+            .unwrap();
+    assert_eq!(wrapped[0].action, AdviceAction::Skip);
+    let long = parse_advice(&format!(
+        r#"[{{"taskId": "t1", "action": "retry", "note": "{}"}}]"#,
+        "가".repeat(700)
+    ))
+    .unwrap();
+    assert_eq!(long[0].note.chars().count(), 601, "600자 + …");
+    assert!(parse_advice("조언 없음").is_err());
+    assert!(parse_advice(r#"[{"taskId": "t1", "action": "merge"}]"#).is_err());
+}
+
 #[test]
 fn 계획_파일이_없으면_알리고_gate로_가지_않는다() {
     let fx = Fixture::new();
@@ -1283,6 +1615,7 @@ fn 다시_켜도_작업_중이던_흐름은_합친_작업을_두고_꺼진_작�
         state,
         problem: None,
         attempts: Vec::new(),
+        advice: None,
     };
     let mut working = gate1.clone();
     working.stage = FlowStage::Working;
@@ -1746,6 +2079,8 @@ mod api {
         };
         assert_eq!(stuck["stage"], "WORKING");
         assert_eq!(stuck["tasks"][1]["task"]["id"], "t2");
+        assert_eq!(stuck["tasks"][1]["advice"]["state"], "UNAVAILABLE");
+        assert_eq!(stuck["tasks"][0]["advice"], Value::Null);
         assert!(
             stuck["tasks"][1]["problem"]
                 .as_str()
@@ -1769,6 +2104,13 @@ mod api {
                 Some(json!({ "agent": { "adapterId": "ghost" } })),
                 None,
                 StatusCode::BAD_REQUEST,
+            ),
+            // 따를 리더 조언(다시 하기)이 없다 (이 리더는 이어서 시킬 수 없다).
+            (
+                task_uri("t2", "retry"),
+                Some(json!({ "followAdvice": true })),
+                None,
+                StatusCode::CONFLICT,
             ),
         ] {
             let (status, reply) = call(app.clone(), "POST", &uri, body, origin).await;

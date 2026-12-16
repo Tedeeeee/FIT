@@ -10,6 +10,8 @@
 //! - 작업마다 상태([`TaskState`])가 있다. 실패·충돌한 작업은 그 작업만 멈추고 나머지는 계속한다. 사람이 그 작업만
 //!   다시 하거나([`FlowManager::retry_task`], 지금 오케스트레이션 워크트리 위에서 새 세션) 뺄 수 있다([`FlowManager::skip_task`]).
 //!   모든 작업이 합쳐지거나 빠지면 결과 검토 → Gate 2로 간다.
+//! - 작업이 멈추면(실패·충돌) 리더에게 상황을 보내 조언을 받는다 (5-4). 리더는 `.fit/advice.json`에 다시 하기·빼기·기다리기 중
+//!   하나와 사람에게 할 말을 쓰고, FIT는 그것을 작업에 붙여 보여 주기만 한다 (정하는 것은 사람, [`TaskAdvice`]).
 //! - 세션의 "턴이 끝났다"는 상태가 안 읽음/완료인 것으로 본다. 다시 시킨 뒤에는 끝난 턴 수가 늘어야 끝난 것으로 본다.
 //! - 기준 브랜치(`main` 등)에 합치는 것은 Gate 2에서 사람이 고를 때만 한다.
 //! - 흐름 기록은 바뀔 때마다 `<데이터 폴더>/flows/<흐름 ID>.json`에 남기고, FIT를 다시 켜면 읽어 들인다 ([`FlowManager::restore`]).
@@ -38,6 +40,10 @@ use crate::harness::event::Timestamp;
 
 /// 리더가 계획을 쓰는 파일 (리더 작업 폴더 기준).
 pub const PLAN_FILE: &str = ".fit/plan.json";
+/// 리더가 멈춘 작업에 대한 조언을 쓰는 파일 (리더 작업 폴더 기준, 5-4).
+pub const ADVICE_FILE: &str = ".fit/advice.json";
+/// 리더 조언 글 길이 상한.
+const ADVICE_NOTE_MAX: usize = 600;
 /// 계획을 세우는 세션의 역할 이름. 나중에 진행 관리(Supervisor)까지 맡을 자리라 "리더"라고 부른다.
 const LEADER: &str = "리더";
 /// 계획 파일을 못 읽었을 때 리더에게 다시 쓰라고 하는 횟수.
@@ -176,6 +182,61 @@ pub struct TaskAttempt {
     pub at: Timestamp,
 }
 
+/// 리더 조언을 어디까지 받았는지 (5-4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AdviceState {
+    /// 리더에게 상황을 보내고 답을 기다리는 중
+    Asking,
+    /// 조언을 받았다 (`action`·`note`)
+    Ready,
+    /// 받지 못했다 (이유는 `note`)
+    Unavailable,
+}
+
+/// 리더가 권하는 다음 일. 정하는 것은 사람이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AdviceAction {
+    /// 다시 하기 (지금 오케스트레이션 브랜치 위에서 새 작업자로)
+    Retry,
+    /// 빼고 계속
+    Skip,
+    /// 사람이 직접 보거나 고칠 때까지 두기
+    Wait,
+}
+
+/// 멈춘 작업에 붙인 리더 조언.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskAdvice {
+    pub state: AdviceState,
+    /// 받았을 때만
+    pub action: Option<AdviceAction>,
+    /// 리더가 사람에게 하는 말. 받지 못했으면 그 이유, 묻는 중이면 빈칸.
+    pub note: String,
+    pub at: Timestamp,
+}
+
+impl TaskAdvice {
+    fn unavailable(reason: &str) -> Self {
+        Self {
+            state: AdviceState::Unavailable,
+            action: None,
+            note: reason.to_string(),
+            at: Utc::now(),
+        }
+    }
+}
+
+/// `.fit/advice.json`에서 읽은 조언 하나.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaderAdvice {
+    pub task_id: String,
+    pub action: AdviceAction,
+    pub note: String,
+}
+
 /// 작업자 한 명의 진행.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -197,6 +258,9 @@ pub struct FlowTask {
     /// 다시 하기 전의 시도들 (오래된 것부터)
     #[serde(default)]
     pub attempts: Vec<TaskAttempt>,
+    /// 멈춘 뒤 리더에게 받은 조언 (5-4). 다시 하거나 빼면 지운다.
+    #[serde(default)]
+    pub advice: Option<TaskAdvice>,
 }
 
 /// 작업 다시 하기 요청. 비운 것은 지난번 그대로 쓴다.
@@ -208,6 +272,9 @@ pub struct RetryTask {
     /// 할 일 (`detail`)을 고쳐서 다시 시킬 때
     #[serde(default)]
     pub detail: Option<String>,
+    /// 리더 조언(다시 하기)을 그대로 따른다: 조언 글을 새 작업자 프롬프트에 넣는다. 그런 조언이 없으면 409.
+    #[serde(default)]
+    pub follow_advice: bool,
 }
 
 /// 흐름 상태 (API로 내보내고, 그대로 파일에 남긴다).
@@ -314,6 +381,8 @@ struct FlowState {
     /// 세션 ID → (다시 시킨 때, 그때까지 시작한 턴 수). 새 턴이 시작되면 지운다.
     asked: HashMap<String, (Instant, usize)>,
     plan_retries: u32,
+    /// 지금 리더에게 조언을 묻고 있는 작업 ID들 (한 번에 한 번만 묻는다)
+    advising: Option<Vec<String>>,
     /// 마지막으로 파일에 남긴 상태 (달라졌을 때만 다시 쓴다)
     saved: Option<FlowSnapshot>,
 }
@@ -325,6 +394,7 @@ impl FlowState {
             waiting_turns: HashMap::new(),
             asked: HashMap::new(),
             plan_retries: 0,
+            advising: None,
             saved: None,
         }
     }
@@ -598,6 +668,18 @@ impl FlowManager {
             | FlowStage::Discarded
             | FlowStage::Cancelled => {}
         }
+        // 리더에게 묻던 조언은 리더 터미널이 FIT와 함께 꺼져 받을 수 없다.
+        for task in &mut snapshot.tasks {
+            if task
+                .advice
+                .as_ref()
+                .is_some_and(|a| a.state == AdviceState::Asking)
+            {
+                task.advice = Some(TaskAdvice::unavailable(
+                    "FIT가 꺼져서 리더 조언을 받지 못했어요",
+                ));
+            }
+        }
         // 작업 단계를 지난 옛 기록은 작업마다 상태가 없다 (예전엔 모두 합쳐야 다음 단계로 갔다).
         if matches!(
             snapshot.stage,
@@ -707,6 +789,7 @@ impl FlowManager {
                         changed_files: Vec::new(),
                         problem: None,
                         attempts: Vec::new(),
+                        advice: None,
                     })
                     .collect();
                 let mut started = Vec::new();
@@ -866,6 +949,21 @@ impl FlowManager {
         let flow = self.flow(id)?;
         let mut state = lock(&flow.state);
         let i = open_task(&state.snapshot, task_id, "다시 할", false)?;
+        let advice = match &state.snapshot.tasks[i].advice {
+            Some(TaskAdvice {
+                state: AdviceState::Ready,
+                action: Some(AdviceAction::Retry),
+                note,
+                ..
+            }) if change.follow_advice => Some(note.clone()),
+            _ if change.follow_advice => {
+                return Err(FlowError::Conflict(format!(
+                    "{}에는 따를 리더 조언(다시 하기)이 없어요.",
+                    task_label(&state.snapshot, i)
+                )));
+            }
+            _ => None,
+        };
         if let Some(agent) = &change.agent {
             self.check_agent(&format!("{}번 작업자", i + 1), agent)?;
         }
@@ -910,11 +1008,14 @@ impl FlowManager {
         let agent = change.agent.unwrap_or_else(|| old.agent.clone());
         let mut view = state.snapshot.tasks.clone();
         view[i].task = task.clone();
-        let prompt = format!(
+        let mut prompt = format!(
             "{}\n{}",
             task_prompt(&state.snapshot.goal, &view, i),
             retry_note(&problem, earlier.as_deref())
         );
+        if let Some(note) = advice.filter(|n| !n.trim().is_empty()) {
+            prompt.push_str(&format!("\n리더 조언: {}", note.trim()));
+        }
         let session = self.spawn_session(
             &state.snapshot,
             &agent,
@@ -940,6 +1041,7 @@ impl FlowManager {
         target.changed_files = Vec::new();
         target.state = TaskState::Running;
         target.problem = None;
+        target.advice = None;
         self.collect_deferred(&mut state.snapshot);
         state.snapshot.attention = stopped_problems(&state.snapshot);
         state.snapshot.updated_at = Utc::now();
@@ -971,6 +1073,7 @@ impl FlowManager {
                 let _ = self.sessions.cancel_session(session);
             }
             task.state = TaskState::Skipped;
+            task.advice = None;
             if j != i {
                 task.problem = Some(format!(
                     "먼저 끝나야 할 작업({skipped_id})을 빼서 같이 뺐어요"
@@ -1193,12 +1296,113 @@ impl FlowManager {
             self.collect_deferred(&mut state.snapshot);
         }
         self.start_ready_tasks(state);
+        let leader = self.step_advice(state);
         let mut problems = asking;
         problems.extend(stopped_problems(&state.snapshot));
+        problems.extend(leader);
         state.snapshot.attention = (!problems.is_empty()).then(|| problems.join(" / "));
         if state.snapshot.tasks.iter().all(|t| t.state.is_settled()) {
             self.finish_work(state);
         }
+    }
+
+    /// 멈춘 작업(실패·충돌)이 생기면 리더에게 상황을 보내 조언을 받는다 (5-4, ADR-0009 결정 5).
+    /// - 한 번에 한 번만 묻는다. 묻는 동안 새로 멈춘 작업은 다음 차례에 묻는다. 잘 끝난 작업으로는 부르지 않는다.
+    /// - 리더는 자기 작업 폴더의 `.fit/advice.json`에 쓰고, FIT는 리더 턴이 끝나면 읽어 작업에 붙인다. 정하는 것은 사람이다.
+    /// - 사람이 리더 터미널을 쓰는 중(작업 중·확인 필요)이면 끝날 때까지 기다렸다가 묻는다.
+    /// - 묻는 동안 리더가 사람 확인을 기다리면 그 한 줄을 돌려준다 (흐름 `attention`에 붙인다).
+    fn step_advice(&self, state: &mut FlowState) -> Option<String> {
+        let leader = state.snapshot.planner_session.clone()?;
+        if let Some(asked) = state.advising.clone() {
+            let outcome = match self.turn_result(state, &leader) {
+                Turn::Running(snapshot) => {
+                    if !self.unheard(state, &snapshot) {
+                        return (snapshot.status == SessionStatus::NeedsReview).then(|| {
+                            format!(
+                                "리더(멈춘 작업 조언 중)가 확인을 기다려요: {}",
+                                snapshot.attention_reason.unwrap_or_default()
+                            )
+                        });
+                    }
+                    Err("리더가 FIT가 보낸 상황을 받지 못한 것 같아요 (리더 터미널에 다른 창이 떠 있을 수 있어요)".to_string())
+                }
+                Turn::Done(_) => self.read_advice(&state.snapshot, &leader),
+                Turn::Broken(reason) => Err(format!("리더 세션이 멈췄어요: {reason}")),
+            };
+            state.advising = None;
+            state.asked.remove(&leader);
+            state.waiting_turns.remove(&leader);
+            apply_advice(&mut state.snapshot, &asked, outcome);
+            return None;
+        }
+        let stopped: Vec<usize> = (0..state.snapshot.tasks.len())
+            .filter(|&i| {
+                let task = &state.snapshot.tasks[i];
+                matches!(task.state, TaskState::Failed | TaskState::Conflict)
+                    && task.advice.is_none()
+            })
+            .collect();
+        if stopped.is_empty() {
+            return None;
+        }
+        let unavailable = |state: &mut FlowState, reason: &str| {
+            for &i in &stopped {
+                state.snapshot.tasks[i].advice = Some(TaskAdvice::unavailable(reason));
+            }
+        };
+        match self.sessions.get_session(&leader).map(|s| s.status) {
+            Ok(SessionStatus::Unread | SessionStatus::Done) => {}
+            Ok(SessionStatus::Working | SessionStatus::NeedsReview) => return None,
+            Ok(SessionStatus::Failed | SessionStatus::Cancelled) | Err(_) => {
+                unavailable(
+                    state,
+                    "리더 세션이 닫혀 있어 조언을 받지 못했어요 (FIT를 다시 켜면 닫혀요)",
+                );
+                return None;
+            }
+        }
+        // 지난 조언 파일은 지운다 (이번 답과 섞이지 않게).
+        if let Ok(path) = self.advice_path(&state.snapshot, &leader) {
+            let _ = fs::remove_file(path);
+        }
+        let integration = self
+            .manager(&state.snapshot)
+            .ok()
+            .and_then(|manager| integration_worktree(&manager, &state.snapshot).ok());
+        let prompt = advice_prompt(&state.snapshot, &stopped, integration.as_ref());
+        match self.ask_again(state, &leader, &prompt) {
+            Ok(()) => {
+                let now = Utc::now();
+                for &i in &stopped {
+                    state.snapshot.tasks[i].advice = Some(TaskAdvice {
+                        state: AdviceState::Asking,
+                        action: None,
+                        note: String::new(),
+                        at: now,
+                    });
+                }
+                state.advising = Some(
+                    stopped
+                        .iter()
+                        .map(|&i| state.snapshot.tasks[i].task.id.clone())
+                        .collect(),
+                );
+            }
+            Err(e) => unavailable(state, &format!("리더에게 묻지 못했어요: {}", e.message())),
+        }
+        None
+    }
+
+    fn advice_path(&self, flow: &FlowSnapshot, leader: &str) -> Result<PathBuf, String> {
+        let manager = self.manager(flow).map_err(|e| e.message().to_string())?;
+        Ok(manager.open(leader)?.path.join(ADVICE_FILE))
+    }
+
+    fn read_advice(&self, flow: &FlowSnapshot, leader: &str) -> Result<Vec<LeaderAdvice>, String> {
+        let path = self.advice_path(flow, leader)?;
+        let text = fs::read_to_string(&path)
+            .map_err(|_| format!("리더가 {ADVICE_FILE}을 남기지 않았어요"))?;
+        parse_advice(&text).map_err(|e| format!("리더의 {ADVICE_FILE}을 읽지 못했어요: {e}"))
     }
 
     /// 기다리던 작업 중 먼저 끝나야 할 작업이 모두 합쳐진 것을 시작한다.
@@ -1832,6 +2036,90 @@ fn open_task(
     }
 }
 
+/// 리더에게 물었던 작업들에 답을 붙인다. 그사이 사람이 다시 하거나 뺀 작업(더는 묻는 중이 아님)은 건드리지 않는다.
+fn apply_advice(
+    flow: &mut FlowSnapshot,
+    asked: &[String],
+    outcome: Result<Vec<LeaderAdvice>, String>,
+) {
+    for task in &mut flow.tasks {
+        let asking = task
+            .advice
+            .as_ref()
+            .is_some_and(|a| a.state == AdviceState::Asking);
+        if !asking || !asked.contains(&task.task.id) {
+            continue;
+        }
+        task.advice = Some(match &outcome {
+            Ok(list) => match list.iter().find(|a| a.task_id == task.task.id) {
+                Some(advice) => TaskAdvice {
+                    state: AdviceState::Ready,
+                    action: Some(advice.action),
+                    note: advice.note.clone(),
+                    at: Utc::now(),
+                },
+                None => TaskAdvice::unavailable("리더가 이 작업에 대한 조언을 남기지 않았어요"),
+            },
+            Err(reason) => TaskAdvice::unavailable(reason),
+        });
+    }
+}
+
+/// 리더의 `.fit/advice.json`을 읽는다. 목록(`[{taskId, action, note}]`), 하나(`{taskId, …}`),
+/// `{"advice": [...]}` 모두 받는다. 앞뒤 설명은 건너뛰고, `action`(retry·skip·wait, 대소문자 무관)이 다른 항목은 뺀다.
+pub fn parse_advice(text: &str) -> Result<Vec<LeaderAdvice>, String> {
+    let start = text.find(['[', '{']).ok_or("JSON이 없습니다")?;
+    let end = text.rfind([']', '}']).ok_or("JSON이 끝나지 않았습니다")?;
+    if end < start {
+        return Err("JSON이 끝나지 않았습니다".to_string());
+    }
+    let value: Value =
+        serde_json::from_str(&text[start..=end]).map_err(|e| format!("JSON 오류: {e}"))?;
+    let items = match value {
+        Value::Array(items) => items,
+        Value::Object(ref map) => match map.get("advice") {
+            Some(Value::Array(items)) => items.clone(),
+            _ => vec![value],
+        },
+        _ => Vec::new(),
+    };
+    let advice: Vec<LeaderAdvice> = items
+        .iter()
+        .filter_map(|item| {
+            let task_id = item["taskId"].as_str()?.trim().to_string();
+            let action = match item["action"]
+                .as_str()?
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "retry" => AdviceAction::Retry,
+                "skip" => AdviceAction::Skip,
+                "wait" => AdviceAction::Wait,
+                _ => return None,
+            };
+            let note = item["note"].as_str().unwrap_or_default().trim();
+            let note = if note.chars().count() > ADVICE_NOTE_MAX {
+                format!(
+                    "{}…",
+                    note.chars().take(ADVICE_NOTE_MAX).collect::<String>()
+                )
+            } else {
+                note.to_string()
+            };
+            (!task_id.is_empty()).then_some(LeaderAdvice {
+                task_id,
+                action,
+                note,
+            })
+        })
+        .collect();
+    if advice.is_empty() {
+        return Err("taskId와 action(retry·skip·wait)이 있는 조언이 없습니다".to_string());
+    }
+    Ok(advice)
+}
+
 /// 화면·알림에서 작업을 부르는 이름: `작업 N (제목)`.
 fn task_label(flow: &FlowSnapshot, i: usize) -> String {
     format!("작업 {} ({})", i + 1, flow.tasks[i].task.title)
@@ -2098,6 +2386,93 @@ pub fn result_review_prompt(flow: &FlowSnapshot) -> String {
 
 /// 결과 검토 프롬프트에 넣는 미룬 명령 수 상한.
 const REVIEW_DEFERRED_MAX: usize = 10;
+
+/// 작업이 멈췄을 때 리더에게 보내는 상황 (5-4). 리더 터미널에는 한 줄로 들어간다 ([`FlowManager::ask_again`]).
+pub fn advice_prompt(
+    flow: &FlowSnapshot,
+    stopped: &[usize],
+    integration: Option<&Worktree>,
+) -> String {
+    // 뒤에 ". "로 이어 붙이므로 끝의 마침표는 뗀다 ("고쳤어요.." 방지).
+    let sentence = |text: &str| one_line(text, 300).trim_end_matches('.').to_string();
+    let stopped_lines: Vec<String> = stopped
+        .iter()
+        .map(|&i| {
+            let task = &flow.tasks[i];
+            let kind = if task.state == TaskState::Conflict {
+                "충돌"
+            } else {
+                "실패"
+            };
+            let model = task
+                .agent
+                .model
+                .as_deref()
+                .map(|m| format!(" {m}"))
+                .unwrap_or_default();
+            let mut line = format!(
+                "[{}] {} (담당 {}, AI {}{model}) — {kind}: {}",
+                task.task.id,
+                task.task.title,
+                task.task.role,
+                task.agent.adapter_id,
+                sentence(task.problem.as_deref().unwrap_or("멈췄어요"))
+            );
+            if let Some(summary) = task.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                line.push_str(&format!(". 작업자의 마지막 답: {}", sentence(summary)));
+            }
+            if !task.attempts.is_empty() {
+                line.push_str(&format!(". 이미 {}번 다시 했어요", task.attempts.len()));
+            }
+            if let Some(session) = &task.session_id {
+                line.push_str(&format!(". 작업 브랜치: fit/{session}"));
+            }
+            line
+        })
+        .collect();
+    let others: Vec<String> = flow
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !stopped.contains(i))
+        .map(|(_, t)| {
+            let state = match t.state {
+                TaskState::Waiting => "기다리는 중",
+                TaskState::Running => "일하는 중",
+                TaskState::Merged => "합침",
+                TaskState::Failed | TaskState::Conflict => "멈춤",
+                TaskState::Skipped => "뺌",
+            };
+            format!("[{}] {} {state}", t.task.id, t.task.title)
+        })
+        .collect();
+    let integration = integration
+        .map(|w| {
+            format!(
+                "지금까지 합친 결과는 오케스트레이션 워크트리 {} (브랜치 {})에 있어요. 보려면 cd 대신 `git -C \"<폴더>\" log --oneline`처럼 git -C를 쓰세요.\n",
+                w.path.display(),
+                w.branch
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "FIT: 오케스트레이션 작업이 멈췄어요. 리더로서 사람에게 조언만 해 주세요 — 코드는 고치지 말고, 정하는 것은 사람이에요.\n\
+         목표: {}\n\
+         멈춘 작업: {}\n\
+         나머지 작업: {}\n\
+         {integration}\
+         멈춘 작업마다 retry(다시 하기: 지금까지 합친 결과 위에서 새 작업자가 처음부터), skip(빼고 계속: 이 작업을 기다리던 작업도 같이 빠져요), wait(사람이 직접 보거나 고칠 때까지 두기) 중 하나를 골라, 이 작업 폴더의 {ADVICE_FILE}에 이 JSON 모양으로 저장하세요: \
+         [{{\"taskId\": \"t1\", \"action\": \"retry\", \"note\": \"사람에게 할 말 한두 문장 (다시 하면 작업자에게 무엇을 다르게 시킬지)\"}}]\n\
+         저장했으면 한두 문장으로 답하세요.",
+        flow.goal,
+        stopped_lines.join(" / "),
+        if others.is_empty() {
+            "없음".to_string()
+        } else {
+            others.join(", ")
+        }
+    )
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
