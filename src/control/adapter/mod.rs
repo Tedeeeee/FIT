@@ -45,6 +45,8 @@ pub struct AdapterRun {
     pub conversation_id: Option<String>,
     /// 어댑터가 실제로 일할 곳을 정하면 알린다 (세션 정보에 남긴다).
     pub on_workspace: Arc<dyn Fn(WorkspaceInfo) + Send + Sync>,
+    /// 사람을 기다리지 않는 세션: 안전장치가 사람 확인 명령·질문을 돌려보내게 hook을 건다 (터미널 어댑터만).
+    pub no_wait: bool,
 }
 
 /// 세션이 실제로 일하는 곳.

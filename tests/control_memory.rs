@@ -727,6 +727,7 @@ fn 세션을_시작하면_그_프로젝트_카드_요약만_글자_예산_안에
         "t",
         Path::new("C:/wt"),
         Some("repo"),
+        false,
     );
     let start = &settings["hooks"]["SessionStart"][0];
     assert_eq!(
@@ -739,7 +740,14 @@ fn 세션을_시작하면_그_프로젝트_카드_요약만_글자_예산_안에
         start["hooks"][0]["args"],
         json!(["memory", "context", "--project", "repo"])
     );
-    let without = claude_hook_settings(exe, "http://h/api/hooks/s1", "t", Path::new("C:/wt"), None);
+    let without = claude_hook_settings(
+        exe,
+        "http://h/api/hooks/s1",
+        "t",
+        Path::new("C:/wt"),
+        None,
+        false,
+    );
     assert!(without["hooks"].get("SessionStart").is_none());
     let codex = codex_hook_args(
         exe,
@@ -747,6 +755,7 @@ fn 세션을_시작하면_그_프로젝트_카드_요약만_글자_예산_안에
         "t",
         Path::new("C:/wt"),
         Some("repo"),
+        false,
     );
     let start = codex
         .iter()

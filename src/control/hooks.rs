@@ -376,12 +376,13 @@ impl HookRegistry {
         fit_exe: &Path,
         worktree: &Path,
         project: Option<&str>,
+        no_wait: bool,
     ) -> Result<Option<PathBuf>, String> {
         let Some(base_url) = self.base_url() else {
             return Ok(None);
         };
         let url = format!("{base_url}/api/hooks/{session_id}");
-        let settings = claude_hook_settings(fit_exe, &url, token, worktree, project);
+        let settings = claude_hook_settings(fit_exe, &url, token, worktree, project, no_wait);
         fs::create_dir_all(&self.settings_dir)
             .map_err(|e| format!("hook 설정 폴더를 만들지 못했습니다: {e}"))?;
         let path = self.settings_path(session_id);
@@ -399,17 +400,26 @@ impl HookRegistry {
 
 /// FIT가 claude에 넣는 hook 설정. 모든 hook은 셸 없이 `fit.exe hook <주소> <토큰>`을 실행한다.
 /// - 상태 읽기 hook(`fit hook`)과 안전장치 hook(`fit guard`, [`crate::control::guard`])을 함께 넣는다.
+/// - `no_wait`(사람을 기다리지 않는 세션): 안전장치에 `--no-wait`를 붙이고, 선택지 질문과 claude 스스로의
+///   허락 요청(`PermissionRequest`)도 안전장치가 받아 돌려보낸다 (사람 확인 대신 "미룬 명령").
 pub fn claude_hook_settings(
     fit_exe: &Path,
     url: &str,
     token: &str,
     worktree: &Path,
     project: Option<&str>,
+    no_wait: bool,
 ) -> Value {
+    let worktree = worktree.to_string_lossy();
+    let mut guard_args: Vec<&str> = vec!["guard"];
+    if no_wait {
+        guard_args.push(NO_WAIT_FLAG);
+    }
+    guard_args.extend([worktree.as_ref(), url, token]);
     let guard = json!([{
         "type": "command",
         "command": fit_exe.to_string_lossy(),
-        "args": ["guard", worktree.to_string_lossy(), url, token],
+        "args": guard_args,
         "timeout": HOOK_TIMEOUT_SECS,
     }]);
     let handler = json!([{
@@ -431,10 +441,14 @@ pub fn claude_hook_settings(
     ] {
         hooks.insert(event.to_string(), all.clone());
     }
+    let ask = if no_wait { &guard } else { &handler };
+    if no_wait {
+        hooks.insert("PermissionRequest".to_string(), json!([{ "hooks": guard }]));
+    }
     hooks.insert(
         "PreToolUse".to_string(),
         json!([
-            { "matcher": "AskUserQuestion", "hooks": handler },
+            { "matcher": "AskUserQuestion", "hooks": ask },
             { "matcher": GUARDED_TOOLS, "hooks": guard },
         ]),
     );
@@ -473,6 +487,10 @@ pub const AGY_ENV_TOKEN: &str = "FIT_HOOK_TOKEN";
 pub const AGY_ENV_WORKSPACE: &str = "FIT_WORKSPACE";
 /// 세션의 프로젝트 ID. agy 세션 시작 hook이 이 프로젝트의 기억 카드 요약을 넣는다.
 pub const AGY_ENV_PROJECT: &str = "FIT_PROJECT";
+/// 사람을 기다리지 않는 agy 세션이면 `1`. agy hook 파일은 폴더마다 하나라 세션별 표시는 환경값으로 넘긴다.
+pub const AGY_ENV_NO_WAIT: &str = "FIT_NO_WAIT";
+/// `fit guard`에 붙이는 "사람을 기다리지 않는 세션" 표시 (claude·codex).
+pub const NO_WAIT_FLAG: &str = "--no-wait";
 
 /// FIT가 agy 작업 폴더의 `.agents/hooks.json`에 넣는 hook 묶음 (사용자 전체 설정은 건드리지 않는다).
 /// - 모든 hook은 `fit.exe agy-hook`을 실행한다: 안전장치 판단 + FIT에 상태 전달. 세션 정보는 환경값([`AGY_ENV_URL`] 등).
@@ -646,11 +664,17 @@ pub fn codex_hook_args(
     token: &str,
     worktree: &Path,
     project: Option<&str>,
+    no_wait: bool,
 ) -> Vec<String> {
     let exe = fit_exe.to_string_lossy();
     let worktree = worktree.to_string_lossy();
     let hook = shell_command(&[&exe, "hook", url, token]);
-    let guard = shell_command(&[&exe, "guard", "--codex", &worktree, url, token]);
+    let mut guard_parts: Vec<&str> = vec![&exe, "guard", "--codex"];
+    if no_wait {
+        guard_parts.push(NO_WAIT_FLAG);
+    }
+    guard_parts.extend([worktree.as_ref(), url, token]);
+    let guard = shell_command(&guard_parts);
     let handler = |command: &str, matcher: Option<&str>| {
         let matcher = matcher
             .map(|m| format!("matcher={},", toml_string(m)))
@@ -727,6 +751,9 @@ pub const GUARDED_TOOLS: &str = "Write|Edit|MultiEdit|NotebookEdit|Read|Bash|Glo
 
 /// 안전장치가 막은 일을 FIT에 알릴 때 쓰는 hook 이름 (claude가 아니라 `fit guard`가 보낸다).
 pub const GUARD_BLOCKED_EVENT: &str = "FitGuardBlocked";
+/// 사람을 기다리지 않는 세션에서 사람 확인 명령·질문을 돌려보냈다고 FIT에 알릴 때 쓰는 hook 이름.
+/// 막은 것이 아니라서 되풀이 막힘([`REPEATED_BLOCK_LIMIT`])으로 세지 않는다.
+pub const GUARD_DEFERRED_EVENT: &str = "FitGuardDeferred";
 /// 안전장치가 막은 도구 기록(`ToolExecuted::output`)의 머리글. 뒤에 막은 이유가 붙는다.
 pub const BLOCKED_PREFIX: &str = "차단됨 — ";
 /// 한 지시(프롬프트 하나) 안에서 안전장치가 이만큼 막으면 `확인 필요`로 올린다.
@@ -814,6 +841,13 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
             true,
             None,
         )),
+        GUARD_DEFERRED_EVENT => Some(AgentEvent::ToolDeferred {
+            session_id: session_id.clone(),
+            tool_name: tool.to_string(),
+            detail: deferred_detail(tool, input),
+            reason: guard_reason(payload).to_string(),
+            timestamp,
+        }),
         // 종료 코드가 0이어도(`cargo test | tail`) 출력에 실패가 보이면 테스트 실패로 본다.
         "PostToolUse" => {
             let test = test_run(true);
@@ -872,6 +906,30 @@ fn question_text(input: &Value) -> Option<&str> {
         .as_str()
         .or_else(|| input["question"].as_str())
 }
+
+/// 돌려보낸 호출을 사람이 나중에 볼 글: 질문이면 질문, 명령이면 명령 전체(줄은 이어 붙임, 길면 줄임).
+fn deferred_detail(tool: &str, input: &Value) -> String {
+    if tool == "AskUserQuestion" {
+        return question_text(input)
+            .unwrap_or("에이전트가 선택지를 물어보려 했어요")
+            .to_string();
+    }
+    match input["command"].as_str() {
+        Some(command) => abbreviate(
+            &command
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ⏎ "),
+            DEFERRED_DETAIL_LIMIT,
+        ),
+        None => tool_brief(input),
+    }
+}
+
+/// 미룬 명령 글 길이 상한.
+const DEFERRED_DETAIL_LIMIT: usize = 400;
 
 /// 도구 입력에서 사람이 알아볼 한 줄 (명령, 파일 경로, 검색어 등).
 fn tool_brief(input: &Value) -> String {

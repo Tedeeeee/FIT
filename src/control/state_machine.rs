@@ -15,7 +15,8 @@ pub fn transition_on_event(current: SessionStatus, event: &AgentEvent) -> Sessio
         | AgentEvent::TurnRetried { .. }
         | AgentEvent::ToolRequested { .. }
         | AgentEvent::ToolBlocked { .. }
-        | AgentEvent::ToolExecuted { .. } => SessionStatus::Working,
+        | AgentEvent::ToolExecuted { .. }
+        | AgentEvent::ToolDeferred { .. } => SessionStatus::Working,
         AgentEvent::NeedsUserInput { .. } => SessionStatus::NeedsReview,
         AgentEvent::TurnCompleted { .. } => SessionStatus::Unread,
         AgentEvent::TurnFailed { .. } => SessionStatus::Failed,

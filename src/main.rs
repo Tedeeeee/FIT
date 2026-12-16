@@ -144,10 +144,10 @@ fn run_hook(args: &[String]) {
 /// - 그 밖의 hook은 `{}`로 답하고, FIT에 필요한 것만 claude 모양으로 바꿔 보낸다.
 /// - 입력을 못 읽으면 `{}` (agy는 hook 오류면 그냥 진행한다).
 fn run_agy_hook(args: &[String]) {
-    use fit::control::guard::GuardDecision;
+    use fit::control::guard::{GuardDecision, no_wait_reply};
     use fit::control::hooks::{
-        AGY_ENV_PROJECT, AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE, GUARD_BLOCKED_EVENT,
-        agy_to_claude, forward_hook,
+        AGY_ENV_NO_WAIT, AGY_ENV_PROJECT, AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE,
+        GUARD_BLOCKED_EVENT, GUARD_DEFERRED_EVENT, agy_to_claude, forward_hook,
     };
     use std::io::Read;
     let mut body = Vec::new();
@@ -230,6 +230,13 @@ fn run_agy_hook(args: &[String]) {
             claude["fit_reason"] = reason.into();
             forward(&claude);
         }
+        // 사람을 기다리지 않는 세션(오케스트레이션 작업자·검토 담당): 묻지 않고 돌려보내고 미룬 명령으로 남긴다.
+        GuardDecision::Ask(reason) if from_env(AGY_ENV_NO_WAIT).is_some() => {
+            reply("deny", &no_wait_reply(&reason));
+            claude["hook_event_name"] = GUARD_DEFERRED_EVENT.into();
+            claude["fit_reason"] = reason.into();
+            forward(&claude);
+        }
         GuardDecision::Ask(reason) => {
             reply("force_ask", &reason);
             claude["hook_event_name"] = "PermissionRequest".into();
@@ -275,14 +282,23 @@ fn fit_exe_path() -> PathBuf {
 }
 
 /// claude PreToolUse hook: 안전장치 규칙에 걸리면 거절 JSON을 stdout에 쓰고 FIT에 알린다.
-/// 인자: `<작업 폴더> [<hook 주소> <토큰>]`. 입력을 못 읽으면 막지 않는다(아무것도 안 씀).
+/// 인자: `[--codex] [--no-wait] <작업 폴더> [<hook 주소> <토큰>]`. 입력을 못 읽으면 막지 않는다(아무것도 안 씀).
+/// - `--no-wait`(사람을 기다리지 않는 세션): 사람 확인 명령·선택지 질문·claude의 허락 요청을 돌려보내고
+///   FIT에 "미룬 명령"으로 알린다 (되풀이 막힘으로 세지 않는다).
 fn run_guard(args: &[String]) {
+    use fit::control::guard::{GuardDecision, NO_WAIT_QUESTION, no_wait_reply};
+    use fit::control::hooks::{GUARD_BLOCKED_EVENT, GUARD_DEFERRED_EVENT, NO_WAIT_FLAG};
     use std::io::Read;
     // codex는 PreToolUse의 "ask"를 받지 않아, 사람 확인이 필요하면 거절하고 사람에게 물어보라고 한다.
-    let (codex, args) = match args.first().map(String::as_str) {
-        Some("--codex") => (true, &args[1..]),
-        _ => (false, args),
-    };
+    let (mut codex, mut no_wait, mut args) = (false, false, args);
+    while let Some(flag) = args.first().map(String::as_str) {
+        match flag {
+            "--codex" => codex = true,
+            NO_WAIT_FLAG => no_wait = true,
+            _ => break,
+        }
+        args = &args[1..];
+    }
     let Some(worktree) = args.first() else {
         return;
     };
@@ -293,11 +309,58 @@ fn run_guard(args: &[String]) {
     let Ok(mut payload) = serde_json::from_slice::<serde_json::Value>(&body) else {
         return;
     };
-    use fit::control::guard::GuardDecision;
+    let tell_fit = |payload: &mut serde_json::Value, event: &str, reason: &str| {
+        if let (Some(url), Some(token)) = (args.get(1), args.get(2)) {
+            payload["hook_event_name"] = event.into();
+            payload["fit_reason"] = reason.into();
+            let _ = fit::control::hooks::forward_hook(url, token, payload.to_string().as_bytes());
+        }
+    };
+    if no_wait && payload["hook_event_name"] == "PermissionRequest" {
+        // claude가 스스로 허락을 물었다 (안전장치의 사람 확인과 별개). 사람 대신 거절하고 미룬 명령으로 남긴다.
+        let reason = "CLI가 사람에게 허락을 물었어요";
+        let decision = serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": { "behavior": "deny", "message": no_wait_reply(reason) },
+            }
+        });
+        println!("{decision}");
+        tell_fit(&mut payload, GUARD_DEFERRED_EVENT, reason);
+        return;
+    }
+    if no_wait && payload["tool_name"] == "AskUserQuestion" {
+        let decision = serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": NO_WAIT_QUESTION,
+            }
+        });
+        println!("{decision}");
+        tell_fit(
+            &mut payload,
+            GUARD_DEFERRED_EVENT,
+            "사람에게 물어보려 했어요",
+        );
+        return;
+    }
     let (kind, reason) = match fit::control::guard::decide(&payload, std::path::Path::new(worktree))
     {
         GuardDecision::Pass => return,
         GuardDecision::Block(reason) => ("deny", reason),
+        GuardDecision::Ask(reason) if no_wait => {
+            let decision = serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": no_wait_reply(&reason),
+                }
+            });
+            println!("{decision}");
+            tell_fit(&mut payload, GUARD_DEFERRED_EVENT, &reason);
+            return;
+        }
         GuardDecision::Ask(reason) if codex => (
             "deny",
             format!(
@@ -325,11 +388,7 @@ fn run_guard(args: &[String]) {
         }
     });
     println!("{decision}");
-    if let (Some(url), Some(token)) = (args.get(1), args.get(2)) {
-        payload["hook_event_name"] = fit::control::hooks::GUARD_BLOCKED_EVENT.into();
-        payload["fit_reason"] = reason.into();
-        let _ = fit::control::hooks::forward_hook(url, token, payload.to_string().as_bytes());
-    }
+    tell_fit(&mut payload, GUARD_BLOCKED_EVENT, &reason);
 }
 
 async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {

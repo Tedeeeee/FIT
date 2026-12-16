@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use super::adapter::{AdapterRun, AgentAdapter, WorkspaceInfo};
 use super::journal::{self, JournalKind, ProjectJournal};
 use super::model::{
-    AutonomyLevel, NotificationLevel, SessionLogEntry, SessionSnapshot, SessionStatus, TestRecord,
-    TestReport, WorkspaceKind,
+    AutonomyLevel, DeferredCall, NotificationLevel, SessionLogEntry, SessionSnapshot,
+    SessionStatus, TestRecord, TestReport, WorkspaceKind,
 };
 use super::state_machine;
 use crate::harness::agent_loop::{AgentLoopResult, LoopStatus};
@@ -84,6 +84,10 @@ pub struct NewSession {
     /// 세션이 일할 기존 폴더 (서버가 채운다, 요청으로는 받지 않는다). 있으면 `ORIGINAL`처럼 그 폴더에서 바로.
     #[serde(skip)]
     pub folder: Option<std::path::PathBuf>,
+    /// 사람을 기다리지 않는 세션 (오케스트레이션 작업자·검토 담당, 흐름만 정한다): 사람 확인 명령·질문을
+    /// 실행하지 않고 돌려보내고 "미룬 명령"으로 남긴다 ([ADR-0009](../../docs/adr/0009-orchestration-dag.md) 결정 4).
+    #[serde(skip)]
+    pub no_wait: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -182,6 +186,7 @@ impl SessionManager {
             .base_ref
             .map(|r| r.trim().to_string())
             .filter(|r| !r.is_empty());
+        session.no_wait = request.no_wait;
         session.workspace = request.workspace.unwrap_or(if session.base_ref.is_some() {
             WorkspaceKind::Worktree
         } else {
@@ -566,6 +571,8 @@ fn run_adapter(
         workspace_path,
         conversation_id,
         on_workspace: Arc::new(on_workspace),
+        // 사람이 이어 가는 세션은 보통 세션처럼 묻는다.
+        no_wait: managed.no_wait && !resume,
     };
     let finished = match catch_panic(|| adapter.execute(run)) {
         Ok(Ok(result)) => managed.reconcile(&result),
@@ -629,6 +636,8 @@ struct ManagedSession {
     workspace: WorkspaceKind,
     /// 이름 붙인 워크트리에서 도는 세션이면 그 폴더. None이면 저장소 폴더(원본) 또는 세션 전용 워크트리.
     folder: Option<String>,
+    /// 사람을 기다리지 않는 세션 ([`NewSession::no_wait`]). 저장하지 않는다 (사람이 이어 가면 보통 세션).
+    no_wait: bool,
     model: Option<String>,
     prompt: String,
     created_at: Timestamp,
@@ -653,7 +662,11 @@ struct SessionState {
     base_commit: Option<String>,
     conversation_id: Option<String>,
     tests: TestReport,
+    deferred: Vec<DeferredCall>,
 }
+
+/// 세션 하나에 남기는 미룬 명령 수 상한 (같은 명령을 되풀이해도 기록이 끝없이 늘지 않게).
+const MAX_DEFERRED: usize = 50;
 
 /// 파일을 고치는 도구 (테스트 뒤에 또 고쳤는지 볼 때). agy 파일 도구는 hook에서 `Write`로 바뀌어 온다.
 const FILE_WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch"];
@@ -679,6 +692,7 @@ impl ManagedSession {
             base_ref: None,
             workspace: WorkspaceKind::Worktree,
             folder: None,
+            no_wait: false,
             model,
             prompt,
             created_at: now,
@@ -698,6 +712,7 @@ impl ManagedSession {
                 base_commit: None,
                 conversation_id: None,
                 tests: TestReport::default(),
+                deferred: Vec::new(),
             }),
         }
     }
@@ -729,6 +744,7 @@ impl ManagedSession {
             base_ref: None,
             workspace: saved.workspace,
             folder: None,
+            no_wait: false,
             model: saved.model,
             prompt: saved.prompt,
             created_at: saved.created_at,
@@ -748,6 +764,7 @@ impl ManagedSession {
                 base_commit: saved.base_commit,
                 conversation_id: saved.conversation_id,
                 tests: saved.tests,
+                deferred: saved.deferred,
             }),
         }
     }
@@ -825,6 +842,7 @@ impl ManagedSession {
             conversation_id: state.conversation_id.clone(),
             running: self.running.load(Ordering::SeqCst),
             tests: state.tests.clone(),
+            deferred: state.deferred.clone(),
         }
     }
 
@@ -877,6 +895,18 @@ impl ManagedSession {
                 is_error: false,
                 ..
             } if FILE_WRITE_TOOLS.contains(&tool_name.as_str()) => state.tests.edited_after = true,
+            AgentEvent::ToolDeferred {
+                tool_name,
+                detail,
+                reason,
+                timestamp,
+                ..
+            } if state.deferred.len() < MAX_DEFERRED => state.deferred.push(DeferredCall {
+                tool: tool_name.clone(),
+                detail: detail.clone(),
+                reason: reason.clone(),
+                at: *timestamp,
+            }),
             _ => {}
         }
         self.snapshot_of(&state)
@@ -1006,6 +1036,19 @@ fn log_entry(event: &AgentEvent) -> SessionLogEntry {
                 abbreviate(output, 140)
             ),
             *is_error,
+        ),
+        AgentEvent::ToolDeferred {
+            tool_name,
+            detail,
+            reason,
+            ..
+        } => (
+            format!(
+                "미룬 명령 ({tool_name}): {} — {}",
+                abbreviate(detail, 140),
+                abbreviate(reason, 140)
+            ),
+            false,
         ),
         AgentEvent::NeedsUserInput {
             attempt_count,

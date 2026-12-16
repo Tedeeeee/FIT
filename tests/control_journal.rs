@@ -184,6 +184,7 @@ fn session_request(project: Option<&str>) -> NewSession {
         workspace: None,
         worktree: None,
         folder: None,
+        no_wait: false,
     }
 }
 

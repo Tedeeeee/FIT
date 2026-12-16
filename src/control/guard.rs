@@ -11,6 +11,8 @@
 //!   4. 그 밖의 셸 명령 중 읽기·테스트·빌드가 아닌 것(FIT 실행 파일의 `memory read|search`는 읽기로, `memory propose`는
 //!      사람이 나중에 승인하는 제안이라 자동 허락)(삭제·설치·`>` 내보내기 등)은 사람 확인([`decide`]):
 //!      claude는 터미널에 허락 창을 띄우고(`permissionDecision: ask`), codex는 실행하지 않고 사람에게 물어보라고 돌려보낸다.
+//!      작업 폴더 안으로 가는 `cd`와 파일을 만들지 않는 내보내기(`2>&1`, `>/dev/null` 등)는 자동 허락이다.
+//!      사람을 기다리지 않는 세션(오케스트레이션 작업자·검토 담당)은 사람 확인 대신 돌려보낸다([`no_wait_reply`]).
 //! - 한계: 명령은 이름과 모양으로만 나눈다. 자동 허락 명령(테스트·빌드)이 실행하는 스크립트 안까지는 보지 않는다.
 //!   셸 명령의 경로도 글자로만 푼다 — 모르는 변수(`$OUT`), 스크립트(`python x.py`)·다운로드(`curl -o`)가 쓰는 파일은 못 본다
 //!   (그런 명령은 자동 허락이 아니라 사람 확인으로 간다).
@@ -634,7 +636,7 @@ pub fn decide(payload: &Value, worktree: &Path) -> GuardDecision {
     }
     if payload["tool_name"] == "Bash"
         && let Some(command) = payload["tool_input"]["command"].as_str()
-        && let CommandVerdict::Ask(why) = classify_command(command)
+        && let CommandVerdict::Ask(why) = classify_command_in(command, Some(worktree))
     {
         return GuardDecision::Ask(format!(
             "FIT 안전장치: 사람 확인이 필요한 명령입니다 — {why}"
@@ -655,22 +657,30 @@ pub enum CommandVerdict {
 }
 
 /// 명령 3단계 구분: 막을 것([`check_command`]) → 자동 허락(읽기·테스트·빌드만) → 나머지는 사람 확인.
-/// - 파일로 내보내기(`>`)나 명령 끼워 넣기(`$(…)`, 백틱)가 있으면 사람 확인.
+/// - 파일로 내보내기(`>`)나 명령 끼워 넣기(`$(…)`, 백틱)가 있으면 사람 확인. 파일을 만들지 않는 내보내기는 뺀다
+///   ([`strip_harmless_redirects`]).
 /// - `&&`, `|` 등으로 이은 명령은 하나하나가 모두 자동 허락 대상이어야 자동 허락.
+/// - 작업 폴더를 모르면 `cd`는 상대 경로(`..` 없이)만 자동 허락이다. 알면 [`classify_command_in`].
 pub fn classify_command(command: &str) -> CommandVerdict {
+    classify_command_in(command, None)
+}
+
+/// [`classify_command`]에 작업 폴더를 알려 준 판단: 그 폴더 안으로 가는 `cd`는 절대 경로여도 자동 허락.
+pub fn classify_command_in(command: &str, worktree: Option<&Path>) -> CommandVerdict {
     if let Some(reason) = check_command(command) {
         return CommandVerdict::Block(reason);
     }
     if command.trim().is_empty() {
         return CommandVerdict::Ask("빈 명령입니다".to_string());
     }
-    if has_unquoted(command, &['>', '`']) || command.contains("$(") {
+    let command = strip_harmless_redirects(command);
+    if has_unquoted(&command, &['>', '`']) || command.contains("$(") {
         return CommandVerdict::Ask(
             "파일로 내보내거나 다른 명령 결과를 끼워 넣는 명령입니다".to_string(),
         );
     }
-    for segment in split_commands(command) {
-        if !is_auto_allowed(&shell_words(&segment)) {
+    for segment in split_commands(&command) {
+        if !is_auto_allowed(&shell_words(&segment), worktree) {
             return CommandVerdict::Ask(format!(
                 "자동으로 허락하는 명령(읽기·테스트·빌드)이 아닙니다: {}",
                 segment.trim()
@@ -679,6 +689,98 @@ pub fn classify_command(command: &str) -> CommandVerdict {
     }
     CommandVerdict::Allow
 }
+
+/// 파일을 만들지 않는 내보내기를 뺀 명령: 출력 합치기·닫기(`2>&1`, `>&2`, `1>&-`)와
+/// 버리기(`>/dev/null`, `2>/dev/null`, `&>/dev/null`, `>>/dev/null`). 따옴표 안은 그대로 둔다.
+/// Windows의 `nul`·`$null`로 버리기는 넣지 않았다 (사람 확인).
+fn strip_harmless_redirects(command: &str) -> String {
+    let chars: Vec<char> = command.chars().collect();
+    let mut out: Vec<char> = Vec::with_capacity(chars.len());
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+        } else if c == '>'
+            && let Some(end) = harmless_redirect_end(&chars, i)
+        {
+            // 앞에 붙은 파일 번호(`2>`)나 `&`(`&>`)는 단어 경계에서 시작할 때만 내보내기의 일부다 (`a2>…`의 `a2`는 인자).
+            let mut start = out.len();
+            while start > 0 && out[start - 1].is_ascii_digit() {
+                start -= 1;
+            }
+            if start == out.len() && start > 0 && out[start - 1] == '&' {
+                start -= 1;
+            }
+            if start == 0 || out[start - 1].is_whitespace() || ";|&(".contains(out[start - 1]) {
+                out.truncate(start);
+            }
+            out.push(' ');
+            i = end;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out.into_iter().collect()
+}
+
+/// `chars[i]`(`>`)에서 시작하는 내보내기가 파일을 만들지 않으면 그 끝 위치.
+fn harmless_redirect_end(chars: &[char], i: usize) -> Option<usize> {
+    let boundary =
+        |k: usize| k >= chars.len() || chars[k].is_whitespace() || ";|&)".contains(chars[k]);
+    let mut j = i + 1;
+    let append = chars.get(j) == Some(&'>');
+    if append {
+        j += 1;
+    }
+    // 출력 합치기·닫기: `>&2`, `2>&1`, `>&-` (`>&파일`은 파일에 쓴다)
+    if !append && chars.get(j) == Some(&'&') {
+        let mut k = j + 1;
+        if chars.get(k) == Some(&'-') {
+            k += 1;
+        } else {
+            while chars.get(k).is_some_and(char::is_ascii_digit) {
+                k += 1;
+            }
+        }
+        return (k > j + 1 && boundary(k)).then_some(k);
+    }
+    while chars.get(j).is_some_and(|c| *c == ' ' || *c == '\t') {
+        j += 1;
+    }
+    let (target, end) = match chars.get(j) {
+        Some(&q) if q == '"' || q == '\'' => {
+            let close = chars[j + 1..].iter().position(|&c| c == q)? + j + 1;
+            (chars[j + 1..close].iter().collect::<String>(), close + 1)
+        }
+        _ => {
+            let mut k = j;
+            while !boundary(k) && !"<>".contains(chars[k]) {
+                k += 1;
+            }
+            (chars[j..k].iter().collect::<String>(), k)
+        }
+    };
+    (target == "/dev/null" && boundary(end)).then_some(end)
+}
+
+/// 사람을 기다리지 않는 세션(오케스트레이션 작업자·검토 담당)이 사람 확인 명령을 쓰려 할 때 돌려보내며 하는 말.
+/// FIT는 그 명령을 "미룬 명령"으로 남기고, 사람이 합치기 전에(Gate 2) 본다.
+pub fn no_wait_reply(reason: &str) -> String {
+    format!(
+        "{} — 오케스트레이션 작업자는 사람을 기다리지 않아서 FIT가 실행하지 않았어요. 이 명령 없이 할 수 있는 방법으로 계속하고, 꼭 필요하면 마지막 답에 그 명령과 이유를 적으세요 (사람이 합치기 전에 봐요).",
+        reason.trim().trim_end_matches('.')
+    )
+}
+
+/// 사람을 기다리지 않는 세션이 선택지 질문(`AskUserQuestion`)을 하려 할 때 돌려보내며 하는 말.
+pub const NO_WAIT_QUESTION: &str = "FIT: 오케스트레이션 작업자는 사람에게 묻지 않아요. 가장 그럴듯한 쪽으로 정해서 계속하고, 무엇을 정했는지 마지막 답에 적으세요 (사람이 합치기 전에 봐요).";
 
 /// 따옴표 밖에 `chars` 중 하나가 있는지.
 fn has_unquoted(command: &str, chars: &[char]) -> bool {
@@ -736,7 +838,7 @@ const GIT_READ_ONLY: &[&str] = &[
     "shortlog",
 ];
 
-fn is_auto_allowed(words: &[String]) -> bool {
+fn is_auto_allowed(words: &[String], worktree: Option<&Path>) -> bool {
     let Some(first) = words.first() else {
         return true;
     };
@@ -754,9 +856,12 @@ fn is_auto_allowed(words: &[String]) -> bool {
     }
     match program.as_str() {
         p if READ_ONLY.contains(&p) => true,
-        // 작업 폴더 안으로만 이동 (`..`·절대 경로 제외)
+        // 작업 폴더 안으로만 이동: `..` 없는 상대 경로, 또는 작업 폴더를 알면 그 안을 가리키는 경로(절대 경로 포함)
         "cd" | "set-location" | "pushd" => args.iter().all(|a| {
-            !a.contains("..") && !Path::new(a).is_absolute() && !a.starts_with(['/', '\\', '~'])
+            (!a.contains("..") && !Path::new(a).is_absolute() && !a.starts_with(['/', '\\', '~']))
+                || worktree.is_some_and(|root| {
+                    target_path(None, a).is_some_and(|target| is_within(&target, root))
+                })
         }),
         "git" => {
             let mut i = 0;

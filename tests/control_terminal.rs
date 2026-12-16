@@ -382,6 +382,7 @@ fn start(manager: &SessionManager, adapter_id: &str) -> SessionSnapshot {
             workspace: Some(WorkspaceKind::Worktree),
             worktree: None,
             folder: None,
+            no_wait: false,
         })
         .unwrap()
 }

@@ -261,5 +261,6 @@ fn snapshot(id: &str, status: SessionStatus, updated_at: DateTime<Utc>) -> Sessi
         conversation_id: None,
         running: false,
         tests: Default::default(),
+        deferred: Vec::new(),
     }
 }

@@ -125,6 +125,22 @@ pub struct SessionSnapshot {
     /// 에이전트가 이 세션에서 돌린 테스트 (세션 카드의 테스트 결과).
     #[serde(default)]
     pub tests: TestReport,
+    /// 사람 확인이 필요해서 실행하지 않고 돌려보낸 명령·질문 (사람을 기다리지 않는 세션만, 5-3).
+    #[serde(default)]
+    pub deferred: Vec<DeferredCall>,
+}
+
+/// 실행하지 않고 돌려보낸 도구 호출 하나 ("미룬 명령").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeferredCall {
+    /// 도구 이름 (`Bash`, `AskUserQuestion` …)
+    pub tool: String,
+    /// 명령·질문 (길면 줄임)
+    pub detail: String,
+    /// 사람 확인이 필요했던 이유
+    pub reason: String,
+    pub at: Timestamp,
 }
 
 /// 에이전트가 세션에서 돌린 테스트 요약. FIT가 테스트를 따로 돌리지 않고, 에이전트가 돌린 명령을 기록만 한다.

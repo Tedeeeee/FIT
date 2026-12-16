@@ -535,6 +535,7 @@ fn saved_snapshot(id: &str, status: SessionStatus) -> SessionSnapshot {
         conversation_id: None,
         running: false,
         tests: Default::default(),
+        deferred: Vec::new(),
     }
 }
 

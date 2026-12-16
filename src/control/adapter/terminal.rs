@@ -16,8 +16,8 @@ use chrono::Utc;
 
 use super::{AdapterRun, AgentAdapter, WorkspaceInfo};
 use crate::control::hooks::{
-    AGY_ENV_PROJECT, AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE, AGY_HOOKS_FILE, AGY_HOOKS_NAME,
-    HookRegistry, agy_hook_spec, codex_hook_args,
+    AGY_ENV_NO_WAIT, AGY_ENV_PROJECT, AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE,
+    AGY_HOOKS_FILE, AGY_HOOKS_NAME, HookRegistry, agy_hook_spec, codex_hook_args,
 };
 use crate::control::model::WorkspaceKind;
 use crate::control::projects::ProjectRegistry;
@@ -823,7 +823,14 @@ impl TerminalAgentAdapter {
         let prepared = match self.hook_style {
             HookStyle::Claude => hooks
                 .registry
-                .write_claude_settings(&run.session_id, &token, &hooks.fit_exe, worktree, project)
+                .write_claude_settings(
+                    &run.session_id,
+                    &token,
+                    &hooks.fit_exe,
+                    worktree,
+                    project,
+                    run.no_wait,
+                )
                 .map(|path| {
                     let base = hooks.registry.base_url()?;
                     path.map(|p| {
@@ -836,7 +843,7 @@ impl TerminalAgentAdapter {
             HookStyle::Codex => Ok(hooks.registry.base_url().map(|base| {
                 let url = format!("{base}/api/hooks/{}", run.session_id);
                 (
-                    codex_hook_args(&hooks.fit_exe, &url, &token, worktree, project),
+                    codex_hook_args(&hooks.fit_exe, &url, &token, worktree, project, run.no_wait),
                     session_env(url),
                 )
             })),
@@ -869,6 +876,9 @@ impl TerminalAgentAdapter {
                         ));
                         if let Some(project) = project {
                             env.push((AGY_ENV_PROJECT.to_string(), project.to_string()));
+                        }
+                        if run.no_wait {
+                            env.push((AGY_ENV_NO_WAIT.to_string(), "1".to_string()));
                         }
                         Some((Vec::new(), env))
                     })

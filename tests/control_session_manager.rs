@@ -135,6 +135,7 @@ fn request(adapter_id: &str, model: Option<&str>, title: Option<&str>, prompt: &
         workspace: None,
         worktree: None,
         folder: None,
+        no_wait: false,
     }
 }
 

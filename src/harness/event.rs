@@ -50,6 +50,17 @@ pub enum AgentEvent {
         test: Option<TestRun>,
         timestamp: Timestamp,
     },
+    /// 사람 확인이 필요한 도구 호출(명령·질문·CLI의 허락 요청)을 실행하지 않고 에이전트에게 돌려보냈다.
+    /// 사람을 기다리지 않는 세션(오케스트레이션 작업자·검토 담당)에서만 온다. 사람은 나중에 "미룬 명령"으로 본다.
+    ToolDeferred {
+        session_id: String,
+        tool_name: String,
+        /// 돌려보낸 명령·질문 (길면 줄임)
+        detail: String,
+        /// 사람 확인이 필요했던 이유
+        reason: String,
+        timestamp: Timestamp,
+    },
     NeedsUserInput {
         session_id: String,
         reason: String,
@@ -88,6 +99,7 @@ impl AgentEvent {
             | Self::ToolRequested { session_id, .. }
             | Self::ToolBlocked { session_id, .. }
             | Self::ToolExecuted { session_id, .. }
+            | Self::ToolDeferred { session_id, .. }
             | Self::NeedsUserInput { session_id, .. }
             | Self::TurnCompleted { session_id, .. }
             | Self::TurnFailed { session_id, .. } => session_id,
@@ -101,6 +113,7 @@ impl AgentEvent {
             | Self::ToolRequested { timestamp, .. }
             | Self::ToolBlocked { timestamp, .. }
             | Self::ToolExecuted { timestamp, .. }
+            | Self::ToolDeferred { timestamp, .. }
             | Self::NeedsUserInput { timestamp, .. }
             | Self::TurnCompleted { timestamp, .. }
             | Self::TurnFailed { timestamp, .. } => *timestamp,
@@ -115,6 +128,7 @@ impl AgentEvent {
             Self::ToolRequested { .. } => "ToolRequested",
             Self::ToolBlocked { .. } => "ToolBlocked",
             Self::ToolExecuted { .. } => "ToolExecuted",
+            Self::ToolDeferred { .. } => "ToolDeferred",
             Self::NeedsUserInput { .. } => "NeedsUserInput",
             Self::TurnCompleted { .. } => "TurnCompleted",
             Self::TurnFailed { .. } => "TurnFailed",

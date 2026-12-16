@@ -18,7 +18,7 @@ use fit::control::session_manager::{SessionManager, noop_broadcaster};
 use fit::control::terminal::TerminalRegistry;
 use fit::control::worktree::{Worktree, WorktreeManager};
 use fit::harness::agent_loop::{AgentLoopResult, LoopStatus};
-use fit::harness::event::noop_listener;
+use fit::harness::event::{AgentEvent, noop_listener};
 use tempfile::TempDir;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -854,6 +854,126 @@ fn 앞_작업을_빼면_그_작업을_기다리던_작업도_같이_빠진다() 
     let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
     assert_eq!(gate2.attention, None);
     assert_eq!(gate2.integration_files, vec!["src/cart.txt"]);
+}
+
+// ---- 사람을 기다리지 않는 작업자·검토 담당 (5-3) ----
+
+fn defer(run: &AdapterRun, tool: &str, detail: &str) {
+    run.listener.on_event(&AgentEvent::ToolDeferred {
+        session_id: run.session_id.clone(),
+        tool_name: tool.into(),
+        detail: detail.into(),
+        reason: "FIT 안전장치: 사람 확인이 필요한 명령입니다 — 설치".into(),
+        timestamp: chrono::Utc::now(),
+    });
+}
+
+#[test]
+fn 작업자와_검토_담당은_사람을_기다리지_않고_돌려보낸_명령을_gate2에서_본다() {
+    use std::sync::Mutex;
+    let fx = Fixture::new();
+    let leader = fx.agent("planner-ai", |run, wt| {
+        assert!(!run.no_wait, "리더는 사람과 이야기한다");
+        write(&wt.path, PLAN_FILE, PLAN);
+        Ok("두 작업으로 나눴어요".into())
+    });
+    let plan_reviewer = fx.agent("review-ai", |run, _wt| {
+        assert!(run.no_wait);
+        assert!(
+            run.prompt
+                .contains("사람에게 묻거나 허락을 기다리지 마세요")
+        );
+        defer(run, "AskUserQuestion", "작업을 더 쪼갤까요?");
+        Ok("문제 없음".into())
+    });
+    let worker = fx.agent("worker-a", |run, wt| {
+        assert!(run.no_wait, "작업자는 사람을 기다리지 않는다");
+        assert!(
+            run.prompt
+                .contains("사람에게 묻거나 허락을 기다리지 마세요"),
+            "{}",
+            run.prompt
+        );
+        let file = if run.prompt.contains("고칠 파일: src/list.txt") {
+            defer(run, "Bash", "npm install left-pad");
+            "src/list.txt"
+        } else {
+            "src/cart.txt"
+        };
+        write(&wt.path, file, "만듦\n");
+        Ok(format!("{file} 완료"))
+    });
+    let review_prompt = Arc::new(Mutex::new(String::new()));
+    let seen = review_prompt.clone();
+    let result_reviewer = fx.agent("result-ai", move |run, _wt| {
+        assert!(run.no_wait);
+        *seen.lock().unwrap() = run.prompt.clone();
+        Ok("설치를 못 했지만 결과에는 필요 없어요".into())
+    });
+    let (flows, sessions) = fx.flows(vec![leader, plan_reviewer, worker, result_reviewer]);
+    let dir = fx.store.with_file_name("flows");
+    flows.restore(dir.clone());
+
+    let id = flows
+        .start(new_flow(Some("review-ai"), Some("result-ai")))
+        .unwrap()
+        .id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    assert_eq!(
+        gate1.deferred.len(),
+        1,
+        "계획 검토가 미룬 질문은 Gate 1에서 보인다"
+    );
+    assert_eq!(gate1.deferred[0].role, "계획 검토");
+    assert_eq!(gate1.deferred[0].task_id, None);
+    assert_eq!(gate1.deferred[0].call.detail, "작업을 더 쪼갤까요?");
+
+    flows
+        .decide_gate1(&id, approve(&gate1, &["worker-a", "worker-a"]))
+        .unwrap();
+    let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+    assert_eq!(gate2.attention, None, "미룬 명령 때문에 멈추지 않는다");
+    assert_eq!(gate2.deferred.len(), 2, "{:#?}", gate2.deferred);
+    let by_worker = &gate2.deferred[1];
+    assert_eq!(by_worker.task_id.as_deref(), Some("t1"));
+    assert_eq!(by_worker.role, task(&gate2, "t1").task.role);
+    assert_eq!(
+        by_worker.session_id,
+        task(&gate2, "t1").session_id.clone().unwrap()
+    );
+    assert_eq!(by_worker.call.tool, "Bash");
+    assert_eq!(by_worker.call.detail, "npm install left-pad");
+    assert!(by_worker.call.reason.ends_with("설치"));
+
+    let prompt = review_prompt.lock().unwrap().clone();
+    assert!(
+        prompt.contains(&format!(
+            "작업자들이 사람 확인이 필요해 실행하지 못한 명령·질문: {}: npm install left-pad.",
+            by_worker.role
+        )),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("작업을 더 쪼갤까요"),
+        "계획 검토가 미룬 것은 빼고"
+    );
+
+    // 세션에도 남는다 (세션 화면·기록).
+    let session = sessions.get_session(&by_worker.session_id).unwrap();
+    assert_eq!(session.deferred.len(), 1);
+    assert!(
+        session.logs.iter().any(|l| l
+            .summary
+            .starts_with("미룬 명령 (Bash): npm install left-pad")),
+        "{:?}",
+        session.logs
+    );
+
+    // 흐름 기록에 남아 다시 켜도 그대로.
+    let again = restarted(&fx, &sessions);
+    assert_eq!(again.restore(dir), 1);
+    let restored = again.get(&id).unwrap();
+    assert_eq!(restored.deferred, gate2.deferred);
 }
 
 #[test]

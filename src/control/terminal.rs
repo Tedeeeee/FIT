@@ -25,7 +25,9 @@ use std::time::{Duration, Instant};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::broadcast;
 
-use crate::control::hooks::{AGY_ENV_PROJECT, AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE};
+use crate::control::hooks::{
+    AGY_ENV_NO_WAIT, AGY_ENV_PROJECT, AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE,
+};
 use crate::harness::process::ProcessTree;
 
 /// 화면을 새로 연 사람에게 다시 보내 줄 최근 출력 크기.
@@ -100,6 +102,7 @@ const BLOCKED_INHERITED_ENV: &[&str] = &[
     AGY_ENV_TOKEN,
     AGY_ENV_WORKSPACE,
     AGY_ENV_PROJECT,
+    AGY_ENV_NO_WAIT,
 ];
 /// 이 접두어로 시작하는 변수도 넘기지 않는다 (Orca가 자기 세션에 넣는 세션 ID·토큰 등).
 const BLOCKED_INHERITED_ENV_PREFIXES: &[&str] = &["ORCA_"];

@@ -404,6 +404,7 @@ fn claude_hook_설정은_셸_없이_fit_hook을_실행하고_필요한_이벤트
         "tok",
         Path::new("C:/wt/s1"),
         None,
+        false,
     );
     let hooks = settings["hooks"].as_object().unwrap();
     for event in [
@@ -437,6 +438,101 @@ fn claude_hook_설정은_셸_없이_fit_hook을_실행하고_필요한_이벤트
     );
 }
 
+#[test]
+fn 사람을_기다리지_않는_claude_세션은_질문과_허락_요청도_안전장치가_받는다() {
+    let settings = claude_hook_settings(
+        Path::new("C:/tools/fit.exe"),
+        "http://127.0.0.1:8080/api/hooks/s1",
+        "tok",
+        Path::new("C:/wt/s1"),
+        None,
+        true,
+    );
+    let hooks = &settings["hooks"];
+    let guard = json!([
+        "guard",
+        "--no-wait",
+        "C:/wt/s1",
+        "http://127.0.0.1:8080/api/hooks/s1",
+        "tok"
+    ]);
+    assert_eq!(hooks["PreToolUse"][0]["matcher"], "AskUserQuestion");
+    assert_eq!(hooks["PreToolUse"][0]["hooks"][0]["args"], guard);
+    assert_eq!(hooks["PreToolUse"][1]["hooks"][0]["args"], guard);
+    assert_eq!(hooks["PermissionRequest"][0]["hooks"][0]["args"], guard);
+    assert_eq!(
+        hooks["PermissionRequest"].as_array().unwrap().len(),
+        1,
+        "허락 요청은 확인 필요로 올리지 않는다"
+    );
+    assert_eq!(
+        hooks["Stop"][0]["hooks"][0]["args"][0], "hook",
+        "나머지 상태 읽기는 그대로"
+    );
+
+    let waiting = claude_hook_settings(
+        Path::new("C:/tools/fit.exe"),
+        "http://127.0.0.1:8080/api/hooks/s1",
+        "tok",
+        Path::new("C:/wt/s1"),
+        None,
+        false,
+    );
+    assert_eq!(
+        waiting["hooks"]["PreToolUse"][1]["hooks"][0]["args"],
+        json!([
+            "guard",
+            "C:/wt/s1",
+            "http://127.0.0.1:8080/api/hooks/s1",
+            "tok"
+        ])
+    );
+}
+
+#[test]
+fn 돌려보낸_명령과_질문은_미룬_명령_이벤트가_된다() {
+    let command = hook(
+        "FitGuardDeferred",
+        json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": "npm install left-pad\n\nnpm test" },
+            "fit_reason": "FIT 안전장치: 사람 확인이 필요한 명령입니다 — 설치",
+        }),
+    );
+    let Some(AgentEvent::ToolDeferred {
+        session_id,
+        tool_name,
+        detail,
+        reason,
+        ..
+    }) = map_hook("s1", &command, 1)
+    else {
+        panic!("ToolDeferred가 아니다");
+    };
+    assert_eq!(session_id, "s1");
+    assert_eq!(tool_name, "Bash");
+    assert_eq!(
+        detail, "npm install left-pad ⏎ npm test",
+        "명령 전체, 줄은 이어 붙임"
+    );
+    assert!(reason.ends_with("설치"), "{reason}");
+
+    let question = hook(
+        "FitGuardDeferred",
+        json!({
+            "tool_name": "AskUserQuestion",
+            "tool_input": { "questions": [{ "question": "파일 이름을 뭘로 할까요?" }] },
+            "fit_reason": "사람에게 물어보려 했어요",
+        }),
+    );
+    match map_hook("s1", &question, 1) {
+        Some(AgentEvent::ToolDeferred { detail, .. }) => {
+            assert_eq!(detail, "파일 이름을 뭘로 할까요?")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 // ---- 수신처: 토큰 · 등록 해제 ----
 
 #[test]
@@ -466,7 +562,14 @@ fn 서버_주소를_알면_설정_파일을_쓰고_등록을_해제하면_지운
     let token = registry.register("s1", noop_listener());
     assert_eq!(
         registry
-            .write_claude_settings("s1", &token, Path::new("fit.exe"), Path::new("wt"), None)
+            .write_claude_settings(
+                "s1",
+                &token,
+                Path::new("fit.exe"),
+                Path::new("wt"),
+                None,
+                false
+            )
             .unwrap(),
         None,
         "주소를 모르면 hook 없이 실행"
@@ -474,7 +577,14 @@ fn 서버_주소를_알면_설정_파일을_쓰고_등록을_해제하면_지운
 
     registry.set_base_url("http://127.0.0.1:9999/");
     let path = registry
-        .write_claude_settings("s1", &token, Path::new("fit.exe"), Path::new("wt"), None)
+        .write_claude_settings(
+            "s1",
+            &token,
+            Path::new("fit.exe"),
+            Path::new("wt"),
+            None,
+            false,
+        )
         .unwrap()
         .unwrap();
     let settings: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -554,6 +664,7 @@ fn start_waiting_session(
             workspace: None,
             worktree: None,
             folder: None,
+            no_wait: false,
         })
         .unwrap()
         .id;
@@ -610,6 +721,7 @@ fn hook을_따라_작업_중_확인_필요_안_읽음_완료가_차례로_바뀐
             workspace: None,
             worktree: None,
             folder: None,
+            no_wait: false,
         })
         .unwrap()
         .id;
@@ -728,6 +840,48 @@ fn 한_지시에서_안전장치가_세_번_막으면_확인_필요로_올리고
             == 5
     });
     assert_eq!(fresh.status, SessionStatus::Working);
+
+    manager.cancel_session(&id).unwrap();
+}
+
+#[test]
+fn 미룬_명령은_세션에_모이고_기록에_남지만_막힘으로_세지_않는다() {
+    let dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(dir.path().to_path_buf());
+    let (manager, id, token) = start_waiting_session(&registry, "정리해 줘");
+    let send = |payload: Value| registry.deliver(&id, &token, &payload).unwrap();
+    let deferred = |command: &str| {
+        hook(
+            "FitGuardDeferred",
+            json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": command },
+                "fit_reason": "FIT 안전장치: 사람 확인이 필요한 명령입니다 — 삭제",
+            }),
+        )
+    };
+
+    send(hook("UserPromptSubmit", json!({})));
+    for command in ["rm -rf build", "rm -rf dist", "rm -rf out", "rm -rf tmp"] {
+        send(deferred(command));
+    }
+    let snapshot = wait_until(&manager, &id, |s| s.deferred.len() == 4);
+    assert_eq!(
+        snapshot.status,
+        SessionStatus::Working,
+        "사람을 기다리지 않는다"
+    );
+    assert_eq!(snapshot.attention_reason, None);
+    assert_eq!(snapshot.deferred[0].tool, "Bash");
+    assert_eq!(snapshot.deferred[0].detail, "rm -rf build");
+    assert!(snapshot.deferred[3].reason.ends_with("삭제"));
+    let logged: Vec<_> = snapshot
+        .logs
+        .iter()
+        .filter(|l| l.summary.starts_with("미룬 명령 (Bash): "))
+        .collect();
+    assert_eq!(logged.len(), 4, "{:?}", snapshot.logs);
+    assert!(logged.iter().all(|l| !l.summary.contains("차단됨")));
 
     manager.cancel_session(&id).unwrap();
 }

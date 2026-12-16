@@ -562,6 +562,55 @@ fn 명령은_자동_허락_막음_사람_확인으로_나눈다() {
 }
 
 #[test]
+fn 작업_폴더_안으로_가는_cd와_파일을_만들지_않는_내보내기는_자동_허락한다() {
+    use fit::control::guard::{CommandVerdict, GuardDecision, classify_command, decide};
+    let pass = |command: &str| decide(&tool("Bash", json!({ "command": command })), &worktree());
+    let root = worktree().to_string_lossy().into_owned();
+    let mut allowed = vec![
+        format!("cd \"{root}\" && git status"),
+        format!("cd \"{}\" && ls", inside("src")),
+        "git status 2>&1".to_string(),
+        "ls missing 2>/dev/null".to_string(),
+        "cargo test >/dev/null 2>&1".to_string(),
+        "cargo build &>/dev/null".to_string(),
+        "grep -r todo src 2> /dev/null | head -5".to_string(),
+        "echo 다 됐어요 >&2".to_string(),
+        "git log -1 >> /dev/null".to_string(),
+    ];
+    if cfg!(windows) {
+        // Git Bash 꼴 경로도 작업 폴더로 푼다.
+        allowed.push("cd /c/data/FIT/worktrees/shop/sess-1 && git diff".to_string());
+    }
+    for command in &allowed {
+        assert_eq!(pass(command), GuardDecision::Pass, "{command}");
+    }
+    let asked = [
+        format!("cd \"{}\" && ls", outside()),
+        "cd .. && ls".to_string(),
+        "echo hi > out.txt".to_string(),
+        "ls 2>err.txt".to_string(),
+        "cat a.txt >&out.txt".to_string(),
+        "ls 2>/dev/null > list.txt".to_string(),
+        "ls 2>nul".to_string(),
+    ];
+    for command in &asked {
+        assert!(matches!(pass(command), GuardDecision::Ask(_)), "{command}");
+    }
+    // `/dev/null`로 시작할 뿐인 다른 파일은 버리기가 아니다 (작업 폴더 밖이라 막음).
+    assert!(matches!(
+        pass("echo hi >/dev/null.txt"),
+        GuardDecision::Block(_)
+    ));
+    // 따옴표 안의 글은 내보내기가 아니다.
+    assert_eq!(classify_command("echo \"a > b\""), CommandVerdict::Allow);
+    // 작업 폴더를 모르면(ACP) 절대 경로 cd는 사람 확인 그대로다.
+    assert!(matches!(
+        classify_command(&format!("cd \"{root}\" && ls")),
+        CommandVerdict::Ask(_)
+    ));
+}
+
+#[test]
 fn 사람_확인이_필요한_명령은_claude에는_허락_창을_codex에는_거절과_안내를_돌려준다() {
     use fit::control::guard::{GuardDecision, decide};
     let remove = tool("Bash", json!({ "command": "rm -rf build" }));
@@ -608,4 +657,78 @@ fn 사람_확인이_필요한_명령은_claude에는_허락_창을_codex에는_�
         ),
         ""
     );
+}
+
+#[test]
+fn 사람을_기다리지_않는_세션은_사람_확인과_질문과_허락_요청을_거절로_돌려보낸다() {
+    use fit::control::guard::NO_WAIT_QUESTION;
+    let decision = |flags: &[&str], payload: &Value| -> Value {
+        serde_json::from_str(run_guard_with(flags, payload).trim()).unwrap()
+    };
+    let reason = |output: &Value| {
+        output["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    // 사람 확인 명령: 묻지 않고 거절, 이유와 "기다리지 않아서" 안내.
+    let remove = tool("Bash", json!({ "command": "rm -rf build" }));
+    let claude = decision(&["--no-wait"], &remove);
+    assert_eq!(claude["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(reason(&claude).contains("사람 확인"), "{claude}");
+    assert!(reason(&claude).contains("기다리지 않아서"), "{claude}");
+    let codex = decision(&["--codex", "--no-wait"], &remove);
+    assert!(reason(&codex).contains("기다리지 않아서"), "{codex}");
+    assert!(!reason(&codex).contains("사람에게 직접 실행해 달라고"));
+
+    // 선택지 질문: 묻지 말고 스스로 정하라고.
+    let question = json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "AskUserQuestion",
+        "tool_input": { "questions": [{ "question": "어느 쪽으로 할까요?" }] },
+    });
+    let asked = decision(&["--no-wait"], &question);
+    assert_eq!(asked["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert_eq!(reason(&asked), NO_WAIT_QUESTION);
+    assert_eq!(
+        run_guard(&question),
+        "",
+        "기다리는 세션의 질문은 그대로 둔다"
+    );
+
+    // claude가 스스로 허락을 물음: 사람 대신 거절.
+    let permission = json!({
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "WebFetch",
+        "tool_input": { "url": "https://example.com" },
+    });
+    let denied = decision(&["--no-wait"], &permission);
+    assert_eq!(
+        denied["hookSpecificOutput"]["hookEventName"],
+        "PermissionRequest"
+    );
+    assert_eq!(denied["hookSpecificOutput"]["decision"]["behavior"], "deny");
+    assert!(
+        denied["hookSpecificOutput"]["decision"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("기다리지 않아서")
+    );
+
+    // 자동 허락은 그대로 통과, 막음은 원래 이유로 막는다.
+    assert_eq!(
+        run_guard_with(
+            &["--no-wait"],
+            &tool("Bash", json!({ "command": "cargo test 2>&1" }))
+        ),
+        ""
+    );
+    let push = decision(
+        &["--no-wait"],
+        &tool("Bash", json!({ "command": "git push origin main" })),
+    );
+    assert_eq!(push["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(reason(&push).contains("main/master"));
+    assert!(!reason(&push).contains("기다리지 않아서"));
 }

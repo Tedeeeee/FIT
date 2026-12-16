@@ -28,7 +28,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::model::{SessionSnapshot, SessionStatus, WorkspaceKind};
+use super::model::{DeferredCall, SessionSnapshot, SessionStatus, WorkspaceKind};
 use super::projects::ProjectRegistry;
 use super::session_manager::{NewSession, SessionManager};
 use super::terminal::TerminalRegistry;
@@ -237,8 +237,24 @@ pub struct FlowSnapshot {
     pub result_review: Option<String>,
     /// 이 흐름이 띄운 모든 세션 (다시 짠 계획의 이전 검토 세션 포함)
     pub sessions: Vec<String>,
+    /// 작업자·검토 담당이 사람 확인 대신 돌려받은 명령·질문 (5-3). 사람이 합치기 전에(Gate 2) 본다.
+    #[serde(default)]
+    pub deferred: Vec<FlowDeferred>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+/// 흐름에서 미룬 명령 하나: 누가(작업·담당) 무엇을 왜 하려 했는지.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowDeferred {
+    /// 작업자면 그 작업 ID, 검토 담당이면 None
+    pub task_id: Option<String>,
+    /// 담당 이름 (작업의 `role`, "계획 검토", "결과 검토")
+    pub role: String,
+    pub session_id: String,
+    #[serde(flatten)]
+    pub call: DeferredCall,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -474,6 +490,7 @@ impl FlowManager {
             result_review_session: None,
             result_review: None,
             sessions: Vec::new(),
+            deferred: Vec::new(),
             created_at: now,
             updated_at: now,
         };
@@ -483,6 +500,7 @@ impl FlowManager {
             LEADER,
             planner_prompt(&snapshot.goal),
             None,
+            false,
         ) {
             Ok(planner) => planner,
             Err(e) => {
@@ -703,6 +721,7 @@ impl FlowManager {
                         &flow_tasks[i].task.role,
                         prompt,
                         None,
+                        true,
                     ) {
                         Ok(session) => {
                             state.snapshot.sessions.push(session.clone());
@@ -902,6 +921,7 @@ impl FlowManager {
             &task.role,
             prompt,
             Some(&integration.branch),
+            true,
         )?;
         state.snapshot.sessions.push(session.clone());
         let target = &mut state.snapshot.tasks[i];
@@ -920,6 +940,7 @@ impl FlowManager {
         target.changed_files = Vec::new();
         target.state = TaskState::Running;
         target.problem = None;
+        self.collect_deferred(&mut state.snapshot);
         state.snapshot.attention = stopped_problems(&state.snapshot);
         state.snapshot.updated_at = Utc::now();
         self.persist(&mut state);
@@ -956,6 +977,7 @@ impl FlowManager {
                 ));
             }
         }
+        self.collect_deferred(&mut state.snapshot);
         state.snapshot.attention = stopped_problems(&state.snapshot);
         state.snapshot.updated_at = Utc::now();
         self.persist(&mut state);
@@ -1013,6 +1035,9 @@ impl FlowManager {
                         state.snapshot.stage = FlowStage::Gate1;
                     }
                 }
+                if state.snapshot.stage == FlowStage::Gate1 {
+                    self.collect_deferred(&mut state.snapshot);
+                }
             }
             FlowStage::Working => self.step_working(state),
             // 옛 기록의 충돌로 멈춘 합치기: 사람이 종료할 때까지 기다린다.
@@ -1034,6 +1059,9 @@ impl FlowManager {
                             Some(format!("(결과 검토를 받지 못했습니다: {reason})"));
                         state.snapshot.stage = FlowStage::Gate2;
                     }
+                }
+                if state.snapshot.stage == FlowStage::Gate2 {
+                    self.collect_deferred(&mut state.snapshot);
                 }
             }
             FlowStage::Gate1 | FlowStage::Gate2 => {}
@@ -1073,6 +1101,7 @@ impl FlowManager {
                                 "계획 검토",
                                 prompt,
                                 None,
+                                true,
                             ) {
                                 Ok(review) => {
                                     state.snapshot.sessions.push(review.clone());
@@ -1119,6 +1148,7 @@ impl FlowManager {
     /// 모든 작업이 합쳐지거나 빠지면 결과 검토(또는 Gate 2)로 넘어간다.
     fn step_working(&self, state: &mut FlowState) {
         let mut asking = Vec::new();
+        let mut turned = false;
         for i in 0..state.snapshot.tasks.len() {
             if state.snapshot.tasks[i].state != TaskState::Running {
                 continue;
@@ -1139,6 +1169,7 @@ impl FlowManager {
                     state.snapshot.tasks[i].status = Some(snapshot.status);
                 }
                 Turn::Done(snapshot) => {
+                    turned = true;
                     state.snapshot.tasks[i].status = Some(snapshot.status);
                     state.snapshot.tasks[i].summary = Some(final_text(&snapshot));
                     let (next, problem) = match self.merge_task(state, i) {
@@ -1149,6 +1180,7 @@ impl FlowManager {
                     state.snapshot.tasks[i].problem = problem;
                 }
                 Turn::Broken(reason) => {
+                    turned = true;
                     if let Ok(snapshot) = self.sessions.get_session(&session) {
                         state.snapshot.tasks[i].status = Some(snapshot.status);
                     }
@@ -1156,6 +1188,9 @@ impl FlowManager {
                     state.snapshot.tasks[i].problem = Some(reason);
                 }
             }
+        }
+        if turned {
+            self.collect_deferred(&mut state.snapshot);
         }
         self.start_ready_tasks(state);
         let mut problems = asking;
@@ -1203,6 +1238,7 @@ impl FlowManager {
                         &task.task.role,
                         prompt,
                         Some(&branch),
+                        true,
                     )
                     .map_err(|e| e.message().to_string())
                 });
@@ -1245,6 +1281,7 @@ impl FlowManager {
                     "결과 검토",
                     prompt,
                     branch.as_deref(),
+                    true,
                 ) {
                     Ok(review) => {
                         state.snapshot.sessions.push(review.clone());
@@ -1317,6 +1354,50 @@ impl FlowManager {
 
     // ---- 세션 ----
 
+    /// 흐름 세션들이 사람 확인 대신 돌려받은 명령·질문(미룬 명령)을 모은다. 이미 모은 것은 다시 넣지 않는다.
+    /// 리더는 사람과 계획을 짜는 자리라 묻는 대로 둔다(모을 것이 없다).
+    fn collect_deferred(&self, flow: &mut FlowSnapshot) {
+        for session in flow.sessions.clone() {
+            if flow.planner_session.as_deref() == Some(session.as_str()) {
+                continue;
+            }
+            let Ok(snapshot) = self.sessions.get_session(&session) else {
+                continue;
+            };
+            if snapshot.deferred.is_empty() {
+                continue;
+            }
+            let mine = |id: Option<&String>| id.map(String::as_str) == Some(session.as_str());
+            let task = flow.tasks.iter().find(|t| {
+                mine(t.session_id.as_ref())
+                    || t.attempts.iter().any(|a| mine(a.session_id.as_ref()))
+            });
+            let (task_id, role) = match task {
+                Some(task) => (Some(task.task.id.clone()), task.task.role.clone()),
+                None if mine(flow.result_review_session.as_ref()) => {
+                    (None, "결과 검토".to_string())
+                }
+                None => (None, "계획 검토".to_string()),
+            };
+            for call in snapshot.deferred {
+                if !flow
+                    .deferred
+                    .iter()
+                    .any(|d| d.session_id == session && d.call == call)
+                {
+                    flow.deferred.push(FlowDeferred {
+                        task_id: task_id.clone(),
+                        role: role.clone(),
+                        session_id: session.clone(),
+                        call,
+                    });
+                }
+            }
+        }
+    }
+
+    /// 흐름 세션 하나를 띄운다. 리더가 아니면(작업자·검토 담당) 사람을 기다리지 않는 세션이다 (`no_wait`, 5-3):
+    /// 사람 확인 명령·질문은 실행하지 않고 돌려보내고, FIT는 그것을 미룬 명령으로 모은다([`Self::collect_deferred`]).
     fn spawn_session(
         &self,
         flow: &FlowSnapshot,
@@ -1324,6 +1405,7 @@ impl FlowManager {
         role: &str,
         prompt: String,
         base_ref: Option<&str>,
+        no_wait: bool,
     ) -> Result<String, FlowError> {
         self.sessions
             .start_session(NewSession {
@@ -1335,6 +1417,7 @@ impl FlowManager {
                 prompt: Some(prompt),
                 // 작업자들이 동시에 일하므로 오케스트레이션은 늘 세션 전용 작업 폴더.
                 workspace: Some(WorkspaceKind::Worktree),
+                no_wait,
                 ..Default::default()
             })
             .map(|s| s.id)
@@ -1848,9 +1931,15 @@ fn plan_text(flow: &FlowSnapshot) -> String {
         .unwrap_or_default()
 }
 
+/// 작업자에게: 사람을 기다리지 않는다 (5-3, 안전장치가 사람 확인 명령·질문을 돌려보낸다).
+const NO_WAIT_NOTE: &str = "사람에게 묻거나 허락을 기다리지 마세요: 사람 확인이 필요한 명령(설치·삭제·파일로 내보내기 등)과 질문은 FIT가 실행하지 않고 돌려보내요. 그런 명령 없이 할 수 있는 방법으로 하고, 꼭 필요한 명령은 마지막 답에 이유와 함께 적으세요.";
+/// 검토 담당에게: 읽기만 하면 되니 사람을 기다릴 일이 없다.
+const REVIEW_NO_WAIT_NOTE: &str =
+    "사람에게 묻거나 허락을 기다리지 마세요 (사람 확인이 필요한 명령과 질문은 FIT가 돌려보내요).";
+
 pub fn plan_review_prompt(flow: &FlowSnapshot) -> String {
     format!(
-        "당신은 FIT 멀티 에이전트 작업의 '계획 검토 담당'입니다. 코드는 고치지 마세요.\n\
+        "당신은 FIT 멀티 에이전트 작업의 '계획 검토 담당'입니다. 코드는 고치지 마세요. {REVIEW_NO_WAIT_NOTE}\n\
          목표: {}\n\
          리더가 세운 계획(JSON, dependsOn은 먼저 끝나야 할 작업):\n{}\n\
          저장소를 살펴보고 이 계획의 빠진 점, 동시에 도는 작업끼리 같은 파일을 고쳐 부딪힐 곳, 순서(dependsOn)가 빠지거나 틀린 곳, 위험한 점을 짧게 지적하세요. 문제가 없으면 '문제 없음'이라고 답하세요.",
@@ -1914,6 +2003,7 @@ pub fn worker_prompt(
          다 됐다고 볼 기준: {}\n\
          {earlier}\
          다른 작업자가 동시에 하는 작업: {}. 그 작업들이 맡은 파일은 고치지 마세요.\n\
+         {NO_WAIT_NOTE}\n\
          커밋·push는 하지 마세요 (턴이 끝나면 FIT가 이 폴더의 변경을 커밋해서 합쳐요). 다 끝나면 한 일을 짧게 요약해 답하세요.",
         task.role,
         index + 1,
@@ -1969,17 +2059,45 @@ pub fn result_review_prompt(flow: &FlowSnapshot) -> String {
     } else {
         format!("사람이 뺀 작업(결과에 없음): {}\n", skipped.join(" / "))
     };
+    // 작업자가 미룬 것만 (계획 검토가 미룬 것은 결과와 상관없다).
+    let by_workers: Vec<&FlowDeferred> = flow
+        .deferred
+        .iter()
+        .filter(|d| d.task_id.is_some())
+        .collect();
+    let deferred: Vec<String> = by_workers
+        .iter()
+        .take(REVIEW_DEFERRED_MAX)
+        .map(|d| format!("{}: {}", d.role, one_line(&d.call.detail, 160)))
+        .collect();
+    let deferred = if deferred.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "작업자들이 사람 확인이 필요해 실행하지 못한 명령·질문{}: {}. 결과에 꼭 필요했던 것이 있으면 짚어 주세요.\n",
+            if by_workers.len() > REVIEW_DEFERRED_MAX {
+                format!(" ({}개 중 {REVIEW_DEFERRED_MAX}개)", by_workers.len())
+            } else {
+                String::new()
+            },
+            deferred.join(" / ")
+        )
+    };
     format!(
-        "당신은 FIT 멀티 에이전트 작업의 '결과 검토 담당'입니다. 코드는 고치지 마세요.\n\
+        "당신은 FIT 멀티 에이전트 작업의 '결과 검토 담당'입니다. 코드는 고치지 마세요. {REVIEW_NO_WAIT_NOTE}\n\
          목표: {}\n\
          작업자들이 한 작업: {}\n\
          {skipped}\
+         {deferred}\
          지금 폴더는 작업자들의 결과를 합친 브랜치입니다. `git diff {}...HEAD`로 바뀐 내용을 보고, 버그·빠진 점·목표와 다른 점·위험한 점을 지적하세요. 문제가 없으면 '문제 없음'이라고 답하세요.",
         flow.goal,
         titles(TaskState::Merged).join(" / "),
         flow.base_commit
     )
 }
+
+/// 결과 검토 프롬프트에 넣는 미룬 명령 수 상한.
+const REVIEW_DEFERRED_MAX: usize = 10;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex

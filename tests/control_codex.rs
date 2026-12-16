@@ -52,6 +52,27 @@ fn parse_overrides(args: &[String]) -> Vec<(String, toml::Value)> {
 }
 
 #[test]
+fn 사람을_기다리지_않는_codex_세션은_안전장치에_no_wait를_붙인다() {
+    let exe = Path::new("fit.exe");
+    let guard = |no_wait: bool| {
+        let args = codex_hook_args(exe, "http://h/s1", "tok", &worktree(), None, no_wait);
+        parse_overrides(&args)
+            .into_iter()
+            .find(|(event, _)| event == "PreToolUse")
+            .map(|(_, value)| {
+                value[0]["hooks"][0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .unwrap()
+    };
+    let deferred = guard(true);
+    assert!(deferred.contains("'--codex' '--no-wait'"), "{deferred}");
+    assert!(!guard(false).contains("--no-wait"));
+}
+
+#[test]
 fn codex_hook_옵션은_신뢰_확인을_건너뛰고_상태_hook과_안전장치를_담는다() {
     let exe = if cfg!(windows) {
         Path::new(r"C:\Program Files\FIT\fit.exe")
@@ -64,6 +85,7 @@ fn codex_hook_옵션은_신뢰_확인을_건너뛰고_상태_hook과_안전장�
         "tok'en",
         &worktree(),
         None,
+        false,
     );
 
     assert_eq!(args[0], "--dangerously-bypass-hook-trust");

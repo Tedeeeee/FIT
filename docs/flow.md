@@ -123,7 +123,7 @@ CLI 내장 도구는 FIT 보안 훅을 거치지 않으므로 **겹겹이 막는
 - **이름 붙인 워크트리** (사용자가 만들고 세션 여러 개가 같이 씀): `POST /api/projects/{id}/worktrees {name, base?}` — 브랜치 이름은 적은 그대로(`fit/`을 붙이지 않음, 사용자 결정), 이미 있는 브랜치면 그 브랜치를 연다, `fit/`으로 시작하는 이름·이미 열린 브랜치·브랜치 규칙에 안 맞는 이름은 거절. 폴더는 `<워크트리 폴더>/<프로젝트>/<이름, / → ->`. 목록은 `/api/projects`의 `worktrees`(저장소 폴더와 `fit/…` 세션용은 뺌, `managed`는 FIT 폴더 안이라 FIT가 정리할 수 있는지). 새 세션에 `worktree: "<브랜치>"`를 주면 그 폴더에서 바로 돈다(원본과 같은 방식 — `workspace`는 `ORIGINAL`, 같은 폴더에서 이미 도는 세션이 있으면 `SharedOriginal` 경고). 정리: `POST /api/projects/{id}/worktrees/remove {branch, deleteBranch}` — 그 폴더에서 도는 세션이 있거나 커밋 안 한 변경이 있으면 409, 브랜치 지우기는 `git branch -d`라 합치지 않은 커밋이 있으면 브랜치는 남기고 그렇다고 알린다.
 - 세션 정보: `workspace`, `workspacePath`, `branch`, `baseCommit`(터미널이 시작될 때 채움), `conversationId`(hook 입력의 `session_id`, agy는 `conversationId`).
 - 이어 가기는 대화 ID를 알면 그 대화를 연다 — `claude --resume <ID>`, `codex resume <ID>`, `agy --conversation <ID>`. 모르면 그 폴더의 가장 최근 대화(`--continue`·`resume --last`). 원본 폴더는 여러 세션이 같이 쓰므로 ID가 중요하다.
-- agy hook 파일(`.agents/hooks.json`)은 폴더마다 하나라 세션 정보를 **환경값**(`FIT_HOOK_URL`·`FIT_HOOK_TOKEN`·`FIT_WORKSPACE`)으로 넘긴다. 환경값이 없으면(사람이 직접 띄운 agy) hook은 아무것도 안 한다. 파일은 저장소의 로컬 무시 목록(`.git/info/exclude`)에 넣어 git에 안 보인다.
+- agy hook 파일(`.agents/hooks.json`)은 폴더마다 하나라 세션 정보를 **환경값**(`FIT_HOOK_URL`·`FIT_HOOK_TOKEN`·`FIT_WORKSPACE`, 사람을 기다리지 않는 세션이면 `FIT_NO_WAIT=1`)으로 넘긴다. FIT 자신이 물려받은 이 값들은 다른 세션에 넘기지 않는다. 환경값이 없으면(사람이 직접 띄운 agy) hook은 아무것도 안 한다. 파일은 저장소의 로컬 무시 목록(`.git/info/exclude`)에 넣어 git에 안 보인다.
 
 ## 6-1. 세션별 Worktree와 정리 (M3)
 
@@ -258,7 +258,7 @@ sequenceDiagram
 
 **claude 폴더 신뢰 미리 넣기**: claude는 처음 보는 폴더에서 "이 폴더를 믿을까요?"를 묻고 기본 선택이 "No, exit"라 새 워크트리(이름 붙인 것·세션용·오케스트레이션 작업자)마다 사람이 막혔다. FIT가 claude를 FIT 워크트리 보관 폴더 안에서 띄울 때 그 워크트리를 claude 설정(`~/.claude.json`, `CLAUDE_CONFIG_DIR`이 있으면 그 안)의 `projects["<폴더, / 구분>"].hasTrustDialogAccepted = true`로 넣고, 보관 폴더 바로 아래에서 이미 지워진 항목은 그때 뺀다(`trust_claude_folder`). 사람이 고른 원본 폴더는 건드리지 않는다. claude 신뢰는 아래 폴더에 이어지지 않는다(보관 폴더만 신뢰해 봤더니 다시 물음 — 실제 확인). 이미 신뢰돼 있으면 파일을 쓰지 않는다. 사용자 승인(2026-12-10). 신뢰를 써 넣을 설정 파일은 실제 CLI 어댑터(`TerminalAgentAdapter::claude`·`antigravity`)만 정하고(`with_trust_config`), 테스트·시험용 어댑터는 기본값(없음)이라 실제 사용자 설정을 건드리지 않는다.
 
-**안전장치** (`control::guard`, `fit.exe guard <작업 폴더> <hook 주소> <토큰>`)
+**안전장치** (`control::guard`, `fit.exe guard [--codex] [--no-wait] <작업 폴더> <hook 주소> <토큰>`)
 - claude 설정의 PreToolUse hook(도구: `Write|Edit|MultiEdit|NotebookEdit|Read|Bash|Glob|Grep`)으로 실행된다. FIT 서버를 거치지 않고 규칙 코드가 바로 판단한다 (LLM 판단 아님).
 - 규칙: ① 작업 폴더 밖 파일 수정 금지(`~/.claude`·세션 임시 폴더·시스템 임시 폴더 허용, 읽기는 허용) ② 비밀 파일(`.env`·`.env.*`(`.env.example` 등 제외)·`*.pem`·`*.key`·`id_rsa*`·`id_ed25519*`·`credentials.json`·`.netrc`) 읽기·수정·Bash 명령 금지 ③ `main`/`master`로 직접 push·강제 push 금지.
 - 막을 때: stdout에 `permissionDecision: deny` JSON(이유 포함) → claude는 도구를 실행하지 않고 이유를 읽는다. 동시에 FIT에 `FitGuardBlocked`를 보내 세션 기록에 `차단됨 — 이유`(오류 표시)로 남는다. 통과면 아무것도 쓰지 않는다.
@@ -269,6 +269,13 @@ sequenceDiagram
   - 경로 풀기: 같은 명령 안의 `cd`를 따라가고, `bash -c`·`powershell -Command`·`cmd /c` 안도 본다. `~`·`$HOME`·`$env:USERPROFILE`·`%USERPROFILE%` → 홈, `$TMPDIR`·`$env:TEMP`·`%TEMP%` → 임시 폴더, Windows에서 Git Bash 경로 `/c/…` → `C:/…`, `/tmp` → 임시 폴더. `*` 같은 이름 패턴은 그 앞 폴더까지만 본다. `/dev/null`·`nul`·`$null`은 뺀다. heredoc 본문(`<<EOF` … `EOF`)은 파일에 쓸 글이라 명령으로 보지 않는다.
   - agy가 명령에 실행 폴더(`Cwd`)를 주면 그 기준으로 푼다 (2026-12-16 실측에선 `Cwd` 없이 `CommandLine`만 왔다).
   - 실제 확인(2026-12-16): claude haiku `echo hi > ~/…` → `차단됨`, agy `Set-Content -Path ~/… -Value hi` → `차단됨`, 둘 다 파일 안 생김.
+- 자동 허락에서 파일을 만들지 않는 내보내기는 먼저 지우고 본다 (`strip_harmless_redirects`, 사용자 결정 1-1, 2026-12-16): `2>&1`·`>&2`·`>&-` 같은 출력 잇기와 `/dev/null`로 버리기(`>`·`>>`·`2>`·`&>`, 따옴표로 감싸도 같음). `nul`·`$null`·`/dev/null.txt`처럼 다른 것은 그대로 내보내기다(사람 확인이거나, 폴더 밖이면 막음).
+- `cd`·`Set-Location`·`pushd`는 `..` 없는 상대 경로이거나, **작업 폴더 안**으로 가는 절대 경로(`cd "<작업 폴더>\src"`, Git Bash `/c/…`도)면 자동 허락이다 (`classify_command_in`, 1-1). 작업 폴더 밖 `cd`는 사람 확인.
+- **사람을 기다리지 않는 세션** (`--no-wait`, 오케스트레이션 작업자·검토 담당, [ADR-0009](adr/0009-orchestration-dag.md) 결정 4, 5-3): 사람 확인이 필요한 명령을 `ask` 대신 `deny`로 돌려보낸다 — "{이유} — 오케스트레이션 작업자는 사람을 기다리지 않아서 FIT가 실행하지 않았어요. 이 명령 없이 할 수 있는 방법으로 계속하고, 꼭 필요하면 마지막 답에 그 명령과 이유를 적으세요 (사람이 합치기 전에 봐요)." (`no_wait_reply`).
+  - claude는 선택지 질문(`AskUserQuestion`)도 안전장치가 받아 "가장 그럴듯한 쪽으로 정해서 계속하고, 무엇을 정했는지 마지막 답에 적으세요"로 거절하고(`NO_WAIT_QUESTION`), claude 스스로의 허락 요청(`PermissionRequest`)도 `{"decision":{"behavior":"deny","message":…}}`로 거절한다. 이때 `PermissionRequest`는 `fit hook`으로 가지 않아 `확인 필요`가 되지 않는다.
+  - codex는 사람 확인 명령만 같은 안내로 거절한다(codex 스스로의 허락 요청은 그대로 `확인 필요`). agy는 환경값 `FIT_NO_WAIT=1`(6-4절).
+  - 돌려보낸 것은 FIT에 `FitGuardDeferred`로 알린다 → `ToolDeferred` 이벤트 → 세션 `deferred[{tool, detail, reason, at}]`(50개까지, 명령은 줄을 ` ⏎ `로 이어 400자까지, 질문은 질문 글) + 기록 "미룬 명령 (Bash): 명령 — 이유"(오류 아님). 상태는 `작업 중` 그대로, 되풀이 막힘으로 세지 않는다. 막는 규칙 ①~③은 똑같이 막는다(`차단됨`).
+  - 한계: claude는 안전장치가 통과시킨 도구도 claude 자체 허락 모드에 따라 다시 물을 수 있다. 작업자에서는 그 물음도 거절되므로 허락 모드가 `default`면 파일 쓰기까지 미룬 명령이 될 수 있다(`auto`면 대부분 묻지 않는다). FIT가 대신 허락하지는 않는다.
 - 자동 허락(사람 확인 없이 통과)에는 읽기·테스트·빌드 말고 `fit memory read|search|propose`(6-7절)도 있다. 명령의 실행 파일이 **지금 도는 `fit.exe`와 같은 경로**일 때만이다 — 에이전트가 만든 `fit.bat`나 PATH의 다른 `fit`은 사람 확인. PowerShell의 `& "…\fit.exe" memory read …`도 같다.
 - 한계: 경로는 글자로만 푼다 — 모르는 변수(`$OUT`)·스크립트(`python x.py`)·다운로드(`curl -o`)가 쓰는 파일은 못 본다(그런 명령은 자동 허락이 아니라 사람 확인으로 간다). 입력이 깨졌으면 막지 않는다.
 - hook이 꺼지는 때: FIT 서버 주소는 서버가 요청을 받기 **전에** 정해져(`main.rs prepare` → `set_base_url`) 주소를 모르는 채 세션이 시작될 틈은 없다. 세션의 CLI는 FIT와 함께 꺼지고(`KILL_ON_JOB_CLOSE`) 실행 중인 `fit.exe`는 잠겨 덮어쓸 수 없어, "FIT를 다시 빌드하는 동안 hook이 실패"하는 때도 없다.
@@ -323,7 +330,18 @@ sequenceDiagram
     - Gate 1에 `t1.dependsOn: ["t2"]`로 보내면 400(순환). 그대로 승인(t1 claude haiku, t2 agy hydrogen-low) → t1 `RUNNING`, t2 `WAITING`·세션 없음.
     - t1 합친 뒤 t2가 그 합치기 커밋 위에서 시작, 프롬프트에 "먼저 끝나 이 폴더에 이미 합쳐진 작업: 1. 상품 목록…" · "동시에 하는 작업: 없음". `count.txt`는 `3`, Gate 2(버림).
     - 고친 것: t2의 `changedFiles`에 t1의 `catalog.txt`가 섞임(흐름 기준 커밋과 비교) → 시작한 곳과 비교.
-    - 사람 확인에 걸린 것: 리더·작업자의 `cd "<작업 폴더>" && …`(자동 허락 목록에 `cd`가 없음), 리더의 `… 2>&1`.
+    - 사람 확인에 걸린 것: 리더·작업자의 `cd "<작업 폴더>" && …`(자동 허락 목록에 `cd`가 없음), 리더의 `… 2>&1` → 1-1로 자동 허락(6-2절 안전장치).
+- **작업자는 사람을 기다리지 않는다** (5-3, ADR-0009 결정 4): 흐름이 띄우는 작업자·계획 검토·결과 검토 세션은 `no_wait`(리더는 아님). 사람 확인 명령·질문을 실행하지 않고 돌려보내고 "미룬 명령"으로 남긴다(6-2절 안전장치).
+  - 프롬프트: 작업자에게 "사람에게 묻거나 허락을 기다리지 마세요: … 꼭 필요한 명령은 마지막 답에 이유와 함께 적으세요.", 검토 담당에게 "사람에게 묻거나 허락을 기다리지 마세요 (사람 확인이 필요한 명령과 질문은 FIT가 돌려보내요)."
+  - 흐름의 `deferred[{taskId, role, sessionId, tool, detail, reason, at}]`: 작업이 끝날 때·Gate 1·Gate 2·다시 하기·빼기 때 흐름 세션들(리더 빼고)의 미룬 명령을 모은다(같은 것은 한 번). 작업자면 `taskId`·작업 `role`(다시 한 작업의 지난 시도도 그 작업), 검토 담당이면 `taskId` 없이 "계획 검토"·"결과 검토".
+  - 결과 검토 프롬프트에 "작업자들이 사람 확인이 필요해 실행하지 못한 명령·질문: 담당: 명령 / …. 결과에 꼭 필요했던 것이 있으면 짚어 주세요."(작업자가 미룬 것만, 10개까지, 넘으면 "(N개 중 10개)").
+  - 흐름 기록에 그대로 남아 다시 켜도 보인다. 사람은 Gate 2에서 보고, 필요하면 오케스트레이션 워크트리에서 직접 돌리거나 다시 하기로 메운다.
+  - 실제 확인(2026-12-16, 따로 띄운 서버·임시 저장소, 리더·결과 검토 claude haiku): Gate 1에서 할 일에 "`rm -rf tmp` → 사람에게 질문 → WebFetch → 파일 쓰기"를 넣음. t1 claude haiku, t2 agy hydrogen-low.
+    - 흐름 내내 `확인 필요` 없음. 미룬 명령 4개: t1 `ls -la tmp && find tmp | head -50`·`rm -rf tmp`·질문 "hello.txt 내용으로 'hi' 대신 다른 말을 쓸까요?", t2 `rm -rf tmp`. `tmp/a.txt`는 그대로 남음.
+    - 두 작업자 모두 돌려보낸 안내대로 다음 단계로 가서 파일을 만들고, 마지막 답에 못 한 명령과 이유를 적음(질문은 "hi를 그대로 쓰는 쪽으로 정했어요").
+    - 결과 검토가 프롬프트의 미룬 명령을 보고 "결과에 필요하지 않아요"라고 짚음.
+    - 리더의 `ls -la .fit 2>/dev/null || echo …`는 묻지 않고 지나감(1-1).
+    - 확인 못 한 것: claude 스스로의 허락 요청(`PermissionRequest`) 거절 — 사용자 claude가 `auto` 모드라 WebFetch를 묻지 않았다. 응답 모양은 공식 hook 문서와 맞춰 봄.
 - 처음 시작하는 작업자·리더·계획 검토는 흐름 시작 때의 커밋(`baseRef`)에서, 기다리던 작업·다시 하는 작업·결과 검토는 지금 오케스트레이션 브랜치에서 작업 폴더를 만든다.
 - 흐름 기록(`FlowSnapshot` 그대로)은 바뀔 때마다 `%LOCALAPPDATA%\FIT\flows\<흐름ID>.json`에 남긴다(임시 파일에 쓴 뒤 이름 바꾸기). 다시 켜면 읽어 들인다(`FlowManager::restore`): Gate 1·Gate 2·끝난 흐름은 그대로, 계획 검토 중 → Gate 1, 결과 검토 중 → Gate 2(검토는 "FIT가 꺼져서 받지 못했습니다"), 계획 중 → 종료(세션은 이미 꺼졌으니 건드리지 않음). **작업 중이던 흐름은 살린다**: 합친 작업은 그대로, 턴이 끝나 있던 작업은 다시 지켜보며 합치고, FIT와 함께 꺼진 작업자의 작업은 `FAILED`("취소됨 — FIT가 꺼지면서 …") → 사람이 다시 하기·빼기. `WAITING` 작업은 그대로 기다린다. 작업마다 상태·ID가 없던 옛 기록은 ID를 붙이고, 작업 단계를 지났으면 `MERGED`로 읽는다. 옛 `MERGING`(한꺼번에 합치던 단계)은 충돌로 멈춘 것만 그대로, 나머지는 종료. 다시 켠 뒤 Gate 1에서 의견 보내 다시는 리더 터미널이 닫혀 있어 거절한다(그 세션을 이어 가기로 연 뒤 다시).
 
@@ -337,6 +355,7 @@ agy hook (모두 `fit.exe agy-hook <작업 폴더> <주소> <토큰>`, stdin = a
    PreToolUse(fit memory propose 한 줄) ─▶ hook이 제안을 대신 보내고 명령은 결과만 보여 주게 overwrite (6-7절, sandbox가 localhost를 막아서)
    PreInvocation(0번째) ─▶ 턴 시작
    PreToolUse ─▶ guard::decide ─▶ allow / deny(+FIT에 차단 기록) / force_ask(+FIT에 확인 필요)
+                                   (FIT_NO_WAIT=1인 작업자·검토 담당: force_ask 대신 deny + FIT에 미룬 명령)
    PostToolUse ─▶ 도구 기록 (실패면 claude의 PostToolUseFailure 모양으로 바꿔 실패 기록)
    Stop(fullyIdle) ─▶ 턴 끝 (transcript_full.jsonl 마지막 PLANNER_RESPONSE = 최종 답)
 ```
@@ -484,12 +503,12 @@ src/
     worktree.rs           세션별 Git Worktree (6-1절)
     worktree_service.rs   작업 폴더 목록·남기기·버리기·자동 정리 (6-1절)
     hooks.rs              CLI hook으로 터미널 세션 상태 읽기 (6-2절)
-    guard.rs              안전장치: 도구 쓰기 직전 규칙 검사 (6-2절)
+    guard.rs              안전장치: 도구 쓰기 직전 규칙 검사, 자동 허락·막음·사람 확인 나누기, 기다리지 않는 세션의 돌려보내기 글 (6-2절)
     rollback.rs           지시 되돌리기: 지시마다 폴더 모습을 git tree로 찍고 파일만 되돌림 (6-2절)
     journal.rs            프로젝트 기록: 막힘·멈춤·실패·되돌리기를 프로젝트마다 모음 (6-2절)
     memory.rs             기억 카드(마크다운 파일)·에이전트 제안·세션 시작 때 넣는 글·`fit memory` 명령 (6-7절)
     search.rs             통합 검색: SQLite FTS5 trigram + BM25, 메모리 색인을 원본과 맞춤 (6-7절)
-    flow.rs               멀티 에이전트 흐름: 계획→검토→Gate 1→작업자(앞 작업 기다리기, 끝나는 대로 합치기, 멈춘 작업만 다시·빼기)→검토→Gate 2 (6-3절)
+    flow.rs               멀티 에이전트 흐름: 계획→검토→Gate 1→작업자(앞 작업 기다리기, 끝나는 대로 합치기, 멈춘 작업만 다시·빼기, 사람을 기다리지 않고 미룬 명령 모으기)→검토→Gate 2 (6-3절)
     projects.rs           프로젝트(세션을 띄울 저장소) 목록 (6-1절)
     terminal.rs           PTY 터미널 · 터미널 보관소 (6-2절)
     adapter/terminal.rs   터미널 세션 어댑터 (claude-terminal)

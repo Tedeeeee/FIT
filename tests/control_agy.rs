@@ -8,7 +8,8 @@ use std::process::{Command, Stdio};
 
 use fit::control::adapter::{agy_args, agy_resume_args, write_agy_hooks};
 use fit::control::hooks::{
-    AGY_HOOKS_FILE, AGY_HOOKS_NAME, agy_hook_spec, agy_last_answer, agy_to_claude, map_hook,
+    AGY_ENV_NO_WAIT, AGY_HOOKS_FILE, AGY_HOOKS_NAME, agy_hook_spec, agy_last_answer, agy_to_claude,
+    map_hook,
 };
 use fit::control::worktree::WorktreeManager;
 use fit::harness::event::AgentEvent;
@@ -214,6 +215,10 @@ fn 턴_끝에는_대화_기록의_마지막_답을_담는다() {
 }
 
 fn run_agy_hook(payload: &Value) -> Value {
+    run_agy_hook_with(&[], payload)
+}
+
+fn run_agy_hook_with(env: &[(&str, &str)], payload: &Value) -> Value {
     let worktree = if cfg!(windows) {
         r"C:\wt\sess-1"
     } else {
@@ -227,6 +232,8 @@ fn run_agy_hook(payload: &Value) -> Value {
             "http://127.0.0.1:9/api/hooks/sess-1",
             "tok",
         ])
+        .env_remove(AGY_ENV_NO_WAIT)
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -310,6 +317,41 @@ fn fit_agy_hook은_허락_막음_사람_확인을_agy_말로_답한다() {
         "판단이 필요 없는 hook은 빈 답"
     );
     assert_eq!(run_agy_hook(&json!("깨진 입력")), json!({}));
+}
+
+#[test]
+fn 사람을_기다리지_않는_agy_세션은_사람_확인_명령을_묻지_않고_거절한다() {
+    let no_wait = [(AGY_ENV_NO_WAIT, "1")];
+    let remove = pre_tool("run_command", json!({ "CommandLine": "rm -rf build" }));
+    let deferred = run_agy_hook_with(&no_wait, &remove);
+    assert_eq!(deferred["decision"], "deny", "force_ask 대신 거절");
+    let reason = deferred["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("사람 확인") && reason.contains("기다리지 않아서"),
+        "{reason}"
+    );
+
+    assert_eq!(
+        run_agy_hook_with(
+            &no_wait,
+            &pre_tool("run_command", json!({ "CommandLine": "git status 2>&1" }))
+        )["decision"],
+        "allow"
+    );
+    let push = run_agy_hook_with(
+        &no_wait,
+        &pre_tool(
+            "run_command",
+            json!({ "CommandLine": "git push origin main" }),
+        ),
+    );
+    assert_eq!(push["decision"], "deny");
+    assert!(!push["reason"].as_str().unwrap().contains("기다리지 않아서"));
+    assert_eq!(
+        run_agy_hook_with(&[(AGY_ENV_NO_WAIT, "")], &remove)["decision"],
+        "force_ask",
+        "빈 값은 꺼진 것"
+    );
 }
 
 #[test]

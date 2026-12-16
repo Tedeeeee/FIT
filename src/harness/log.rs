@@ -115,6 +115,12 @@ fn to_json(event: &AgentEvent) -> Value {
             "toolCallId": tool_call_id, "toolName": tool_name, "isError": is_error,
             "durationMs": duration_ms, "output": output
         }),
+        AgentEvent::ToolDeferred {
+            tool_name,
+            detail,
+            reason,
+            ..
+        } => json!({ "toolName": tool_name, "detail": detail, "reason": reason }),
         AgentEvent::NeedsUserInput {
             reason,
             attempt_count,
