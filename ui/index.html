@@ -409,6 +409,35 @@
     div.mrow.jrow:hover { background: none; }
     .jrow .jk { font-size: 11px; font-weight: 650; color: var(--t2); white-space: nowrap; }
     .jrow .jk.fail { color: var(--fail); }
+    /* 기억 카드 줄: 오른쪽 태그 */
+    .mtags { display: inline-flex; gap: 4px; min-width: 0; }
+    .mtag { font-size: 11px; color: var(--t2); border: 1px solid var(--line-2); border-radius: 5px; padding: 0 5px; white-space: nowrap; max-width: 90px; overflow: hidden; text-overflow: ellipsis; }
+    /* 프로젝트 홈 검색 칸 (입력칸 아래, 다시 그리지 않음) */
+    .hsearch { margin-top: 16px; }
+    .hsearch[hidden] { display: none; }
+    .hs-box { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel); color: var(--t3); cursor: text; }
+    .hs-box:focus-within { border-color: var(--acc-line); }
+    .hs-box .svg { width: 14px; height: 14px; flex-shrink: 0; }
+    .hs-box input { flex: 1; min-width: 0; height: 100%; background: transparent; border: none; outline: none; color: var(--text); }
+    .hs-box input::placeholder { color: var(--t3); }
+    .hs-list:not(:empty) { margin-top: 14px; }
+    .hs-list .mini { margin-bottom: 0; }
+    .srow .sb { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.5; }
+    .srow mark { background: rgba(255, 255, 255, 0.13); color: var(--text); border-radius: 3px; padding: 0 1px; }
+    /* 기억 카드 편집 창 */
+    .dialog.mem { width: min(640px, 100%); max-height: min(780px, 100%); overflow-y: auto; gap: 12px; }
+    .dialog p.mem-note { font-size: 12.5px; margin-top: -6px; }
+    .mf { display: flex; flex-direction: column; gap: 5px; }
+    .mf .mk { display: flex; justify-content: space-between; color: var(--t3); font-size: 12px; }
+    .mf .cnt { font-variant-numeric: tabular-nums; }
+    .mf .cnt.over { color: var(--fail); font-weight: 650; }
+    .mf input, .mf textarea { width: 100%; border-radius: 8px; border: 1px solid var(--line-2); background: var(--bg); outline: none; color: var(--text); }
+    .mf input { height: 32px; padding: 0 10px; }
+    .mf textarea { resize: vertical; padding: 8px 10px; line-height: 1.55; }
+    .mf textarea.mono { font-family: var(--mono); font-size: 12.5px; min-height: 180px; }
+    .mf input:focus, .mf textarea:focus { border-color: var(--acc-line); }
+    .mf input::placeholder, .mf textarea::placeholder { color: var(--t3); }
+    .dialog .acts .grow { flex: 1; }
     /* 홈 세션 목록: 한 줄에 제목·상태·할 일 */
     .hrow { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 2px 9px; align-items: center; padding: 8px; border-radius: 8px; cursor: pointer; }
     .hrow:hover, .hrow.ctx-on { background: var(--hover); }
@@ -950,6 +979,9 @@
       play: '<path d="M8 5.5v13l10-6.5z"/>',
       archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
       undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+      search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+      // 기억 카드: 접힌 귀퉁이가 있는 메모
+      note: '<path d="M5 4h14v11l-5 5H5z"/><path d="M14 20v-5h5"/><path d="M8.5 9h7M8.5 12.5h4"/>',
       // 흐름: 하나가 여럿으로 갈라진다
       flow: '<circle cx="5" cy="12" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 12h2c2.4 0 2.6-6 5-6h3M9 12c2.4 0 2.6 6 5 6h3"/>',
       merge: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="9" r="2"/><path d="M6 7v10"/><path d="M18 11c0 4.5-5 5-11 6.5"/>'
@@ -2266,14 +2298,14 @@
       if (ui.view !== 'session') closeTerminalView();
       if (ui.view === 'home') {
         bodyKey = null;
-        // 입력칸은 옮기지 않고 위아래 내용만 다시 그린다. 그래야 쓰던 글과 커서가 그대로 남는다.
+        // 입력칸·검색 칸은 옮기지 않고 위아래 내용만 다시 그린다. 그래야 쓰던 글과 커서(한글 조합)가 그대로 남는다.
         let page = main.firstElementChild;
         if (!page || !page.classList.contains('home')) {
           page = el('div', 'page home');
-          page.append(el('div', 'hello'), C.root, el('div'));
+          page.append(el('div', 'hello'), C.root, searchRoot(), el('div'));
           main.replaceChildren(page);
         }
-        fillHome(page.children[0], page.children[2]);
+        fillHome(page.children[0], page.children[3]);
         return;
       }
       // 세션 화면: 위(제목·단추·알림) + 아래(가운데 터미널 + 오른쪽 옆 칸)
@@ -2389,8 +2421,14 @@
         }
         left.append(head, box);
       }
-      // 프로젝트 기록: 이 프로젝트에서 막힌 일·멈춘 일·실패·되돌린 일 (고른 프로젝트 홈에만, 세션 화면에는 안 넣는다)
-      if (scopeProject()) left.appendChild(journalSection(scopeProject()));
+      // 기억 카드(사람이 써 두는 프로젝트 기억)와 프로젝트 기록(막힌 일·멈춘 일·실패·되돌린 일): 고른 프로젝트 홈에만
+      const sp = scopeProject();
+      if (sp) left.append(memorySection(sp), journalSection(sp));
+      // 검색 칸도 고른 프로젝트 홈에만. 프로젝트가 바뀌면 지난 결과를 지운다.
+      if (SR.root) {
+        SR.root.hidden = !sp;
+        if (SR.projectId !== (sp?.id ?? null)) { SR.projectId = sp?.id ?? null; clearSearch(); }
+      }
 
       // 오른쪽: 지금 상태 — 돌고 있는 세션 · 돌고 있는 오케스트레이션 · 지난 세션(접어 둠) · 정리할 워크트리
       const right = el('div');
@@ -2448,6 +2486,225 @@
       restBox.replaceChildren(...page.childNodes);
     }
 
+
+    // ---------- 기억 카드 ----------
+    // 사람이 프로젝트마다 써 두는 마크다운 카드. 요약은 세션을 시작할 때 에이전트에게 들어가고, 본문은 에이전트가 `fit memory read`로 읽는다.
+    // API: GET/POST /api/projects/{id}/memory · GET/PUT/DELETE …/memory/{card}. 규칙에 걸리면 400 + 서버 문구.
+    const memories = new Map(); // 프로젝트 ID → { at, loading, cards, error }
+    function memoryOf(projectId) {
+      const m = memories.get(projectId);
+      if (!m || (!m.loading && Date.now() - m.at > 30000)) loadMemory(projectId);
+      return memories.get(projectId);
+    }
+    async function loadMemory(projectId) {
+      const prev = memories.get(projectId);
+      memories.set(projectId, { at: Date.now(), loading: true, cards: prev?.cards });
+      let next;
+      try { next = { at: Date.now(), cards: (await getJson(`/api/projects/${encodeURIComponent(projectId)}/memory`)).cards || [] }; }
+      catch (e) { next = { at: Date.now(), cards: prev?.cards, error: e.message }; }
+      memories.set(projectId, next);
+      if (ui.view === 'home') renderMain();
+    }
+    function memorySection(p) {
+      const m = memoryOf(p.id);
+      const cards = m?.cards;
+      const sec = el('div', 'jsec');
+      const head = el('div', 'sec-h', '기억 카드 ');
+      head.appendChild(el('span', 'n', cards ? String(cards.length) : ''));
+      const add = button('btn sm ghost line more', '카드', () => openMemoryEditor(p.id, null), 'plus');
+      add.title = '이 프로젝트에서 에이전트가 알아 둘 것을 카드로 써 둬요';
+      head.appendChild(add);
+      const box = el('div', 'mini');
+      if (!cards) box.appendChild(el('div', 'mini-empty', m?.error ? `카드를 읽지 못했어요 — ${m.error}` : '불러오는 중…'));
+      else if (!cards.length) box.appendChild(el('div', 'mini-empty', '없어요'));
+      else cards.forEach(c => box.appendChild(memoryRow(p.id, c)));
+      sec.append(head, box);
+      return sec;
+    }
+    // 카드 한 줄: [메모] 제목 … 태그 / 요약. 누르면 편집 창
+    function memoryRow(projectId, c) {
+      const row = button('mrow', null, () => openMemoryEditor(projectId, c.id));
+      const ic = el('span', 'ag demo');
+      ic.appendChild(icon('note'));
+      const tags = el('span', 'r mtags');
+      c.tags.slice(0, 3).forEach(t => tags.appendChild(el('span', 'mtag', t)));
+      if (c.tags.length > 3) tags.appendChild(el('span', 'mtag', `+${c.tags.length - 3}`));
+      row.append(ic, el('span', 't', c.title), tags, el('span', 'sb', c.summary || '요약 없음'));
+      row.title = [c.title, c.summary, c.tags.length ? c.tags.join(', ') : ''].filter(Boolean).join('\n');
+      return row;
+    }
+    // 편집 창: 제목 / 요약(300자) / 태그(쉼표로 나눔) / 본문(8,000자). 고친 채로 닫으려 하면 한 번 묻는다.
+    async function openMemoryEditor(projectId, cardId) {
+      const api = `/api/projects/${encodeURIComponent(projectId)}/memory`;
+      const back = el('div', 'scrim');
+      const box = el('div', 'dialog mem');
+      box.setAttribute('role', 'dialog');
+      back.appendChild(box);
+      document.body.appendChild(back);
+      let dirty = false;
+      const close = () => back.remove();
+      const tryClose = async () => {
+        if (!dirty || await confirmDialog({ title: '저장하지 않고 닫을까요?', body: '고친 내용은 사라져요.', okLabel: '닫기', danger: true })) close();
+      };
+      back.closeScrim = tryClose;
+      back.onclick = (e) => { if (e.target === back) tryClose(); };
+
+      const heading = cardId ? '기억 카드 고치기' : '새 기억 카드';
+      box.replaceChildren(el('h2', null, heading), el('p', null, '불러오는 중…'));
+      let card = { title: '', summary: '', tags: [], body: '' };
+      if (cardId) {
+        try { card = await getJson(`${api}/${encodeURIComponent(cardId)}`); }
+        catch (e) {
+          const a = el('div', 'acts');
+          a.appendChild(button('btn', '닫기', close));
+          box.replaceChildren(el('h2', null, heading), el('p', 'rb-err', e.message), a);
+          return;
+        }
+      }
+
+      const len = (s) => [...s].length;
+      const control = (tag, value, placeholder) => {
+        const x = document.createElement(tag);
+        x.value = value;
+        x.placeholder = placeholder;
+        x.oninput = () => { dirty = true; update(); };
+        return x;
+      };
+      const title = control('input', card.title, '예: 배포 순서');
+      title.maxLength = 100;
+      const summary = control('textarea', card.summary, '에이전트가 세션을 시작할 때 읽는 한두 줄');
+      summary.rows = 2;
+      const tags = control('input', card.tags.join(', '), '쉼표로 나눠요 — 예: 배포, 빌드');
+      const body = control('textarea', card.body, '자세한 내용 (마크다운)');
+      body.rows = 12;
+      body.className = 'mono';
+      const sumCnt = el('span', 'cnt');
+      const bodyCnt = el('span', 'cnt');
+      const field = (label, input, count) => {
+        const f = el('label', 'mf');
+        const k = el('span', 'mk', label);
+        if (count) k.appendChild(count);
+        f.append(k, input);
+        return f;
+      };
+      const err = el('p', 'rb-err');
+      err.hidden = true;
+      const fail = (e) => { err.textContent = e.message; err.hidden = false; update(); };
+      const done = (text) => {
+        close();
+        memories.delete(projectId);
+        renderMain();
+        // 검색 결과가 떠 있으면 바뀐 카드로 다시 찾는다
+        if (SR.list?.childNodes.length && SR.input.value.trim()) runSearch();
+        toast(text);
+      };
+
+      const save = button('btn acc', '저장', async () => {
+        save.disabled = true;
+        err.hidden = true;
+        const payload = {
+          title: title.value.trim(),
+          summary: summary.value.trim(),
+          tags: tags.value.split(/[,，]/).map(t => t.trim().replace(/^#/, '')).filter(Boolean),
+          body: body.value
+        };
+        try { await postJson(cardId ? `${api}/${encodeURIComponent(cardId)}` : api, cardId ? 'PUT' : 'POST', payload); }
+        catch (e) { fail(e); return; }
+        done(cardId ? '기억 카드를 고쳤어요.' : '기억 카드를 만들었어요.');
+      });
+      function update() {
+        const sl = len(summary.value);
+        const bl = len(body.value);
+        sumCnt.textContent = `${sl}/300`;
+        sumCnt.classList.toggle('over', sl > 300);
+        bodyCnt.textContent = `${bl.toLocaleString()}/8,000`;
+        bodyCnt.classList.toggle('over', bl > 8000);
+        save.disabled = !title.value.trim();
+      }
+
+      const acts = el('div', 'acts');
+      if (cardId) {
+        acts.append(button('btn ghost line danger', '삭제', async () => {
+          if (!await confirmDialog({ title: '기억 카드를 지울까요?', body: `"${card.title}" 카드를 지워요. 되돌릴 수 없어요.`, okLabel: '지우기', danger: true })) return;
+          try { await postJson(`${api}/${encodeURIComponent(cardId)}`, 'DELETE'); }
+          catch (e) { fail(e); return; }
+          done('기억 카드를 지웠어요.');
+        }, 'trash'), el('span', 'grow'));
+      }
+      acts.append(button('btn', '그만두기', tryClose), save);
+      box.replaceChildren(el('h2', null, heading),
+        el('p', 'mem-note', '요약은 세션을 시작할 때 에이전트에게 들어가요. 본문은 에이전트가 필요할 때 읽어요.'),
+        field('제목', title), field('요약', summary, sumCnt), field('태그', tags), field('본문', body, bodyCnt), err, acts);
+      update();
+      title.focus();
+    }
+
+    // ---------- 프로젝트 홈 검색 ----------
+    // 입력칸(C.root)처럼 한 번 만들어 두고 다시 그리지 않는다 — 홈은 자주 다시 그려져서, 다시 만들면 쓰던 글·한글 조합이 끊긴다.
+    // GET /api/search?q=&project=&limit=20 → { results: [{ kind, id, projectId, title, snippet, at, score }](관련도 순), terms }
+    const SR = { root: null, input: null, list: null, projectId: null, seq: 0 };
+    const SEARCH_KIND = { CARD: '카드', SESSION: '세션', JOURNAL: '기록' };
+    function searchRoot() {
+      if (SR.root) return SR.root;
+      SR.root = el('div', 'hsearch');
+      const box = el('label', 'hs-box');
+      SR.input = document.createElement('input');
+      SR.input.type = 'text';
+      SR.input.placeholder = '이 프로젝트에서 찾기 — 기억 카드 · 세션 · 기록 (Enter)';
+      SR.input.onkeydown = (e) => {
+        if (e.isComposing) return;
+        if (e.key === 'Enter') { e.preventDefault(); runSearch(); }
+        else if (e.key === 'Escape' && (SR.input.value || SR.list.childNodes.length)) { e.preventDefault(); clearSearch(); }
+      };
+      box.append(icon('search'), SR.input);
+      SR.list = el('div', 'hs-list');
+      SR.root.append(box, SR.list);
+      return SR.root;
+    }
+    function clearSearch() {
+      SR.seq++;
+      if (!SR.root) return;
+      SR.input.value = '';
+      SR.list.replaceChildren();
+    }
+    async function runSearch() {
+      const q = SR.input.value.trim();
+      const p = scopeProject();
+      if (!q || !p) { clearSearch(); return; }
+      const seq = ++SR.seq;
+      SR.list.replaceChildren(el('div', 'mini-empty', '찾는 중…'));
+      let data;
+      try { data = await getJson(`/api/search?q=${encodeURIComponent(q)}&project=${encodeURIComponent(p.id)}&limit=20`); }
+      catch (e) { if (seq === SR.seq) SR.list.replaceChildren(el('div', 'mini-empty', e.message)); return; }
+      if (seq !== SR.seq) return;
+      const results = data.results || [];
+      const head = el('div', 'sec-h', '찾은 것 ');
+      head.append(el('span', 'n', String(results.length)), button('btn sm ghost more', '닫기', clearSearch, 'x'));
+      const box = el('div', 'mini');
+      if (!results.length) box.appendChild(el('div', 'mini-empty', '찾은 게 없어요'));
+      results.forEach(r => box.appendChild(searchRow(r, data.terms || [])));
+      SR.list.replaceChildren(head, box);
+    }
+    // 결과 한 줄: [카드/세션/기록] 제목 … 시간 / 글 조각. 카드는 편집 창, 세션·기록은 그 세션이 목록에 있으면 세션 화면으로
+    function searchRow(r, terms) {
+      const s = r.kind !== 'CARD' && sessions.get(r.id);
+      const open = r.kind === 'CARD' ? () => openMemoryEditor(r.projectId || SR.projectId, r.id) : s ? () => openSession(s.id) : null;
+      const row = open ? button('mrow jrow srow', null, open) : el('div', 'mrow jrow srow');
+      if (!open) row.title = '목록에서 뺀 세션이라 열 수 없어요';
+      const t = el('span', 't');
+      t.append(...marked(r.title, terms));
+      const sb = el('span', 'sb');
+      sb.append(...marked(r.snippet || '', terms));
+      row.append(el('span', 'jk', SEARCH_KIND[r.kind] || r.kind), t, el('span', 'r', ago(r.at)), sb);
+      return row;
+    }
+    // 글에서 검색어를 대소문자 상관없이 <mark>로 표시한다 (글은 텍스트로만 넣어 HTML로 읽히지 않는다)
+    function marked(text, terms) {
+      const words = terms.filter(Boolean).sort((a, b) => b.length - a.length).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      if (!words.length) return [text];
+      return text.split(new RegExp(`(${words.join('|')})`, 'gi'))
+        .map((part, i) => (i % 2 ? el('mark', null, part) : part)).filter(x => x !== '');
+    }
 
     // ---------- 프로젝트 기록 ----------
     // GET /api/projects/{id}/journal → { entries(최근 것부터), often(같은 일이 2번 넘게, 많은 순) }
