@@ -497,6 +497,18 @@
     .s-head h1 .tx.rn { cursor: pointer; border-radius: 5px; padding: 0 4px; margin: 0 -4px; }
     .s-head h1 .tx.rn:hover { background: var(--hover); }
     .s-head h1 .tx.rn:focus-visible { outline: 2px solid var(--acc-line); }
+    /* 권한 모드 방패 단추와 메뉴: 전체 액세스는 노랗게 */
+    .btn.pmode > .svg:last-child { width: 12px; height: 12px; color: var(--t3); margin-left: -2px; }
+    .btn.pmode.full { color: #E3B341; border-color: rgba(227, 179, 65, 0.45); }
+    .btn.pmode.full > .svg:last-child { color: inherit; }
+    .pop.pmode-m { width: 330px; }
+    .pmo { display: grid; grid-template-columns: 15px minmax(0, 1fr); column-gap: 9px; row-gap: 1px; width: 100%; padding: 7px 10px; border-radius: 7px; text-align: left; }
+    .pmo:hover, .pmo:focus-visible { background: var(--hover); outline: none; }
+    .pmo > .svg, .pmo > span:first-child { grid-row: span 2; width: 14px; height: 14px; margin-top: 2px; color: var(--acc); }
+    .pmo .l { color: var(--text); font-size: 12.5px; font-weight: 600; }
+    .pmo.on .l { color: var(--acc); }
+    .pmo .d { color: var(--t3); font-size: 11.5px; line-height: 1.45; }
+    .pmode-m .note { margin: 4px 6px 2px; padding: 7px 4px 4px; border-top: 1px solid var(--line); color: var(--t3); font-size: 11.5px; line-height: 1.5; }
     /* 이름 바꾸기 · 허락 명령 창 */
     .dialog.perm { width: min(520px, 100%); }
     .dialog.perm .rb-err code { font-family: var(--mono); font-size: 0.92em; background: var(--fail-bg); border-radius: 4px; padding: 0 4px; }
@@ -1056,7 +1068,7 @@
       TurnStarted: '턴 시작', TurnRetried: '다시 시도', ToolRequested: '도구 요청', ToolBlocked: '도구 막힘',
       ToolExecuted: '도구 실행', NeedsUserInput: '확인 필요', TurnCompleted: '끝남', TurnFailed: '실패',
       AdapterError: '실행 오류', CancelRequested: '종료', TerminalClosedWithFit: '터미널 닫힘', Resumed: '이어 감', SharedOriginal: '같은 폴더 주의',
-      MemoryProposed: '메모 제안', ToolDeferred: '미룬 명령'
+      MemoryProposed: '메모 제안', ToolDeferred: '미룬 명령', PermissionModeChanged: '권한 모드'
     };
 
     const sessions = new Map();
@@ -1890,6 +1902,70 @@
       back.onclick = (e) => { if (e.target === back) close(); };
       document.body.appendChild(back);
       return { box, close };
+    }
+
+    // ---------- 세션 권한 모드 (방패, ADR-0012) ----------
+    // 세션 머리 방패 단추 → 네 모드 메뉴. 에이전트가 무엇을 사람에게 묻는지 고른다. 돌고 있는 세션도 다음 도구 호출부터 바로 적용.
+    // 어느 모드든 작업 폴더 밖 수정·비밀 파일·main push는 막는다. 전체 액세스는 단추를 노랗게 둬서 켜 둔 걸 잊지 않게.
+    // API: PATCH /api/sessions/{id}/preferences {permissionMode} → 세션 (WebSocket으로도 온다)
+    const PERMISSION_MODES = [
+      { id: 'ASK', label: '승인 요청', desc: '파일 수정도, 자동 허락 목록 밖 명령도 사람이 확인해요' },
+      { id: 'ACCEPT_EDITS', label: '편집 허용', desc: '작업 폴더 안 파일 수정은 허락하고, 목록 밖 명령은 사람이 확인해요 (기본)' },
+      { id: 'AUTO', label: '대신 승인', desc: '위험한 명령(지우기·되돌리기 어려운 git·설치·네트워크 등)만 묻고 나머지는 FIT가 허락해요' },
+      { id: 'FULL', label: '전체 액세스', desc: '묻지 않아요. 에이전트 스스로의 허락 요청까지 FIT가 허락해요' }
+    ];
+    function permissionModeOf(s) { return PERMISSION_MODES.find(m => m.id === s.permissionMode) || PERMISSION_MODES[1]; }
+    function permissionButton(s) {
+      const m = permissionModeOf(s);
+      const key = `pm:${s.id}`;
+      const b = button(`btn ghost line pmode${m.id === 'FULL' ? ' full' : ''}`, m.label, () => {
+        if (popOpen?.key === key) closePopover(); else openPermissionMenu(b, s);
+      }, 'shield');
+      b.appendChild(icon('down'));
+      b.title = `권한 모드: ${m.label}\n${m.desc}`;
+      b.setAttribute('aria-haspopup', 'menu');
+      b.setAttribute('aria-expanded', String(popOpen?.key === key));
+      // 머리 줄은 세션 소식마다 다시 그려진다: 열려 있는 메뉴는 새 단추에 다시 붙인다
+      if (popOpen?.key === key) popOpen.anchor = b;
+      return b;
+    }
+    function openPermissionMenu(anchor, s) {
+      closePopover();
+      const pop = el('div', 'pop pm pmode-m');
+      pop.setAttribute('role', 'menu');
+      pop.appendChild(el('div', 'pm-lb', '권한 모드'));
+      const cur = permissionModeOf(s).id;
+      PERMISSION_MODES.forEach(m => {
+        const on = m.id === cur;
+        const b = button(`pmo${on ? ' on' : ''}`, null, () => { closePopover(); if (!on) setPermissionMode(s, m); });
+        b.setAttribute('role', 'menuitemradio');
+        b.setAttribute('aria-checked', String(on));
+        b.append(on ? icon('check') : el('span'), el('span', 'l', m.label), el('span', 'd', m.desc));
+        pop.appendChild(b);
+      });
+      pop.appendChild(el('div', 'note', '작업 폴더 밖 수정·비밀 파일·main push는 어느 모드든 그대로 막혀요.'));
+      pop.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+        ev.preventDefault();
+        const list = [...pop.querySelectorAll('.pmo')];
+        const i = list.indexOf(document.activeElement);
+        list[(i + (ev.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
+      });
+      document.body.appendChild(pop);
+      // 단추 오른쪽 끝에 맞춰 아래로
+      const r = anchor.getBoundingClientRect();
+      pop.style.top = `${Math.max(8, Math.min(r.bottom + 6, window.innerHeight - pop.offsetHeight - 8))}px`;
+      pop.style.left = `${Math.max(8, Math.min(r.right - pop.offsetWidth, window.innerWidth - pop.offsetWidth - 8))}px`;
+      anchor.setAttribute('aria-expanded', 'true');
+      popOpen = { el: pop, anchor, key: `pm:${s.id}` };
+    }
+    async function setPermissionMode(s, m) {
+      try {
+        const updated = await postJson(`/api/sessions/${encodeURIComponent(s.id)}/preferences`, 'PATCH', { permissionMode: m.id });
+        sessions.set(updated.id, updated);
+        render();
+        toast(`권한 모드: ${m.label} — ${terminalAlive(updated) ? '다음 도구 호출부터 바로 적용돼요.' : '이어 가면 그때부터 적용돼요.'}`);
+      } catch (e) { toast(e.message, true); }
     }
 
     // ---------- 세션 이름 바꾸기 ----------
@@ -3381,6 +3457,8 @@
       // 터미널이 꺼졌으면 같은 곳(원본 폴더 또는 남아 있는 워크트리)에서 대화를 이어 갈 수 있다.
       // 본문에 닫힘 줄(이어 가기 단추)이 보이면 여기서는 뺀다.
       const gone = terminalGone(s) || terminalEnded(s);
+      // 권한 모드(방패): 돌고 있거나 이어 갈 수 있는 터미널 세션만
+      if (isTerminalSession(s) && (terminalAlive(s) || canResume(s))) acts.appendChild(permissionButton(s));
       if (canResume(s) && !gone) acts.appendChild(button('btn', '이어 가기', () => resumeSession(s.id), 'play'));
       if (w && !w.running) {
         if (w.exists) acts.appendChild(button('btn', '남기기', () => worktreeAction(s.id, 'keep'), 'keep'));
