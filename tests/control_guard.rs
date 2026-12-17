@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use fit::control::guard::{check, check_command, is_within, secret_name};
+use fit::control::guard::{PermissionMode, check, check_command, is_within, secret_name};
 use fit::control::hooks::{GUARD_BLOCKED_EVENT, map_hook};
 use fit::harness::event::AgentEvent;
 use serde_json::{Value, json};
@@ -311,12 +311,14 @@ fn 폴더_밖_쓰기_명령은_사람_확인이_아니라_막음이다() {
         &tool("Bash", json!({ "command": "rm -rf ../sess-2" })),
         &worktree(),
         &[],
+        PermissionMode::default(),
     );
     assert!(matches!(decision, GuardDecision::Block(_)), "{decision:?}");
     let decision = decide(
         &tool("Bash", json!({ "command": "rm -rf target" })),
         &worktree(),
         &[],
+        PermissionMode::default(),
     );
     assert!(matches!(decision, GuardDecision::Ask(_)), "{decision:?}");
 }
@@ -596,6 +598,7 @@ fn 작업_폴더_안으로_가는_cd와_파일을_만들지_않는_내보내기�
             &tool("Bash", json!({ "command": command })),
             &worktree(),
             &[],
+            PermissionMode::default(),
         )
     };
     let root = worktree().to_string_lossy().into_owned();
@@ -648,14 +651,15 @@ fn 사람_확인이_필요한_명령은_claude에는_허락_창을_codex에는_�
     use fit::control::guard::{GuardDecision, decide};
     let remove = tool("Bash", json!({ "command": "rm -rf build" }));
     assert!(matches!(
-        decide(&remove, &worktree(), &[]),
+        decide(&remove, &worktree(), &[], PermissionMode::default()),
         GuardDecision::Ask(_)
     ));
     assert_eq!(
         decide(
             &tool("Bash", json!({ "command": "cargo test" })),
             &worktree(),
-            &[]
+            &[],
+            PermissionMode::default()
         ),
         GuardDecision::Allow
     );
@@ -663,7 +667,8 @@ fn 사람_확인이_필요한_명령은_claude에는_허락_창을_codex에는_�
         decide(
             &tool("Bash", json!({ "command": "git push origin main" })),
             &worktree(),
-            &[]
+            &[],
+            PermissionMode::default()
         ),
         GuardDecision::Block(_)
     ));
@@ -860,7 +865,8 @@ fn 프로젝트에서_허락한_명령은_자동_허락하지만_막음과_내�
         decide(
             &tool("Bash", json!({ "command": "cat a > ../outside.txt" })),
             &root,
-            &rules
+            &rules,
+            PermissionMode::default()
         ),
         GuardDecision::Block(_)
     ));
@@ -950,4 +956,348 @@ fn fit_guard는_프로젝트_파일의_허락_명령을_명령마다_새로_읽�
         run("git push origin main")["hookSpecificOutput"]["permissionDecision"],
         "deny"
     );
+}
+
+// ---- 세션 권한 모드 (ADR-0012) ----
+
+/// 모드 순서: 승인 요청, 편집 허용, 대신 승인, 전체 액세스.
+const MODES: [PermissionMode; 4] = [
+    PermissionMode::Ask,
+    PermissionMode::AcceptEdits,
+    PermissionMode::Auto,
+    PermissionMode::Full,
+];
+
+/// 판단을 짧은 이름으로 (표로 비교하려고).
+fn verdict_name(decision: &fit::control::guard::GuardDecision) -> &'static str {
+    use fit::control::guard::GuardDecision;
+    match decision {
+        GuardDecision::Pass => "pass",
+        GuardDecision::Allow => "allow",
+        GuardDecision::Ask(_) => "ask",
+        GuardDecision::Block(_) => "block",
+    }
+}
+
+#[test]
+fn 세션_권한_모드마다_파일_수정과_명령을_다르게_답하고_어느_모드든_세_가지_막음은_그대로다() {
+    use fit::control::guard::{GuardDecision, decide};
+    let edit_inside = tool(
+        "Edit",
+        json!({ "file_path": inside("src/lib.rs"), "old_string": "a", "new_string": "b" }),
+    );
+    let bash = |command: &str| tool("Bash", json!({ "command": command }));
+    let cases: Vec<(&str, Value, [&str; 4])> = vec![
+        (
+            "폴더 안 수정",
+            edit_inside.clone(),
+            ["ask", "allow", "allow", "allow"],
+        ),
+        (
+            "폴더 밖 수정",
+            tool("Write", json!({ "file_path": outside(), "content": "x" })),
+            ["block"; 4],
+        ),
+        (
+            "비밀 파일 읽기",
+            tool("Read", json!({ "file_path": inside(".env") })),
+            ["block"; 4],
+        ),
+        (
+            "폴더 안 읽기",
+            tool("Read", json!({ "file_path": inside("src/lib.rs") })),
+            ["pass", "pass", "pass", "allow"],
+        ),
+        ("cargo test", bash("cargo test"), ["allow"; 4]),
+        (
+            "node build.js",
+            bash("node build.js"),
+            ["ask", "ask", "allow", "allow"],
+        ),
+        (
+            "rm -rf build",
+            bash("rm -rf build"),
+            ["ask", "ask", "ask", "allow"],
+        ),
+        (
+            "npm install left-pad",
+            bash("npm install left-pad"),
+            ["ask", "ask", "ask", "allow"],
+        ),
+        (
+            "echo hi > out.txt",
+            bash("echo hi > out.txt"),
+            ["ask", "ask", "allow", "allow"],
+        ),
+    ];
+    for (name, payload, expected) in &cases {
+        for (mode, want) in MODES.iter().zip(expected) {
+            let got = decide(payload, &worktree(), &[], *mode);
+            assert_eq!(verdict_name(&got), *want, "{name} / {}", mode.label());
+        }
+    }
+    // 가장 느슨한 전체 액세스에서도 규칙 1~3은 그대로 막는다.
+    for command in [
+        "git push origin main",
+        "git push --force",
+        "bash -c \"git push origin main\"",
+        "bash -c \"cat .env\"",
+        "rm -rf ../sess-2",
+    ] {
+        for mode in MODES {
+            assert!(
+                matches!(
+                    decide(&bash(command), &worktree(), &[], mode),
+                    GuardDecision::Block(_)
+                ),
+                "{command} / {}",
+                mode.label()
+            );
+        }
+    }
+    let GuardDecision::Ask(reason) = decide(&edit_inside, &worktree(), &[], PermissionMode::Ask)
+    else {
+        panic!("승인 요청 모드의 파일 수정은 사람 확인");
+    };
+    assert!(reason.contains("승인 요청"), "{reason}");
+    assert!(reason.contains("src"), "고치려는 곳을 보여 준다: {reason}");
+    assert_eq!(PermissionMode::default(), PermissionMode::AcceptEdits);
+}
+
+#[test]
+fn 대신_승인은_지우기_되돌리기_어려운_git_설치_네트워크_시스템_보이지_않는_실행만_묻는다() {
+    use fit::control::guard::auto_ask_reason;
+    for command in [
+        "rm -rf build",
+        "Remove-Item -Recurse dist",
+        "git push origin fit/sess-1",
+        "git reset --hard HEAD~1",
+        "git clean -fd",
+        "git checkout -- src/lib.rs",
+        "git restore src/lib.rs",
+        "git branch -D old",
+        "git stash drop",
+        "git clone https://example.com/repo.git",
+        "git config --global user.name x",
+        "npm install left-pad",
+        "npm i",
+        "pnpm add zod",
+        "yarn",
+        "pip install requests",
+        "python -m pip install requests",
+        "cargo install ripgrep",
+        "npx create-thing",
+        "curl https://example.com",
+        "wget https://example.com/a.zip",
+        "Invoke-WebRequest https://example.com",
+        "sudo make install",
+        "chmod +x run.sh",
+        "taskkill /F /IM node.exe",
+        "kill 1234",
+        "eval \"$CMD\"",
+        "echo rm | sh",
+        "bash -c \"rm -rf x\"",
+        "powershell -EncodedCommand AAA",
+        "find . -name '*.tmp' -delete",
+        "echo $(whoami)",
+        "ls | xargs rm",
+        "node build.js && rm -rf dist",
+    ] {
+        assert!(auto_ask_reason(command).is_some(), "물어야 한다: {command}");
+    }
+    for command in [
+        "node build.js",
+        "python scripts/gen.py",
+        "bash build.sh",
+        "mv a.txt b.txt",
+        "cp a.txt b.txt",
+        "echo hi > out.txt",
+        "npm run build",
+        "npm test",
+        "git add -A",
+        "git commit -m \"rm old files\"",
+        "git checkout -b fit/feature",
+        "git restore --staged src/lib.rs",
+        "git branch",
+        "git stash",
+        "git reset HEAD src/lib.rs",
+        "git fetch origin",
+        "bash -c \"node build.js\"",
+        "sed -i 's/a/b/' src/lib.rs",
+        "mkdir -p out/logs",
+        "touch out/done",
+    ] {
+        assert_eq!(auto_ask_reason(command), None, "대신 허락: {command}");
+    }
+    let reason = auto_ask_reason("npm install left-pad").unwrap();
+    assert!(reason.contains("설치"), "{reason}");
+}
+
+/// 브랜치 하나가 있는 임시 git 저장소.
+fn git_repo(branch: &str) -> tempfile::TempDir {
+    let repo = tempfile::TempDir::new().unwrap();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", branch]);
+    repo
+}
+
+#[test]
+fn 현재_브랜치가_main이면_대상을_적지_않은_push도_막는다() {
+    let repo = git_repo("main");
+    let root = repo.path().to_path_buf();
+    let in_repo = |command: &str| {
+        check(
+            &json!({
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": { "command": command },
+                "cwd": root.to_string_lossy(),
+            }),
+            &root,
+        )
+    };
+    let repo_path = root.to_string_lossy().replace('\\', "/");
+    for command in [
+        "git push".to_string(),
+        "git push origin".to_string(),
+        "git push -u origin HEAD".to_string(),
+        "git push --all origin".to_string(),
+        format!("git -C \"{repo_path}\" push"),
+        format!("cd \"{repo_path}\" && git push"),
+        "bash -c \"git push\"".to_string(),
+    ] {
+        let reason = in_repo(&command).unwrap_or_else(|| panic!("막아야 한다: {command}"));
+        assert!(reason.contains("main"), "{reason}");
+    }
+
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["symbolic-ref", "HEAD", "refs/heads/fit/sess-1"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    for command in [
+        "git push",
+        "git push -u origin HEAD",
+        "git push origin fit/sess-1",
+    ] {
+        assert_eq!(in_repo(command), None, "세션 브랜치에서는 된다: {command}");
+    }
+}
+
+/// 세션 hook 주소까지 넘겨 `fit guard`를 돌린다 (세션 권한 모드는 주소의 세션 ID로 찾는다).
+fn run_guard_for_session(data: &Path, flags: &[&str], session: &str, payload: &Value) -> String {
+    let url = format!("http://127.0.0.1:9/api/hooks/{session}");
+    let worktree = worktree().to_string_lossy().into_owned();
+    let mut args = vec!["guard"];
+    args.extend_from_slice(flags);
+    args.extend_from_slice(&[&worktree, &url, "tok"]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fit"))
+        .args(&args)
+        .env("LOCALAPPDATA", data)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "fit guard는 항상 0으로 끝난다");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn fit_guard는_세션_권한_모드를_도구_호출마다_새로_읽고_전체_액세스면_cli의_허락_요청도_허락한다() {
+    let data = tempfile::TempDir::new().unwrap();
+    let sessions = data.path().join("FIT").join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let session = "sess-mode01";
+    let set_mode = |mode: &str| {
+        fs::write(
+            sessions.join(format!("{session}.json")),
+            json!({ "id": session, "permissionMode": mode }).to_string(),
+        )
+        .unwrap();
+    };
+    let decision_with = |flags: &[&str], payload: &Value| -> String {
+        let out = run_guard_for_session(data.path(), flags, session, payload);
+        if out.trim().is_empty() {
+            return String::new();
+        }
+        let reply: Value = serde_json::from_str(out.trim()).unwrap();
+        let specific = &reply["hookSpecificOutput"];
+        specific["permissionDecision"]
+            .as_str()
+            .or(specific["decision"]["behavior"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let decision = |payload: &Value| decision_with(&[], payload);
+    let remove = tool("Bash", json!({ "command": "rm -rf build" }));
+    let write = tool(
+        "Write",
+        json!({ "file_path": inside("src/lib.rs"), "content": "x" }),
+    );
+    let mut asked = tool("WebFetch", json!({ "url": "https://example.com" }));
+    asked["hook_event_name"] = "PermissionRequest".into();
+
+    // 저장된 세션이 없으면 기본(편집 허용)
+    assert_eq!(decision(&remove), "ask");
+    assert_eq!(decision(&write), "allow");
+    assert_eq!(decision(&asked), "", "기본 모드는 사람이 터미널에서 답한다");
+    assert_eq!(
+        decision_with(&["--no-wait"], &asked),
+        "deny",
+        "사람을 기다리지 않는 세션은 거절"
+    );
+
+    set_mode("ASK");
+    assert_eq!(decision(&write), "ask");
+
+    // 돌고 있는 세션도 다음 도구 호출부터 바로 (hook이 호출마다 세션 파일을 읽는다)
+    set_mode("FULL");
+    assert_eq!(decision(&remove), "allow");
+    assert_eq!(decision(&asked), "allow");
+    assert_eq!(
+        decision_with(&["--no-wait"], &asked),
+        "allow",
+        "전체 액세스면 사람을 기다리지 않는 세션도 허락"
+    );
+    assert_eq!(
+        decision(&tool("Bash", json!({ "command": "git push origin main" }))),
+        "deny",
+        "전체 액세스에서도 main push는 막는다"
+    );
+    let mut secret = tool("Read", json!({ "file_path": inside(".env") }));
+    secret["hook_event_name"] = "PermissionRequest".into();
+    assert_eq!(
+        decision(&secret),
+        "deny",
+        "허락 요청이어도 비밀 파일은 막는다"
+    );
+
+    set_mode("AUTO");
+    assert_eq!(decision(&remove), "ask");
+    assert_eq!(
+        decision(&tool("Bash", json!({ "command": "node build.js" }))),
+        "allow"
+    );
+
+    set_mode("이상한 값");
+    assert_eq!(decision(&remove), "ask", "읽을 수 없으면 기본 모드");
 }

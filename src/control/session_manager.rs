@@ -15,6 +15,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::adapter::{AdapterRun, AgentAdapter, WorkspaceInfo};
+use super::guard::PermissionMode;
 use super::journal::{self, JournalKind, ProjectJournal};
 use super::model::{
     AutonomyLevel, DeferredCall, NotificationLevel, SessionLogEntry, SessionSnapshot,
@@ -28,6 +29,8 @@ use crate::harness::event::{
 use crate::util::{abbreviate, catch_panic};
 
 const MAX_TITLE_CHARS: usize = 36;
+/// 세션 권한 모드를 바꾼 기록의 사건 이름 (글: `편집 허용 → 전체 액세스`).
+pub const PERMISSION_MODE_CHANGED: &str = "PermissionModeChanged";
 
 /// 세션 상태가 바뀔 때 최신 스냅샷을 받는 구독자 (WebSocket 등). 클로저도 그대로 쓸 수 있다.
 pub trait SessionBroadcaster: Send + Sync {
@@ -77,6 +80,8 @@ pub struct NewSession {
     pub prompt: Option<String>,
     pub autonomy_level: Option<AutonomyLevel>,
     pub notification_level: Option<NotificationLevel>,
+    /// 세션 권한 모드 (ADR-0012). 비우면 기본(편집 허용).
+    pub permission_mode: Option<PermissionMode>,
     /// 원본 폴더에서 바로(`ORIGINAL`) / 세션 전용 작업 폴더(`WORKTREE`).
     /// 비우면 시작점(`baseRef`)을 준 요청(오케스트레이션)은 작업 폴더, 그 밖은 원본.
     pub workspace: Option<WorkspaceKind>,
@@ -189,6 +194,11 @@ impl SessionManager {
             .map(|r| r.trim().to_string())
             .filter(|r| !r.is_empty());
         session.no_wait = request.no_wait;
+        session
+            .state
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .permission_mode = request.permission_mode.unwrap_or_default();
         session.workspace = request.workspace.unwrap_or(if session.base_ref.is_some() {
             WorkspaceKind::Worktree
         } else {
@@ -439,15 +449,20 @@ impl SessionManager {
             })
     }
 
+    /// 세션 설정(자율성·알림·권한 모드)을 바꾼다. 비운 것은 그대로. 권한 모드는 저장된 기록에 바로 남아
+    /// 돌고 있는 세션의 안전장치도 다음 도구 호출부터 따른다 (ADR-0012).
     pub fn update_preferences(
         &self,
         id: &str,
         autonomy_level: Option<AutonomyLevel>,
         notification_level: Option<NotificationLevel>,
+        permission_mode: Option<PermissionMode>,
     ) -> Result<SessionSnapshot, SessionError> {
-        let updated = self
-            .require(id)?
-            .update_preferences(autonomy_level, notification_level);
+        let updated = self.require(id)?.update_preferences(
+            autonomy_level,
+            notification_level,
+            permission_mode,
+        );
         safe_broadcast(&self.broadcaster, &updated);
         Ok(updated)
     }
@@ -683,6 +698,7 @@ struct ManagedSession {
 struct SessionState {
     autonomy_level: AutonomyLevel,
     notification_level: NotificationLevel,
+    permission_mode: PermissionMode,
     status: SessionStatus,
     attention_reason: Option<String>,
     final_message: Option<String>,
@@ -736,6 +752,7 @@ impl ManagedSession {
             state: Mutex::new(SessionState {
                 autonomy_level,
                 notification_level,
+                permission_mode: PermissionMode::default(),
                 status: SessionStatus::Working,
                 attention_reason: None,
                 final_message: None,
@@ -790,6 +807,7 @@ impl ManagedSession {
             state: Mutex::new(SessionState {
                 autonomy_level: saved.autonomy_level,
                 notification_level: saved.notification_level,
+                permission_mode: saved.permission_mode,
                 status,
                 attention_reason,
                 final_message: saved.final_message,
@@ -865,6 +883,7 @@ impl ManagedSession {
             status: state.status,
             autonomy_level: state.autonomy_level,
             notification_level: state.notification_level,
+            permission_mode: state.permission_mode,
             attention_reason: state.attention_reason.clone(),
             final_message: state.final_message.clone(),
             should_notify: state_machine::should_notify(
@@ -1062,6 +1081,7 @@ impl ManagedSession {
         &self,
         autonomy: Option<AutonomyLevel>,
         notification: Option<NotificationLevel>,
+        permission: Option<PermissionMode>,
     ) -> SessionSnapshot {
         let mut state = self.lock();
         if let Some(autonomy) = autonomy {
@@ -1071,6 +1091,18 @@ impl ManagedSession {
             state.notification_level = notification;
         }
         state.updated_at = Utc::now();
+        // 권한을 바꾼 것은 세션 기록에 남긴다 (언제부터 묻지 않았는지 되짚게).
+        if let Some(mode) = permission.filter(|m| *m != state.permission_mode) {
+            let summary = format!("{} → {}", state.permission_mode.label(), mode.label());
+            state.permission_mode = mode;
+            let at = state.updated_at;
+            state.logs.push(SessionLogEntry {
+                event_type: PERMISSION_MODE_CHANGED.into(),
+                summary,
+                is_error: false,
+                timestamp: at,
+            });
+        }
         self.snapshot_of(&state)
     }
 }

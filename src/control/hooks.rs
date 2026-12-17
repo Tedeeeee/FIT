@@ -642,9 +642,9 @@ pub fn claude_hook_settings(
         hooks.insert(event.to_string(), all.clone());
     }
     let ask = if no_wait { &guard } else { &handler };
-    if no_wait {
-        hooks.insert("PermissionRequest".to_string(), json!([{ "hooks": guard }]));
-    }
+    // claude 스스로의 허락 요청도 안전장치가 받는다: 사람을 기다리지 않는 세션은 돌려보내고, 전체 액세스면
+    // FIT가 허락하고, 그 밖에는 FIT에 알리기만 한다 (세션 권한 모드는 도중에 바뀔 수 있어 늘 넣는다).
+    hooks.insert("PermissionRequest".to_string(), json!([{ "hooks": guard }]));
     hooks.insert(
         "PreToolUse".to_string(),
         json!([
@@ -944,6 +944,13 @@ fn toml_string(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// hook 주소(`<서버>/api/hooks/<세션ID>`)의 세션 ID. 안전장치 hook이 세션 권한 모드를 찾을 때 쓴다.
+pub fn session_of_hook_url(url: &str) -> Option<&str> {
+    url.rsplit_once("/api/hooks/")
+        .map(|(_, id)| id.trim_end_matches('/'))
+        .filter(|id| !id.is_empty() && !id.contains(['/', '\\', '?', '#']))
 }
 
 /// 안전장치가 검사하는 도구 (claude hook matcher).

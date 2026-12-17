@@ -26,6 +26,7 @@ use super::flow::{
     FlowError, FlowManager, FlowSnapshot, Gate1Decision, Gate2Decision, NewFlow, RetryTask,
     RoleDefaults, TimelineEntry,
 };
+use super::guard::PermissionMode;
 use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
 use super::journal::{JournalView, ProjectJournal};
 use super::memory::{CardInput, CardSummary, MemoryCard, MemoryError, MemoryProposal, MemoryStore};
@@ -117,7 +118,7 @@ pub fn build_app_full(
     let session_store = projects
         .as_ref()
         .and_then(|p| p.data_dir())
-        .map(|dir| SessionStore::new(dir.join("sessions")));
+        .map(|dir| SessionStore::new(dir.join(super::session_store::SESSIONS_DIR)));
     let diffs = projects
         .as_ref()
         .and_then(|p| p.data_dir())
@@ -1580,19 +1581,31 @@ async fn rename_session(
 struct UpdatePreferences {
     autonomy_level: Option<AutonomyLevel>,
     notification_level: Option<NotificationLevel>,
+    permission_mode: Option<PermissionMode>,
 }
 
+/// 세션 설정 바꾸기. 권한 모드를 넓힐 수 있어서 다른 출처(Origin)의 요청은 403으로 막는다.
 async fn update_preferences(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     body: Result<Json<UpdatePreferences>, JsonRejection>,
-) -> ApiResult<SessionSnapshot> {
-    let Json(request) = body?;
-    Ok(Json(state.manager.update_preferences(
-        &id,
-        request.autonomy_level,
-        request.notification_level,
-    )?))
+) -> Response {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
+    }
+    let result = body.map_err(ApiError::from).and_then(|Json(request)| {
+        Ok(state.manager.update_preferences(
+            &id,
+            request.autonomy_level,
+            request.notification_level,
+            request.permission_mode,
+        )?)
+    });
+    match result {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(e) => e.into_response(),
+    }
 }
 
 /// 출처 검사를 업그레이드 요청 검증보다 먼저 해서, 허용되지 않은 출처는 항상 403으로 막는다.

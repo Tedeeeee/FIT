@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::guard::PermissionMode;
 use crate::harness::event::{Timestamp, TokenUsage};
 
 /// 세션 상태. priority가 낮을수록 사이드바 위쪽에 놓인다 (확인 필요가 맨 위).
@@ -97,6 +98,9 @@ pub struct SessionSnapshot {
     pub status: SessionStatus,
     pub autonomy_level: AutonomyLevel,
     pub notification_level: NotificationLevel,
+    /// 세션 권한 모드 (ADR-0012). 안전장치 hook이 저장된 기록에서 명령마다 읽는다. 없던 옛 기록은 기본(편집 허용).
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
     pub attention_reason: Option<String>,
     pub final_message: Option<String>,
     pub should_notify: bool,

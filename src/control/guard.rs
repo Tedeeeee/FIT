@@ -22,6 +22,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// 파일을 고치는 도구와 그 경로 필드.
@@ -99,12 +100,17 @@ pub fn check(payload: &Value, worktree: &Path) -> Option<String> {
         }
         // agy는 명령마다 실행 폴더를 따로 줄 수 있다 (`Cwd` → `cwd`).
         let cwd = input["cwd"].as_str().map(PathBuf::from).unwrap_or(cwd);
-        if let Some(target) = find_outside_write(command, &mut Some(cwd), worktree, payload, 0) {
+        if let Some(target) =
+            find_outside_write(command, &mut Some(cwd.clone()), worktree, payload, 0)
+        {
             return Some(format!(
                 "FIT 안전장치: 이 세션이 일하는 폴더 밖 파일을 바꾸는 명령은 실행할 수 없습니다 ({}). 이 세션의 폴더는 {} 입니다.",
                 target.display(),
                 worktree.display()
             ));
+        }
+        if let Some(reason) = find_protected_push(command, &mut Some(cwd), 0) {
+            return Some(reason);
         }
     }
     None
@@ -149,19 +155,112 @@ fn find_outside_write(
         if outside.is_some() {
             return outside;
         }
-        match program.as_str() {
-            "cd" | "chdir" | "pushd" | "set-location" | "sl" => {
-                *cwd = match args.iter().find(|a| !is_option(a, false)) {
-                    None => home_dir(),
-                    Some(dir) if dir == "-" => None,
-                    Some(dir) => target_path(cwd.as_deref(), dir),
-                }
-            }
-            "popd" => *cwd = None,
-            _ => {}
-        }
+        follow_cd(&program, args, cwd);
     }
     None
+}
+
+/// `cd`·`pushd`·`Set-Location`이면 따라가 실행 폴더를 바꾼다. 모르게 되면 None.
+fn follow_cd(program: &str, args: &[String], cwd: &mut Option<PathBuf>) {
+    match program {
+        "cd" | "chdir" | "pushd" | "set-location" | "sl" => {
+            *cwd = match args.iter().find(|a| !is_option(a, false)) {
+                None => home_dir(),
+                Some(dir) if dir == "-" => None,
+                Some(dir) => target_path(cwd.as_deref(), dir),
+            }
+        }
+        "popd" => *cwd = None,
+        _ => {}
+    }
+}
+
+/// 이름을 적지 않고 지금 브랜치를 보내는 push(`git push`, `git push origin`, `git push origin HEAD`)와
+/// 모든 브랜치를 보내는 push(`--all`·`--mirror`)도 규칙 3으로 본다 (이름을 적은 대상은 [`check_command`]).
+/// - 지금 브랜치는 그 폴더(`cd`·`git -C`를 따라감)의 git에게 묻는다. 모르면 판단하지 않는다.
+/// - `bash -c "…"`처럼 다른 셸에 넘긴 명령도 본다.
+fn find_protected_push(command: &str, cwd: &mut Option<PathBuf>, depth: usize) -> Option<String> {
+    for segment in split_commands(&strip_heredoc_bodies(command)) {
+        let (words, _) = command_words(&segment);
+        let words = strip_command_prefix(words);
+        let Some(first) = words.first() else {
+            continue;
+        };
+        let program = program_name(first);
+        let args = &words[1..];
+        if depth < NESTED_LIMIT
+            && let Some(inner) = nested_command(&program, args)
+            && let Some(found) = find_protected_push(&inner, &mut cwd.clone(), depth + 1)
+        {
+            return Some(found);
+        }
+        if program == "git"
+            && let Some(reason) = push_from_protected(args, cwd.as_deref())
+        {
+            return Some(reason);
+        }
+        follow_cd(&program, args, cwd);
+    }
+    None
+}
+
+/// `git` 다음 단어들이 main/master에서 이름 없이 보내거나 모든 브랜치를 보내는 push면 막는 이유.
+fn push_from_protected(args: &[String], cwd: Option<&Path>) -> Option<String> {
+    let mut dir = cwd.map(Path::to_path_buf);
+    let mut i = 0;
+    while i < args.len() && args[i].starts_with('-') {
+        match args[i].as_str() {
+            "-C" => {
+                dir = args.get(i + 1).and_then(|d| target_path(dir.as_deref(), d));
+                i += 2;
+            }
+            "-c" | "--git-dir" | "--work-tree" => i += 2,
+            _ => i += 1,
+        }
+    }
+    if args.get(i).map(String::as_str) != Some("push") {
+        return None;
+    }
+    let rest = &args[i + 1..];
+    if rest
+        .iter()
+        .any(|a| matches!(a.as_str(), "--all" | "--mirror" | "--branches"))
+    {
+        return Some(
+            "FIT 안전장치: 모든 브랜치를 보내는 push(--all·--mirror)는 main/master도 보내서 할 수 없습니다. 보낼 세션 브랜치 이름을 적으세요."
+                .to_string(),
+        );
+    }
+    let targets: Vec<&str> = rest
+        .iter()
+        .filter(|a| !a.starts_with('-'))
+        .skip(1)
+        .map(String::as_str)
+        .collect();
+    if !targets.is_empty() && !targets.iter().any(|t| matches!(*t, "HEAD" | "@")) {
+        return None;
+    }
+    let branch = current_branch(dir.as_deref()?)?;
+    PROTECTED_BRANCHES.contains(&branch.as_str()).then(|| {
+        format!(
+            "FIT 안전장치: 지금 브랜치가 {branch}라서 대상을 적지 않은 push도 {branch}로 갑니다. 작업은 세션 브랜치(fit/…)에 남기고, 합치기는 사람이 합니다."
+        )
+    })
+}
+
+/// 폴더의 지금 브랜치 이름 (분리된 HEAD거나 git 폴더가 아니면 None).
+fn current_branch(dir: &Path) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|branch| !branch.is_empty())
 }
 
 /// 명령 한 토막을 단어와 내보내기(`>`, `>>`) 대상으로 나눈다. 따옴표는 벗기고 `$`·`%`는 그대로 둔다.
@@ -623,9 +722,10 @@ pub fn patch_paths(patch: &str) -> Vec<String> {
 /// `fit guard`가 도구 호출 하나에 내리는 판단.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuardDecision {
-    /// 끼어들지 않는다 (Bash가 아닌 도구 — CLI 자체 권한 설정대로).
+    /// 끼어들지 않는다 (CLI 자체 권한 설정대로).
     Pass,
-    /// 자동 허락 목록에 있는 Bash 명령. claude에는 허락으로 답해 다시 묻지 않게 한다 ([`ALLOW_REASON`]).
+    /// FIT가 허락한다: 자동 허락 목록·프로젝트 허락 명령, 또는 세션 권한 모드가 묻지 않는 것.
+    /// claude에는 허락으로 답해 다시 묻지 않게 한다 ([`ALLOW_REASON`]).
     Allow,
     /// 사람에게 확인받아야 한다 (이유).
     Ask(String),
@@ -633,27 +733,106 @@ pub enum GuardDecision {
     Block(String),
 }
 
-/// 자동 허락한 명령을 claude에 허락으로 답할 때 붙이는 이유.
-pub const ALLOW_REASON: &str =
-    "FIT 안전장치: 자동 허락 목록(읽기·테스트·빌드·프로젝트에서 허락한 명령)에 있는 명령이에요.";
+/// FIT가 허락한 것을 claude에 허락으로 답할 때 붙이는 이유.
+pub const ALLOW_REASON: &str = "FIT 안전장치: 자동 허락 목록(읽기·테스트·빌드·프로젝트에서 허락한 명령)이나 세션 권한 모드로 허락했어요.";
 
-/// 도구 호출 판단: 막을 것([`check`]) → Bash 명령은 [`classify_command_in`]으로 자동 허락인지 사람 확인인지.
+/// 세션 권한 모드: 사람이 세션마다 고른다 ([ADR-0012](../../docs/adr/0012-session-permission-modes.md)).
+/// 어느 모드든 규칙 1~3(작업 폴더 밖 수정·비밀 파일·main/강제 push)은 먼저 막는다 ([`check`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PermissionMode {
+    /// 승인 요청: 파일 수정과 자동 허락 목록 밖 명령을 사람에게 묻는다.
+    Ask,
+    /// 편집 허용 (기본): 작업 폴더 안 파일 수정은 허락하고, 자동 허락 목록 밖 명령은 묻는다.
+    #[default]
+    AcceptEdits,
+    /// 대신 승인: 위험한 명령([`auto_ask_reason`] — 지우기·되돌리기 어려운 git·설치·네트워크·시스템·
+    /// 보이지 않는 명령 실행)만 묻고 나머지는 FIT가 규칙으로 대신 허락한다.
+    Auto,
+    /// 전체 액세스: 규칙 1~3 말고는 묻지 않는다. CLI 스스로의 허락 요청도 FIT가 허락한다.
+    Full,
+}
+
+impl PermissionMode {
+    /// 화면과 기록에 쓰는 이름.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "승인 요청",
+            Self::AcceptEdits => "편집 허용",
+            Self::Auto => "대신 승인",
+            Self::Full => "전체 액세스",
+        }
+    }
+}
+
+/// 파일을 고치는 도구인지 (claude 파일 도구, codex `apply_patch`. agy 파일 도구는 hook에서 `Write`로 바뀌어 온다).
+pub fn is_edit_tool(tool: &str) -> bool {
+    tool == "apply_patch" || WRITE_TOOLS.iter().any(|(name, _)| *name == tool)
+}
+
+/// 도구 호출 판단: 막을 것([`check`]) → 세션 권한 모드(`mode`)와 Bash 명령 구분([`classify_command_in`])으로
+/// 허락·사람 확인·끼어들지 않음을 정한다.
 /// - `allowed`: 이 세션 프로젝트에서 사람이 허락한 명령 ([`check_allow_rule`]로 걸러 둔 것).
-pub fn decide(payload: &Value, worktree: &Path, allowed: &[String]) -> GuardDecision {
+/// - 파일 수정: 승인 요청이면 사람 확인, 나머지 모드는 허락 (작업 폴더 밖은 이미 막았다).
+/// - Bash: 자동 허락이면 허락. 아니면 승인 요청·편집 허용은 사람 확인, 대신 승인은 위험한 명령만 사람 확인,
+///   전체 액세스는 허락.
+/// - 그 밖의 도구(읽기 등): 전체 액세스만 허락, 나머지는 CLI 설정대로.
+pub fn decide(
+    payload: &Value,
+    worktree: &Path,
+    allowed: &[String],
+    mode: PermissionMode,
+) -> GuardDecision {
     if let Some(reason) = check(payload, worktree) {
         return GuardDecision::Block(reason);
     }
+    let tool = payload["tool_name"].as_str().unwrap_or_default();
+    if is_edit_tool(tool) {
+        return match mode {
+            PermissionMode::Ask => GuardDecision::Ask(format!(
+                "FIT 안전장치: 승인 요청 모드라 파일 수정은 사람이 확인해요 — {tool} {}",
+                edit_target(&payload["tool_input"])
+            )),
+            _ => GuardDecision::Allow,
+        };
+    }
     let Some(command) = payload["tool_input"]["command"]
         .as_str()
-        .filter(|_| payload["tool_name"] == "Bash")
+        .filter(|_| tool == "Bash")
     else {
-        return GuardDecision::Pass;
+        return match mode {
+            PermissionMode::Full => GuardDecision::Allow,
+            _ => GuardDecision::Pass,
+        };
     };
     match classify_command_in(command, Some(worktree), allowed) {
         CommandVerdict::Allow => GuardDecision::Allow,
-        CommandVerdict::Ask(why) => GuardDecision::Ask(format!("{ASK_PREFIX}{why}")),
         CommandVerdict::Block(reason) => GuardDecision::Block(reason),
+        CommandVerdict::Ask(why) => match mode {
+            PermissionMode::Ask | PermissionMode::AcceptEdits => {
+                GuardDecision::Ask(format!("{ASK_PREFIX}{why}"))
+            }
+            PermissionMode::Auto => match auto_ask_reason(command) {
+                Some(why) => GuardDecision::Ask(format!("{ASK_PREFIX}{why}")),
+                None => GuardDecision::Allow,
+            },
+            PermissionMode::Full => GuardDecision::Allow,
+        },
     }
+}
+
+/// 파일 도구가 고치려는 곳 (사람 확인 이유에 붙인다).
+fn edit_target(input: &Value) -> String {
+    ["file_path", "notebook_path", "path"]
+        .iter()
+        .find_map(|field| input[*field].as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            input["command"]
+                .as_str()
+                .map(|patch| patch_paths(patch).join(", "))
+        })
+        .unwrap_or_default()
 }
 
 /// 사람 확인 이유의 앞머리 (세션 기록은 이 부분을 떼고 보여 준다).
@@ -989,6 +1168,347 @@ const GIT_READ_ONLY: &[&str] = &[
     "shortlog",
 ];
 
+/// 대신 승인([`PermissionMode::Auto`])에서도 사람에게 묻는 프로그램: (분류, 프로그램 이름들).
+/// 이름은 경로·확장자를 뗀 소문자다 (`C:/bin/curl.exe` = `curl`).
+const AUTO_ASK_PROGRAMS: &[(&str, &[&str])] = &[
+    (
+        "지우기",
+        &[
+            "rm",
+            "rmdir",
+            "rd",
+            "del",
+            "erase",
+            "unlink",
+            "shred",
+            "rimraf",
+            "remove-item",
+            "ri",
+        ],
+    ),
+    (
+        "네트워크",
+        &[
+            "curl",
+            "wget",
+            "invoke-webrequest",
+            "iwr",
+            "invoke-restmethod",
+            "irm",
+            "start-bitstransfer",
+            "scp",
+            "sftp",
+            "ssh",
+            "rsync",
+            "ftp",
+            "nc",
+            "ncat",
+            "netcat",
+            "telnet",
+        ],
+    ),
+    (
+        "설치",
+        &[
+            "npx", "bunx", "uvx", "pipx", "winget", "choco", "scoop", "apt", "apt-get", "yum",
+            "dnf", "pacman", "brew", "snap",
+        ],
+    ),
+    (
+        "시스템·권한",
+        &[
+            "sudo",
+            "su",
+            "doas",
+            "runas",
+            "chmod",
+            "chown",
+            "chgrp",
+            "icacls",
+            "takeown",
+            "reg",
+            "regedit",
+            "sc",
+            "schtasks",
+            "setx",
+            "shutdown",
+            "reboot",
+            "kill",
+            "taskkill",
+            "pkill",
+            "killall",
+            "stop-process",
+            "set-executionpolicy",
+            "netsh",
+            "diskpart",
+            "format",
+            "mkfs",
+            "dd",
+            "crontab",
+            "launchctl",
+            "systemctl",
+            "service",
+        ],
+    ),
+    (
+        "보이지 않는 명령 실행",
+        &[
+            "eval",
+            "invoke-expression",
+            "iex",
+            "xargs",
+            "start-process",
+            "saps",
+            "start",
+        ],
+    ),
+];
+
+/// 패키지 관리자 중 하위 명령에 따라 묻는 것: (프로그램, 설치·지우기·배포 하위 명령).
+const AUTO_ASK_PACKAGES: &[(&str, &[&str])] = &[
+    (
+        "npm",
+        &[
+            "install",
+            "i",
+            "ci",
+            "add",
+            "uninstall",
+            "remove",
+            "rm",
+            "un",
+            "update",
+            "up",
+            "upgrade",
+            "publish",
+            "unpublish",
+            "link",
+            "exec",
+            "x",
+        ],
+    ),
+    (
+        "pnpm",
+        &[
+            "install",
+            "i",
+            "add",
+            "remove",
+            "rm",
+            "uninstall",
+            "un",
+            "update",
+            "up",
+            "upgrade",
+            "publish",
+            "link",
+            "dlx",
+        ],
+    ),
+    (
+        "yarn",
+        &[
+            "install", "add", "remove", "upgrade", "up", "publish", "link", "dlx", "global",
+        ],
+    ),
+    (
+        "bun",
+        &[
+            "install", "i", "add", "remove", "rm", "update", "upgrade", "publish", "link", "x",
+        ],
+    ),
+    ("pip", &["install", "uninstall", "download"]),
+    ("pip3", &["install", "uninstall", "download"]),
+    ("uv", &["add", "remove", "sync", "pip", "tool"]),
+    ("poetry", &["add", "remove", "install", "update", "publish"]),
+    (
+        "cargo",
+        &[
+            "install",
+            "uninstall",
+            "publish",
+            "add",
+            "remove",
+            "yank",
+            "login",
+            "owner",
+        ],
+    ),
+    ("go", &["install", "get"]),
+    ("gem", &["install", "uninstall", "update", "push"]),
+    ("composer", &["require", "remove", "install", "update"]),
+    ("dotnet", &["add", "remove", "tool", "workload", "nuget"]),
+    (
+        "deno",
+        &["install", "uninstall", "add", "remove", "publish"],
+    ),
+];
+
+/// git 하위 명령 중 대신 승인에서도 묻는 것 (기록을 바꾸거나 지우거나 밖으로 보내는 것). 옵션에 따라 묻는 것은 [`auto_git_reason`].
+const AUTO_ASK_GIT: &[&str] = &[
+    "push",
+    "rebase",
+    "clean",
+    "rm",
+    "filter-branch",
+    "filter-repo",
+    "update-ref",
+    "replace",
+    "prune",
+    "clone",
+];
+
+/// 대신 승인([`PermissionMode::Auto`])에서도 사람에게 물을 명령이면 그 이유. 규칙 코드로만 정한다:
+/// - 지우기·네트워크·설치·시스템·보이지 않는 명령 실행 프로그램([`AUTO_ASK_PROGRAMS`]), 패키지 설치·배포([`AUTO_ASK_PACKAGES`]),
+///   되돌리기 어려운 git([`auto_git_reason`]), 지우거나 다른 명령을 돌리는 `find`.
+/// - 다른 명령 결과를 끼워 넣는 것(`$(…)`, 백틱, `<(…)`)은 안을 다 볼 수 없어 묻는다.
+/// - `bash -c "…"`·`powershell -Command …`·`cmd /c …`은 안의 명령을 같은 규칙으로 본다.
+///   스크립트 파일 없이 셸을 띄우거나(입력으로 명령을 받음) PowerShell `-EncodedCommand`는 묻는다.
+/// - 그 밖(스크립트 실행 `node x.js`, `mv`·`cp`, 작업 폴더 안 `>` 내보내기 등)은 묻지 않는다.
+///   작업 폴더 밖 쓰기·비밀 파일·main push는 이 판단 전에 막는다 ([`check`]).
+pub fn auto_ask_reason(command: &str) -> Option<String> {
+    auto_ask_at(command, 0)
+}
+
+fn auto_ask_at(command: &str, depth: usize) -> Option<String> {
+    let command = strip_heredoc_bodies(command);
+    if command.contains("$(") || command.contains("<(") || has_unquoted(&command, &['`']) {
+        return Some(format!(
+            "대신 승인에서도 묻는 명령(다른 명령 결과 끼워 넣기): {}",
+            one_line(&command)
+        ));
+    }
+    for segment in split_commands(&command) {
+        let (words, _) = command_words(&segment);
+        let words: Vec<String> = without_shell_keyword(&words).to_vec();
+        let Some(first) = words.first() else {
+            continue;
+        };
+        let asks = |kind: &str| {
+            Some(format!(
+                "대신 승인에서도 묻는 명령({kind}): {}",
+                one_line(&segment)
+            ))
+        };
+        // `sudo`·`doas`는 떼어 내기 전에 본다 (떼면 안의 명령만 남는다).
+        if matches!(program_name(first).as_str(), "sudo" | "doas") {
+            return asks("시스템·권한");
+        }
+        let words = strip_command_prefix(words);
+        let Some(first) = words.first() else {
+            continue;
+        };
+        let program = program_name(first);
+        let args = &words[1..];
+        let lower: Vec<String> = args.iter().map(|a| a.to_ascii_lowercase()).collect();
+        let sub = lower.first().map(String::as_str).unwrap_or_default();
+        if let Some((kind, _)) = AUTO_ASK_PROGRAMS
+            .iter()
+            .find(|(_, programs)| programs.contains(&program.as_str()))
+        {
+            return asks(kind);
+        }
+        if matches!(
+            program.as_str(),
+            "bash" | "sh" | "zsh" | "dash" | "fish" | "cmd" | "powershell" | "pwsh"
+        ) {
+            let encoded = matches!(program.as_str(), "powershell" | "pwsh")
+                && lower
+                    .iter()
+                    .any(|a| a.len() >= 2 && "-encodedcommand".starts_with(a.as_str()));
+            if encoded {
+                return asks("보이지 않는 명령 실행");
+            }
+            match nested_command(&program, args) {
+                Some(inner) if depth < NESTED_LIMIT => {
+                    if let Some(reason) = auto_ask_at(&inner, depth + 1) {
+                        return Some(reason);
+                    }
+                }
+                Some(_) => return asks("보이지 않는 명령 실행"),
+                // 스크립트 파일을 주면 스크립트 실행 (`bash build.sh`), 없으면 입력으로 명령을 받는다.
+                None if !args.iter().any(|a| !is_option(a, program == "cmd")) => {
+                    return asks("보이지 않는 명령 실행");
+                }
+                None => {}
+            }
+            continue;
+        }
+        // `python -m pip install …`
+        let (program, sub) = if matches!(program.as_str(), "python" | "python3" | "py")
+            && lower.first().map(String::as_str) == Some("-m")
+        {
+            (
+                lower.get(1).cloned().unwrap_or_default(),
+                lower.get(2).map(String::as_str).unwrap_or_default(),
+            )
+        } else {
+            (program, sub)
+        };
+        if AUTO_ASK_PACKAGES
+            .iter()
+            .any(|(name, subs)| *name == program && subs.contains(&sub))
+            || (program == "yarn" && sub.is_empty())
+        {
+            return asks("설치");
+        }
+        if program == "find" && lower.iter().any(|a| FIND_ACTIONS.contains(&a.as_str())) {
+            return asks("지우기");
+        }
+        if program == "git"
+            && let Some(kind) = auto_git_reason(&lower)
+        {
+            return asks(kind);
+        }
+    }
+    None
+}
+
+/// git 명령(`git` 다음 단어들, 소문자)이 대신 승인에서도 물을 것이면 그 분류.
+fn auto_git_reason(args: &[String]) -> Option<&'static str> {
+    // `-C <폴더>`, `-c 키=값` 같은 앞 옵션을 건너뛴다 (소문자라 `-C`도 `-c`다).
+    let mut i = 0;
+    while i < args.len() && args[i].starts_with('-') {
+        i += if matches!(args[i].as_str(), "-c" | "--git-dir" | "--work-tree") {
+            2
+        } else {
+            1
+        };
+    }
+    let sub = args.get(i)?.as_str();
+    let rest = &args[i + 1..];
+    let has = |flags: &[&str]| rest.iter().any(|a| flags.contains(&a.as_str()));
+    let kind = match sub {
+        "push" | "clone" => "git 밖으로 보내기·받기",
+        s if AUTO_ASK_GIT.contains(&s) => "되돌리기 어려운 git",
+        "reset" if has(&["--hard", "--merge", "--keep"]) => "되돌리기 어려운 git",
+        "checkout" if has(&["--", ".", "-f", "--force"]) => "되돌리기 어려운 git",
+        "restore" if !has(&["--staged", "-s"]) || has(&["--worktree", "-w"]) => {
+            "되돌리기 어려운 git"
+        }
+        "switch" if has(&["-f", "--force", "--discard-changes"]) => "되돌리기 어려운 git",
+        "branch" | "tag" if has(&["-d", "--delete", "-m", "--move", "-f", "--force"]) => {
+            "되돌리기 어려운 git"
+        }
+        "stash" if has(&["drop", "clear"]) => "되돌리기 어려운 git",
+        "reflog" if has(&["expire", "delete"]) => "되돌리기 어려운 git",
+        "worktree" if has(&["remove", "prune"]) => "되돌리기 어려운 git",
+        "config" if has(&["--global", "--system"]) => "시스템·권한",
+        _ => return None,
+    };
+    Some(kind)
+}
+
+/// 사람 확인 이유에 넣는 한 줄 (공백 정리, 200자까지).
+fn one_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= 200 {
+        line
+    } else {
+        format!("{}…", line.chars().take(200).collect::<String>())
+    }
+}
+
 fn is_auto_allowed(words: &[String], worktree: Option<&Path>) -> bool {
     let Some(first) = words.first() else {
         return true;
@@ -1181,8 +1701,12 @@ fn is_node_test(args: &[&str]) -> bool {
         .any(|a| *a == "--test")
 }
 
-/// Bash 명령 검사: 비밀 파일 언급, 위험한 git push.
+/// Bash 명령 검사: 비밀 파일 언급, 위험한 git push. `bash -c "…"`처럼 다른 셸에 넘긴 명령도 본다.
 pub fn check_command(command: &str) -> Option<String> {
+    check_command_at(command, 0)
+}
+
+fn check_command_at(command: &str, depth: usize) -> Option<String> {
     for segment in split_commands(command) {
         let words = shell_words(&segment);
         if let Some(name) = words.iter().find_map(|w| secret_name(w)) {
@@ -1192,6 +1716,16 @@ pub fn check_command(command: &str) -> Option<String> {
         }
         if let Some(reason) = check_git_push(&words) {
             return Some(reason);
+        }
+        if depth < NESTED_LIMIT {
+            let (plain, _) = command_words(&segment);
+            let plain = strip_command_prefix(plain);
+            if let Some(first) = plain.first()
+                && let Some(inner) = nested_command(&program_name(first), &plain[1..])
+                && let Some(reason) = check_command_at(&inner, depth + 1)
+            {
+                return Some(reason);
+            }
         }
     }
     None

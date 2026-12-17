@@ -248,6 +248,7 @@ fn snapshot(id: &str, status: SessionStatus, updated_at: DateTime<Utc>) -> Sessi
         status,
         autonomy_level: AutonomyLevel::Assisted,
         notification_level: NotificationLevel::ErrorsAndApprovals,
+        permission_mode: Default::default(),
         attention_reason: None,
         final_message: None,
         should_notify: false,

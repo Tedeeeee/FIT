@@ -449,7 +449,8 @@ fn 상태와_상관없는_hook은_무시한다() {
 }
 
 #[test]
-fn claude_hook_설정은_셸_없이_fit_hook을_실행하고_필요한_이벤트를_모두_담는다() {
+fn claude_hook_설정은_셸_없이_fit_hook을_실행하고_필요한_이벤트를_모두_담고_허락_요청은_안전장치가_받는다()
+ {
     let settings = claude_hook_settings(
         Path::new("C:/tools/fit.exe"),
         "http://127.0.0.1:8080/api/hooks/s1",
@@ -464,7 +465,6 @@ fn claude_hook_설정은_셸_없이_fit_hook을_실행하고_필요한_이벤트
         "PreToolUse",
         "PostToolUse",
         "PostToolUseFailure",
-        "PermissionRequest",
         "Notification",
         "Stop",
         "StopFailure",
@@ -479,6 +479,17 @@ fn claude_hook_설정은_셸_없이_fit_hook을_실행하고_필요한_이벤트
         );
     }
     assert_eq!(hooks["PreToolUse"][0]["matcher"], "AskUserQuestion");
+    // claude 스스로의 허락 요청은 안전장치가 받는다: 전체 액세스면 FIT가 허락하고, 아니면 FIT에 알리기만 한다
+    // (세션 권한 모드는 도중에 바뀔 수 있어 늘 넣는다, ADR-0012).
+    assert_eq!(
+        hooks["PermissionRequest"][0]["hooks"][0]["args"],
+        json!([
+            "guard",
+            "C:/wt/s1",
+            "http://127.0.0.1:8080/api/hooks/s1",
+            "tok"
+        ])
+    );
     let notification = hooks["Notification"][0]["matcher"].as_str().unwrap();
     assert!(
         notification.contains("elicitation_dialog"),
@@ -731,6 +742,7 @@ fn start_waiting_session_with_slot(
             prompt: Some(prompt.into()),
             autonomy_level: None,
             notification_level: None,
+            permission_mode: None,
             workspace: None,
             worktree: None,
             folder: None,
@@ -791,6 +803,7 @@ fn hook을_따라_작업_중_확인_필요_안_읽음_완료가_차례로_바뀐
             prompt: Some("쇼핑몰 만들어 줘".into()),
             autonomy_level: None,
             notification_level: None,
+            permission_mode: None,
             workspace: None,
             worktree: None,
             folder: None,

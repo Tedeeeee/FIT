@@ -379,6 +379,7 @@ fn start(manager: &SessionManager, adapter_id: &str) -> SessionSnapshot {
             prompt: Some("터미널 세션 테스트".to_string()),
             autonomy_level: None,
             notification_level: None,
+            permission_mode: None,
             workspace: Some(WorkspaceKind::Worktree),
             worktree: None,
             folder: None,

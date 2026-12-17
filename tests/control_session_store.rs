@@ -15,6 +15,7 @@ use chrono::Utc;
 use fit::control::adapter::{
     AdapterRun, AgentAdapter, TerminalAgentAdapter, claude_resume_args, codex_resume_args,
 };
+use fit::control::guard::PermissionMode;
 use fit::control::model::{
     AutonomyLevel, NotificationLevel, SessionLogEntry, SessionSnapshot, SessionStatus,
     TranscriptUsage,
@@ -23,7 +24,7 @@ use fit::control::projects::ProjectRegistry;
 use fit::control::session_manager::{
     NewSession, SessionBroadcaster, SessionError, SessionManager, noop_broadcaster,
 };
-use fit::control::session_store::SessionStore;
+use fit::control::session_store::{SessionStore, saved_permission_mode};
 use fit::control::terminal::{TerminalRegistry, TerminalSpec};
 use fit::control::web::build_app_full;
 use fit::control::worktree::WorktreeManager;
@@ -555,6 +556,7 @@ fn saved_snapshot(id: &str, status: SessionStatus) -> SessionSnapshot {
         status,
         autonomy_level: AutonomyLevel::Assisted,
         notification_level: NotificationLevel::ErrorsAndApprovals,
+        permission_mode: Default::default(),
         attention_reason: None,
         final_message: None,
         should_notify: false,
@@ -690,5 +692,45 @@ fn 바꾼_세션_이름은_저장되어_다시_켜도_남는다() {
     assert_eq!(
         manager2.get_session(&started.id).unwrap().title,
         "곱하기 작업"
+    );
+}
+
+#[test]
+fn 바꾼_세션_권한_모드는_저장되어_hook이_세션_파일에서_읽고_다시_켜도_남는다() {
+    let dir = TempDir::new().unwrap();
+    let sessions = dir.path().join("sessions");
+    let store = SessionStore::new(sessions.clone());
+    let manager = manager_with_store(RecordingAdapter::new(false), &store);
+    let started = start(&manager, "rec");
+    wait_finished(&manager, &started.id);
+    assert_eq!(
+        saved_permission_mode(&sessions, &started.id),
+        PermissionMode::AcceptEdits
+    );
+    manager
+        .update_preferences(&started.id, None, None, Some(PermissionMode::Ask))
+        .unwrap();
+    wait_saved(&sessions, &started.id, |s| {
+        s.permission_mode == PermissionMode::Ask
+    });
+    assert_eq!(
+        saved_permission_mode(&sessions, &started.id),
+        PermissionMode::Ask
+    );
+    assert_eq!(
+        saved_permission_mode(&sessions, "../sessions/x"),
+        PermissionMode::AcceptEdits,
+        "이상한 세션 ID는 기본 모드"
+    );
+    assert_eq!(
+        saved_permission_mode(&sessions, "sess-none"),
+        PermissionMode::AcceptEdits
+    );
+
+    let again = SessionStore::new(sessions.clone());
+    let manager2 = manager_with_store(RecordingAdapter::new(false), &again);
+    assert_eq!(
+        manager2.get_session(&started.id).unwrap().permission_mode,
+        PermissionMode::Ask
     );
 }
