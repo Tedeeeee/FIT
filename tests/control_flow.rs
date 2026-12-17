@@ -12,7 +12,8 @@ use fit::control::adapter::{AdapterRun, AgentAdapter};
 use fit::control::flow::{
     ADVICE_FILE, AdviceAction, AdviceState, AgentChoice, ApprovedTask, FlowError, FlowManager,
     FlowSnapshot, FlowStage, FlowTask, Gate1Decision, Gate2Decision, LeaderAdvice, NewFlow,
-    PLAN_FILE, PlanTask, RetryTask, TaskState, assign_ids, parse_advice, parse_plan,
+    PLAN_FILE, PlanTask, REPORT_FILE, ReportDecision, ReportIntent, RetryTask, TaskState,
+    assign_ids, parse_advice, parse_plan, parse_report,
 };
 use fit::control::projects::ProjectRegistry;
 use fit::control::session_manager::{SessionManager, noop_broadcaster};
@@ -1692,6 +1693,7 @@ fn 다시_켜도_작업_중이던_흐름은_합친_작업을_두고_꺼진_작�
         attempts: Vec::new(),
         advice: None,
         usage: None,
+        report: None,
     };
     let mut working = gate1.clone();
     working.stage = FlowStage::Working;
@@ -2210,4 +2212,312 @@ mod api {
         let gate2 = wait_stage(&app, &id, "GATE2").await;
         assert_eq!(gate2["tasks"][1]["state"], "MERGED");
     }
+}
+
+// ---- 작업 뒤 복기 (ADR-0010) ----
+
+const REPORT: &str = r#"복기입니다:
+{"decisions": [{"choice": "목록을 텍스트 파일로", "rejected": ["DB", "JSON"], "why": "아직 저장소가 없어서"}],
+ "intents": [{"file": "./src/list.txt", "why": "목록 화면 글"}],
+ "checks": ["상품이 0개일 때 빈 줄이 나오는지"]}"#;
+
+#[test]
+fn 작업자가_남긴_복기를_작업에_붙이고_바꾼_파일과_맞춰_보고_커밋에서는_뺀다() {
+    let fx = Fixture::new();
+    let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = prompts.clone();
+    let reporter = fx.agent("report-ai", move |run, wt| {
+        seen.lock().unwrap().push(run.prompt.clone());
+        write(&wt.path, "src/list.txt", "목록\n");
+        write(&wt.path, "src/extra.txt", "덤\n");
+        write(&wt.path, REPORT_FILE, REPORT);
+        Ok("목록 완료".into())
+    });
+    let review = Arc::new(Mutex::new(String::new()));
+    let reviewed = review.clone();
+    let result_reviewer = fx.agent("result-ai", move |run, _wt| {
+        *reviewed.lock().unwrap() = run.prompt.clone();
+        Ok("문제 없음".into())
+    });
+    let (flows, _) = fx.flows(vec![
+        planner(&fx),
+        reporter,
+        result_reviewer,
+        worker(&fx, "worker-b", false),
+    ]);
+    let id = flows.start(new_flow(None, Some("result-ai"))).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["report-ai", "worker-b"]))
+        .unwrap();
+    let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+
+    assert!(
+        prompts.lock().unwrap()[0].contains(REPORT_FILE),
+        "작업자에게 복기를 남기라고 한다"
+    );
+    let done = task(&gate2, "t1");
+    let report = done.report.clone().unwrap();
+    assert_eq!(report.missing, None);
+    assert_eq!(
+        report.decisions,
+        vec![ReportDecision {
+            choice: "목록을 텍스트 파일로".into(),
+            rejected: "DB, JSON".into(),
+            why: "아직 저장소가 없어서".into(),
+        }]
+    );
+    assert_eq!(
+        report.intents,
+        vec![ReportIntent {
+            file: "./src/list.txt".into(),
+            why: "목록 화면 글".into(),
+        }]
+    );
+    assert_eq!(report.checks, vec!["상품이 0개일 때 빈 줄이 나오는지"]);
+    assert_eq!(
+        report.unexplained,
+        vec!["src/extra.txt"],
+        "바꿨는데 의도를 안 적은 파일을 FIT가 찾는다"
+    );
+    assert_eq!(
+        done.changed_files,
+        vec!["src/extra.txt", "src/list.txt"],
+        "복기 파일은 커밋하지 않는다"
+    );
+    assert!(
+        !gate2
+            .integration_files
+            .iter()
+            .any(|f| f.starts_with(".fit")),
+        "{:?}",
+        gate2.integration_files
+    );
+    assert_eq!(done.summary.as_deref(), Some("목록 완료"));
+    // 복기를 안 남겼고 다시 물을 수도 없는 작업자(한 번 답하고 끝나는 가짜)는 없다고 남는다.
+    let missing = task(&gate2, "t2").report.clone().unwrap();
+    assert!(
+        missing
+            .missing
+            .as_deref()
+            .is_some_and(|m| m.contains("남기지 않았어요") && m.contains("다시 묻지 못했어요")),
+        "{missing:?}"
+    );
+
+    let review = review.lock().unwrap().clone();
+    for part in [
+        "목록을 텍스트 파일로 (버림: DB, JSON) — 아직 저장소가 없어서",
+        "의도를 안 적은 파일: src/extra.txt",
+        "상품이 0개일 때 빈 줄이 나오는지",
+        "[t2 ",
+        "복기 없음",
+        "실제 변경과 맞는지",
+    ] {
+        assert!(review.contains(part), "{part}: {review}");
+    }
+
+    flows.decide_gate2(&id, Gate2Decision::Merge).unwrap();
+    let body = git(&fx.repo, &["log", "-1", "--format=%B"]);
+    for part in [
+        "작업자가 정한 것 (FIT 복기)",
+        "목록을 텍스트 파일로 (버림: DB, JSON) — 아직 저장소가 없어서",
+        "확인할 곳",
+        "상품이 0개일 때 빈 줄이 나오는지",
+    ] {
+        assert!(body.contains(part), "{part}: {body}");
+    }
+    assert!(
+        !fx.repo.join(REPORT_FILE).exists(),
+        "복기 파일은 합치지 않는다"
+    );
+}
+
+/// 메시지로 이어서 시킬 수 있는 가짜 작업자. 처음에는 프롬프트의 고칠 파일만 쓰고 "목록 완료"로 답하고 기다린다.
+/// 메시지를 받으면 `answer(메시지, 작업 폴더)`가 돌려준 답으로 턴을 하나 더 끝낸다 (`None`이면 답하지 않는다).
+struct MessageWorker {
+    id: String,
+    manager: Arc<WorktreeManager>,
+    runs: Mutex<LeaderRuns>,
+    received: Arc<Mutex<Vec<String>>>,
+    answer: Box<Answer>,
+}
+
+impl AgentAdapter for MessageWorker {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn display_name(&self) -> &str {
+        &self.id
+    }
+    fn description(&self) -> &str {
+        "테스트용 메시지 작업자"
+    }
+    fn accepts_messages(&self) -> bool {
+        true
+    }
+    fn send_message(&self, session_id: &str, text: &str) -> Result<(), String> {
+        self.received.lock().unwrap().push(text.to_string());
+        let (listener, path) = self
+            .runs
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .cloned()
+            .ok_or("세션 없음")?;
+        let Some(reply) = (self.answer)(text, &path) else {
+            return Ok(());
+        };
+        let session = session_id.to_string();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            listener.on_event(&AgentEvent::TurnStarted {
+                session_id: session.clone(),
+                turn_index: 2,
+                timestamp: chrono::Utc::now(),
+            });
+            listener.on_event(&AgentEvent::TurnCompleted {
+                session_id: session,
+                final_message: reply,
+                turn_count: 2,
+                timestamp: chrono::Utc::now(),
+            });
+        });
+        Ok(())
+    }
+    fn execute(&self, run: AdapterRun) -> Result<AgentLoopResult, String> {
+        let wt = self
+            .manager
+            .create_from(&run.session_id, run.base_ref.as_deref())?;
+        work(&run, &wt, &self.id, false)?;
+        self.runs.lock().unwrap().insert(
+            run.session_id.clone(),
+            (run.listener.clone(), wt.path.clone()),
+        );
+        run.listener.on_event(&AgentEvent::TurnCompleted {
+            session_id: run.session_id.clone(),
+            final_message: "목록 완료".into(),
+            turn_count: 1,
+            timestamp: chrono::Utc::now(),
+        });
+        while !run.cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(AgentLoopResult {
+            status: LoopStatus::Completed,
+            message: "끝".into(),
+            transcript: Vec::new(),
+            turns_used: 1,
+        })
+    }
+}
+
+fn message_worker(
+    fx: &Fixture,
+    id: &str,
+    received: Arc<Mutex<Vec<String>>>,
+    answer: impl Fn(&str, &Path) -> Option<String> + Send + Sync + 'static,
+) -> Arc<dyn AgentAdapter> {
+    Arc::new(MessageWorker {
+        id: id.to_string(),
+        manager: fx.manager.clone(),
+        runs: Mutex::new(HashMap::new()),
+        received,
+        answer: Box::new(answer),
+    })
+}
+
+#[test]
+fn 복기를_남기지_않은_작업자에게_한_번만_더_묻고_답이_없으면_기다리지_않고_합친다() {
+    let fx = Fixture::new();
+    let late_received = Arc::new(Mutex::new(Vec::new()));
+    let late = message_worker(&fx, "late-ai", late_received.clone(), |_text, wt| {
+        write(
+            wt,
+            REPORT_FILE,
+            r#"{"decisions": ["목록은 글로"], "intents": {"src\\list.txt": "목록"}, "checks": []}"#,
+        );
+        Some("복기를 남겼어요".into())
+    });
+    let silent_received = Arc::new(Mutex::new(Vec::new()));
+    let silent = message_worker(&fx, "silent-ai", silent_received.clone(), |_text, _wt| None);
+    let sessions = Arc::new(SessionManager::new(
+        vec![planner(&fx), late, silent],
+        noop_listener(),
+        noop_broadcaster(),
+    ));
+    let flows = FlowManager::new(sessions, fx.registry.clone(), fx.terminals.clone(), None)
+        .with_tick(Duration::from_millis(30))
+        .with_ask_timeout(Duration::from_millis(500));
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["late-ai", "silent-ai"]))
+        .unwrap();
+    let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+
+    // 다시 물어서 받은 복기
+    let late_task = task(&gate2, "t1");
+    assert_eq!(late_task.state, TaskState::Merged);
+    let report = late_task.report.clone().unwrap();
+    assert_eq!(report.missing, None, "{report:?}");
+    assert_eq!(report.decisions[0].choice, "목록은 글로");
+    assert_eq!(
+        report.unexplained,
+        Vec::<String>::new(),
+        "\\ 경로도 같은 파일로 본다"
+    );
+    assert_eq!(
+        late_task.summary.as_deref(),
+        Some("목록 완료"),
+        "요약은 일을 끝낸 턴의 답이다"
+    );
+    {
+        let received = late_received.lock().unwrap();
+        assert_eq!(received.len(), 1, "한 번만 묻는다: {received:?}");
+        assert!(!received[0].contains('\n'), "한 줄로 보낸다");
+        assert!(received[0].contains(REPORT_FILE), "{}", received[0]);
+    }
+
+    // 다시 물었는데 답하지 않으면 기다리지 않고 복기 없이 합친다.
+    let silent_task = task(&gate2, "t2");
+    assert_eq!(silent_task.state, TaskState::Merged);
+    let missing = silent_task.report.clone().unwrap();
+    assert!(
+        missing
+            .missing
+            .as_deref()
+            .is_some_and(|m| m.contains("답하지 않았어요")),
+        "{missing:?}"
+    );
+    assert_eq!(silent_received.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn 복기_파일은_여러_모양을_읽고_개수와_길이를_줄인다() {
+    let long = "가".repeat(400);
+    let text = format!(
+        r#"복기: {{"report": {{"decisions": ["a", "b", "c", "d", "e", "f", {{"decision": "g"}}], "intents": {{"src\\a.rs": "A", ".fit\\report.json": "다시 물어서 남김"}}, "checks": [{{"text": "{long}"}}, "", "둘"]}}}}"#
+    );
+    let report = parse_report(&text).unwrap();
+    assert_eq!(report.decisions.len(), 5, "판단은 5개까지");
+    assert_eq!(report.decisions[0].choice, "a");
+    assert_eq!(
+        report.intents,
+        vec![ReportIntent {
+            file: "src\\a.rs".into(),
+            why: "A".into(),
+        }],
+        "복기 파일 자신은 바꾼 파일로 치지 않는다"
+    );
+    assert_eq!(report.checks.len(), 2, "빈 글은 뺀다");
+    assert_eq!(report.checks[0].chars().count(), 301, "300자 + …");
+    assert!(report.checks[0].ends_with('…'));
+    assert_eq!(report.checks[1], "둘");
+
+    // 정한 게 없으면 빈 목록 — 그것도 복기다.
+    let empty = parse_report(r#"{"decisions": [], "intents": [], "checks": []}"#).unwrap();
+    assert!(empty.decisions.is_empty() && empty.intents.is_empty() && empty.missing.is_none());
+
+    assert!(parse_report("복기 없음").is_err());
+    assert!(parse_report(r#"{"decisions": ["#).is_err());
 }

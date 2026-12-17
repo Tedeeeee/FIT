@@ -42,6 +42,14 @@ use crate::harness::event::{Timestamp, TokenUsage};
 pub const PLAN_FILE: &str = ".fit/plan.json";
 /// 리더가 멈춘 작업에 대한 조언을 쓰는 파일 (리더 작업 폴더 기준, 5-4).
 pub const ADVICE_FILE: &str = ".fit/advice.json";
+/// 작업자가 끝낼 때 복기(판단·의도·확인할 곳)를 남기는 파일 (작업자 작업 폴더 기준, ADR-0010). 커밋에서는 뺀다.
+pub const REPORT_FILE: &str = ".fit/report.json";
+/// 복기의 판단·확인할 곳 개수 상한
+const REPORT_ITEMS_MAX: usize = 5;
+/// 복기의 파일별 의도 개수 상한
+const REPORT_INTENTS_MAX: usize = 30;
+/// 복기 글 하나의 길이 상한 (글자)
+const REPORT_TEXT_MAX: usize = 300;
 /// 리더 조언 글 길이 상한.
 const ADVICE_NOTE_MAX: usize = 600;
 /// 계획을 세우는 세션의 역할 이름. 나중에 진행 관리(Supervisor)까지 맡을 자리라 "리더"라고 부른다.
@@ -237,6 +245,64 @@ pub struct LeaderAdvice {
     pub note: String,
 }
 
+/// 작업자가 남긴 복기에서 판단 하나: 무엇을 골랐고 무엇을 버렸고 왜 (ADR-0010).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportDecision {
+    /// 고른 것
+    pub choice: String,
+    /// 버린 것 (없으면 빈칸)
+    #[serde(default)]
+    pub rejected: String,
+    /// 이유
+    #[serde(default)]
+    pub why: String,
+}
+
+/// 작업자가 남긴 복기에서 바꾼 파일 하나의 의도.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportIntent {
+    pub file: String,
+    pub why: String,
+}
+
+/// 작업 뒤 복기 (ADR-0010): 작업자가 끝낼 때 [`REPORT_FILE`]에 남긴 판단·의도·확인할 곳.
+/// 사람이 Gate 2에서 "무엇을 왜 그렇게 했는지"를 놓치지 않게 한다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskReport {
+    /// 여러 방법 중 고른 것과 사람 대신 정한 것
+    #[serde(default)]
+    pub decisions: Vec<ReportDecision>,
+    /// 바꾼 파일마다 왜 바꿨는지
+    #[serde(default)]
+    pub intents: Vec<ReportIntent>,
+    /// 사람이 꼭 확인할 곳, 깔고 간 가정
+    #[serde(default)]
+    pub checks: Vec<String>,
+    /// 바꿨는데 의도를 안 적은 파일 (FIT가 실제 변경과 맞춰 본다)
+    #[serde(default)]
+    pub unexplained: Vec<String>,
+    /// 복기를 받지 못한 이유. 받았으면 None.
+    #[serde(default)]
+    pub missing: Option<String>,
+    pub at: Timestamp,
+}
+
+impl TaskReport {
+    fn missing(reason: String) -> Self {
+        Self {
+            decisions: Vec::new(),
+            intents: Vec::new(),
+            checks: Vec::new(),
+            unexplained: Vec::new(),
+            missing: Some(reason),
+            at: Utc::now(),
+        }
+    }
+}
+
 /// 작업자 한 명의 진행.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -264,6 +330,9 @@ pub struct FlowTask {
     /// 이 작업의 세션들(지난 시도 포함)이 쓴 토큰. 센 적이 없으면 None.
     #[serde(default)]
     pub usage: Option<TokenUsage>,
+    /// 작업자가 끝낼 때 남긴 복기 (합칠 때 읽음, ADR-0010). 다시 하면 지운다.
+    #[serde(default)]
+    pub report: Option<TaskReport>,
 }
 
 /// 작업 다시 하기 요청. 비운 것은 지난번 그대로 쓴다.
@@ -389,6 +458,8 @@ struct FlowState {
     plan_retries: u32,
     /// 지금 리더에게 조언을 묻고 있는 작업 ID들 (한 번에 한 번만 묻는다)
     advising: Option<Vec<String>>,
+    /// 작업자 세션 ID → 복기를 한 번 더 물었다 (다시 묻지 못했으면 그 이유). 세션마다 한 번만 묻는다.
+    report_asked: HashMap<String, Option<String>>,
     /// 마지막으로 파일에 남긴 상태 (달라졌을 때만 다시 쓴다)
     saved: Option<FlowSnapshot>,
 }
@@ -401,6 +472,7 @@ impl FlowState {
             asked: HashMap::new(),
             plan_retries: 0,
             advising: None,
+            report_asked: HashMap::new(),
             saved: None,
         }
     }
@@ -798,6 +870,7 @@ impl FlowManager {
                         attempts: Vec::new(),
                         advice: None,
                         usage: None,
+                        report: None,
                     })
                     .collect();
                 let mut started = Vec::new();
@@ -901,11 +974,7 @@ impl FlowManager {
                         .changed_between(&state.snapshot.base_commit, &branch)
                         .unwrap_or_default();
                 }
-                let message = format!(
-                    "feat: {} (FIT {})",
-                    one_line(&state.snapshot.goal, 60),
-                    state.snapshot.id
-                );
+                let message = merge_message(&state.snapshot);
                 match manager.merge_into_base(&base, &branch, &message) {
                     Ok(MergeOutcome::Merged) => {
                         state.snapshot.stage = FlowStage::Merged;
@@ -1052,6 +1121,7 @@ impl FlowManager {
         target.state = TaskState::Running;
         target.problem = None;
         target.advice = None;
+        target.report = None;
         self.collect_deferred(&mut state.snapshot);
         state.snapshot.attention = stopped_problems(&state.snapshot);
         state.snapshot.updated_at = Utc::now();
@@ -1276,7 +1346,23 @@ impl FlowManager {
                 .session_id
                 .clone()
                 .unwrap_or_default();
-            match self.turn_result(state, &session) {
+            let turn = match self.turn_result(state, &session) {
+                // 복기를 다시 물었는데 새 턴이 시작되지 않았다 → 더 기다리지 않고 복기 없이 합친다.
+                Turn::Running(snapshot)
+                    if state.report_asked.contains_key(&session)
+                        && self.unheard(state, &snapshot) =>
+                {
+                    state.waiting_turns.remove(&session);
+                    state.asked.remove(&session);
+                    state.report_asked.insert(
+                        session.clone(),
+                        Some("다시 물었지만 작업자가 답하지 않았어요".to_string()),
+                    );
+                    Turn::Done(snapshot)
+                }
+                turn => turn,
+            };
+            match turn {
                 Turn::Running(snapshot) => {
                     if snapshot.status == SessionStatus::NeedsReview {
                         asking.push(format!(
@@ -1288,9 +1374,15 @@ impl FlowManager {
                     state.snapshot.tasks[i].status = Some(snapshot.status);
                 }
                 Turn::Done(snapshot) => {
-                    turned = true;
                     state.snapshot.tasks[i].status = Some(snapshot.status);
-                    state.snapshot.tasks[i].summary = Some(final_text(&snapshot));
+                    // 요약은 일을 끝낸 턴의 답이다 (복기를 다시 물은 턴의 답이 아니라).
+                    if !state.report_asked.contains_key(&session) {
+                        state.snapshot.tasks[i].summary = Some(final_text(&snapshot));
+                    }
+                    if self.ask_for_report(state, &session) {
+                        continue;
+                    }
+                    turned = true;
                     let (next, problem) = match self.merge_task(state, i) {
                         Ok(()) => (TaskState::Merged, None),
                         Err((stopped, problem)) => (stopped, Some(problem)),
@@ -1521,6 +1613,58 @@ impl FlowManager {
         }
     }
 
+    /// 턴이 끝난 작업자가 복기 파일([`REPORT_FILE`])을 안 남겼으면 한 번만 더 시킨다 (ADR-0010).
+    /// 시켰으면 true (그 턴이 끝날 때까지 합치지 않고 기다린다). 시키지 못한 이유는 복기에 남는다.
+    fn ask_for_report(&self, state: &mut FlowState, session: &str) -> bool {
+        if state.report_asked.contains_key(session) {
+            return false;
+        }
+        let has_report = self
+            .manager(&state.snapshot)
+            .ok()
+            .and_then(|manager| manager.open(session).ok())
+            .is_none_or(|worktree| worktree.path.join(REPORT_FILE).is_file());
+        if has_report {
+            return false;
+        }
+        match self.ask_again(state, session, &report_reminder()) {
+            Ok(()) => {
+                state.report_asked.insert(session.to_string(), None);
+                true
+            }
+            Err(e) => {
+                state.report_asked.insert(
+                    session.to_string(),
+                    Some(format!("다시 묻지 못했어요: {}", e.message())),
+                );
+                false
+            }
+        }
+    }
+
+    /// 작업자 작업 폴더의 복기 파일을 읽고 지운다 (커밋에 들어가지 않게). `.fit` 폴더가 비면 그 폴더도 지운다.
+    fn take_report(&self, state: &FlowState, session: &str, folder: &Path) -> TaskReport {
+        let path = folder.join(REPORT_FILE);
+        let text = fs::read_to_string(&path);
+        let _ = fs::remove_file(&path);
+        if let Some(dir) = path.parent() {
+            // 비어 있을 때만 지워진다.
+            let _ = fs::remove_dir(dir);
+        }
+        match text {
+            Ok(text) => parse_report(&text)
+                .unwrap_or_else(|e| TaskReport::missing(format!("복기 파일을 읽지 못했어요: {e}"))),
+            Err(_) => {
+                let why = match state.report_asked.get(session) {
+                    Some(Some(reason)) => format!(" ({reason})"),
+                    Some(None) => " (한 번 더 물었어요)".to_string(),
+                    None => String::new(),
+                };
+                TaskReport::missing(format!("작업자가 복기를 남기지 않았어요{why}"))
+            }
+        }
+    }
+
     /// 턴이 끝난 작업자 `i`의 변경을 커밋하고 오케스트레이션 워크트리(`fit/<흐름 ID>`)에 합친다.
     /// 사람이 그 워크트리에서 직접 고친 것은 먼저 커밋해 둔다 (합치기가 그 변경 때문에 멈추지 않게).
     /// 합치지 못하면 그 작업이 멈출 상태(충돌·실패)와 이유를 돌려준다.
@@ -1539,17 +1683,27 @@ impl FlowManager {
             .open(&session)
             .map_err(|e| failed(format!("작업자의 워크트리를 찾지 못했어요: {e}")))?;
         let title = one_line(&state.snapshot.tasks[i].task.title, 60);
-        if worktree.path.is_dir() {
+        let mut report = if worktree.path.is_dir() {
+            // 복기 파일은 커밋하기 전에 읽고 지운다 (합친 결과에 들어가지 않게).
+            let report = self.take_report(state, &session, &worktree.path);
             manager
                 .commit_all(&worktree, &format!("feat: {title} (FIT {session})"))
                 .map_err(|e| failed(format!("작업자의 변경을 커밋하지 못했어요: {e}")))?;
-        }
+            report
+        } else {
+            TaskReport::missing("작업 폴더가 없어 복기를 읽지 못했어요".to_string())
+        };
         state.snapshot.tasks[i].branch = Some(worktree.branch.clone());
         // 작업이 시작한 곳(오케스트레이션 브랜치에서 갈라진 곳)부터 본다. 앞 작업 위에서 시작한 작업에
         // 앞 작업의 파일이 섞이지 않게 (흐름의 기준 커밋과 비교하면 섞인다).
         state.snapshot.tasks[i].changed_files = manager
             .changed_between(&integration.branch, &worktree.branch)
             .unwrap_or_default();
+        if report.missing.is_none() {
+            report.unexplained =
+                unexplained_files(&report.intents, &state.snapshot.tasks[i].changed_files);
+        }
+        state.snapshot.tasks[i].report = Some(report);
         let outcome = manager.merge_into(
             &integration,
             &worktree.branch,
@@ -2162,6 +2316,176 @@ pub fn parse_advice(text: &str) -> Result<Vec<LeaderAdvice>, String> {
     Ok(advice)
 }
 
+/// 작업자의 `.fit/report.json`을 읽는다 (ADR-0010). `{decisions, intents, checks}`와 `{"report": {...}}`를 받고,
+/// 앞뒤 설명은 건너뛴다. 판단은 글 하나만 있어도 되고, 의도는 `{파일: 이유}` 모양도 받는다.
+/// 판단·확인할 곳은 [`REPORT_ITEMS_MAX`]개, 의도는 [`REPORT_INTENTS_MAX`]개, 글은 [`REPORT_TEXT_MAX`]자까지 줄인다.
+pub fn parse_report(text: &str) -> Result<TaskReport, String> {
+    let start = text.find('{').ok_or("JSON이 없습니다")?;
+    let end = text.rfind('}').ok_or("JSON이 끝나지 않았습니다")?;
+    if end < start {
+        return Err("JSON이 끝나지 않았습니다".to_string());
+    }
+    let value: Value =
+        serde_json::from_str(&text[start..=end]).map_err(|e| format!("JSON 오류: {e}"))?;
+    let value = match value.get("report") {
+        Some(inner) if inner.is_object() => inner.clone(),
+        _ => value,
+    };
+    let clip = |text: &str| one_line(text, REPORT_TEXT_MAX);
+    // 글이거나 글 목록이면 이어 붙인다 (버린 방법을 목록으로 적는 경우).
+    let words = |value: &Value| -> String {
+        match value {
+            Value::String(s) => clip(s),
+            Value::Array(items) => clip(
+                &items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            _ => String::new(),
+        }
+    };
+    let first = |item: &Value, keys: &[&str]| -> String {
+        keys.iter()
+            .map(|k| words(&item[*k]))
+            .find(|s| !s.is_empty())
+            .unwrap_or_default()
+    };
+    let list = |key: &str| -> Vec<Value> {
+        match &value[key] {
+            Value::Array(items) => items.clone(),
+            _ => Vec::new(),
+        }
+    };
+    let decisions = list("decisions")
+        .iter()
+        .filter_map(|item| {
+            let decision = match item {
+                Value::String(s) => ReportDecision {
+                    choice: clip(s),
+                    ..Default::default()
+                },
+                _ => ReportDecision {
+                    choice: first(item, &["choice", "decision", "chose"]),
+                    rejected: first(item, &["rejected", "instead", "alternatives"]),
+                    why: first(item, &["why", "reason"]),
+                },
+            };
+            (!decision.choice.is_empty()).then_some(decision)
+        })
+        .take(REPORT_ITEMS_MAX)
+        .collect();
+    let intents = match &value["intents"] {
+        Value::Object(map) => map
+            .iter()
+            .map(|(file, why)| ReportIntent {
+                file: clip(file),
+                why: words(why),
+            })
+            .collect::<Vec<_>>(),
+        _ => list("intents")
+            .iter()
+            .map(|item| ReportIntent {
+                file: first(item, &["file", "path"]),
+                why: first(item, &["why", "reason", "intent"]),
+            })
+            .collect(),
+    }
+    .into_iter()
+    // 복기 파일 자신은 바꾼 파일이 아니다 (다시 물으면 작업자가 이것도 적었다, 실제 확인).
+    .filter(|intent| {
+        let path = report_path(&intent.file);
+        !path.is_empty() && path != REPORT_FILE && !path.ends_with(&format!("/{REPORT_FILE}"))
+    })
+    .take(REPORT_INTENTS_MAX)
+    .collect();
+    let checks = list("checks")
+        .iter()
+        .map(|item| match item {
+            Value::String(s) => clip(s),
+            _ => first(item, &["text", "check", "what", "where"]),
+        })
+        .filter(|s| !s.is_empty())
+        .take(REPORT_ITEMS_MAX)
+        .collect();
+    Ok(TaskReport {
+        decisions,
+        intents,
+        checks,
+        unexplained: Vec::new(),
+        missing: None,
+        at: Utc::now(),
+    })
+}
+
+/// 복기 파일 경로를 저장소 기준 `/` 경로로 맞춘다 (`./a`, `a\b`, 작업 폴더 절대 경로 등).
+fn report_path(file: &str) -> String {
+    file.trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string()
+}
+
+/// 바꾼 파일 중 의도를 안 적은 것. 의도의 경로가 그 파일이거나 그 파일로 끝나면(절대 경로) 적은 것으로,
+/// `/`로 끝나는 폴더 경로면 그 아래 파일 모두를 적은 것으로 본다.
+fn unexplained_files(intents: &[ReportIntent], changed: &[String]) -> Vec<String> {
+    let paths: Vec<String> = intents.iter().map(|i| report_path(&i.file)).collect();
+    changed
+        .iter()
+        .filter(|file| {
+            !paths.iter().any(|p| {
+                p == *file
+                    || p.ends_with(&format!("/{file}"))
+                    || (p.ends_with('/') && file.starts_with(p.as_str()))
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Gate 2에서 기준 브랜치에 합치는 커밋 메시지. 합친 작업의 복기(판단·확인할 곳)를 본문에 남겨,
+/// 나중에 `git log`만 봐도 왜 그렇게 했는지 되짚을 수 있게 한다 (ADR-0010).
+pub fn merge_message(flow: &FlowSnapshot) -> String {
+    let mut message = format!("feat: {} (FIT {})", one_line(&flow.goal, 60), flow.id);
+    let mut decisions = Vec::new();
+    let mut checks = Vec::new();
+    for task in flow.tasks.iter().filter(|t| t.state == TaskState::Merged) {
+        let Some(report) = &task.report else {
+            continue;
+        };
+        let who = format!("[{} {}]", task.task.id, task.task.role);
+        for d in &report.decisions {
+            decisions.push(format!("- {who} {}", decision_text(d)));
+        }
+        for check in &report.checks {
+            checks.push(format!("- {who} {check}"));
+        }
+    }
+    if !decisions.is_empty() {
+        message.push_str(&format!(
+            "\n\n작업자가 정한 것 (FIT 복기)\n{}",
+            decisions.join("\n")
+        ));
+    }
+    if !checks.is_empty() {
+        message.push_str(&format!("\n\n확인할 곳\n{}", checks.join("\n")));
+    }
+    message
+}
+
+/// 판단 하나를 한 줄로: `고른 것 (버림: 버린 것) — 이유`.
+fn decision_text(d: &ReportDecision) -> String {
+    let mut text = d.choice.clone();
+    if !d.rejected.is_empty() {
+        text.push_str(&format!(" (버림: {})", d.rejected));
+    }
+    if !d.why.is_empty() {
+        text.push_str(&format!(" — {}", d.why));
+    }
+    text
+}
+
 /// 화면·알림에서 작업을 부르는 이름: `작업 N (제목)`.
 fn task_label(flow: &FlowSnapshot, i: usize) -> String {
     format!("작업 {} ({})", i + 1, flow.tasks[i].task.title)
@@ -2263,6 +2587,23 @@ fn plan_text(flow: &FlowSnapshot) -> String {
 
 /// 작업자에게: 사람을 기다리지 않는다 (5-3, 안전장치가 사람 확인 명령·질문을 돌려보낸다).
 const NO_WAIT_NOTE: &str = "사람에게 묻거나 허락을 기다리지 마세요: 사람 확인이 필요한 명령(설치·삭제·파일로 내보내기 등)과 질문은 FIT가 실행하지 않고 돌려보내요. 그런 명령 없이 할 수 있는 방법으로 하고, 꼭 필요한 명령은 마지막 답에 이유와 함께 적으세요.";
+/// 복기 파일 모양 (작업자 프롬프트·다시 물을 때 같이 쓴다).
+const REPORT_SHAPE: &str = "{\"decisions\": [{\"choice\": \"고른 방법\", \"rejected\": \"버린 방법\", \"why\": \"이유\"}], \"intents\": [{\"file\": \"바꾼 파일 경로\", \"why\": \"왜 바꿨는지 한 줄\"}], \"checks\": [\"사람이 꼭 확인할 곳이나 깔고 간 가정\"]}";
+
+/// 작업자에게: 끝내기 직전에 복기를 남긴다 (ADR-0010).
+fn report_note() -> String {
+    format!(
+        "끝내기 직전에, 사람이 나중에 되짚을 복기를 이 폴더의 {REPORT_FILE} 파일에 파일 쓰기 도구로 남기세요 (셸 명령으로 파일을 쓰면 사람 확인이라 돌려보내져요. FIT가 읽고 커밋에서는 빼요). 모양: {REPORT_SHAPE}. decisions에는 여러 방법 중 고른 것과 사람 대신 정한 것(돌려받은 질문 포함)만 {REPORT_ITEMS_MAX}개까지, intents에는 바꾼 파일마다 하나씩, checks에는 {REPORT_ITEMS_MAX}개까지 적고, 없으면 빈 목록으로 두세요."
+    )
+}
+
+/// 복기를 안 남긴 작업자에게 한 번 더 시키는 말 (터미널에 한 줄로 들어간다).
+fn report_reminder() -> String {
+    format!(
+        "FIT: 복기 파일 {REPORT_FILE}이 없어요. 코드는 더 고치지 말고, 방금 한 작업의 복기를 이 모양으로 파일 쓰기 도구로 남긴 뒤 짧게 답하세요: {REPORT_SHAPE}"
+    )
+}
+
 /// 검토 담당에게: 읽기만 하면 되니 사람을 기다릴 일이 없다.
 const REVIEW_NO_WAIT_NOTE: &str =
     "사람에게 묻거나 허락을 기다리지 마세요 (사람 확인이 필요한 명령과 질문은 FIT가 돌려보내요).";
@@ -2334,7 +2675,9 @@ pub fn worker_prompt(
          {earlier}\
          다른 작업자가 동시에 하는 작업: {}. 그 작업들이 맡은 파일은 고치지 마세요.\n\
          {NO_WAIT_NOTE}\n\
-         커밋·push는 하지 마세요 (턴이 끝나면 FIT가 이 폴더의 변경을 커밋해서 합쳐요). 다 끝나면 한 일을 짧게 요약해 답하세요.",
+         커밋·push는 하지 마세요 (턴이 끝나면 FIT가 이 폴더의 변경을 커밋해서 합쳐요).\n\
+         {}\n\
+         다 끝나면 한 일을 짧게 요약해 답하세요.",
         task.role,
         index + 1,
         task.title,
@@ -2358,6 +2701,7 @@ pub fn worker_prompt(
         } else {
             concurrent.join(" / ")
         },
+        report_note(),
     )
 }
 
@@ -2413,12 +2757,14 @@ pub fn result_review_prompt(flow: &FlowSnapshot) -> String {
             deferred.join(" / ")
         )
     };
+    let reports = review_reports(flow);
     format!(
         "당신은 FIT 멀티 에이전트 작업의 '결과 검토 담당'입니다. 코드는 고치지 마세요. {REVIEW_NO_WAIT_NOTE}\n\
          목표: {}\n\
          작업자들이 한 작업: {}\n\
          {skipped}\
          {deferred}\
+         {reports}\
          지금 폴더는 작업자들의 결과를 합친 브랜치입니다. `git diff {}...HEAD`로 바뀐 내용을 보고, 버그·빠진 점·목표와 다른 점·위험한 점을 지적하세요. 문제가 없으면 '문제 없음'이라고 답하세요.",
         flow.goal,
         titles(TaskState::Merged).join(" / "),
@@ -2428,6 +2774,57 @@ pub fn result_review_prompt(flow: &FlowSnapshot) -> String {
 
 /// 결과 검토 프롬프트에 넣는 미룬 명령 수 상한.
 const REVIEW_DEFERRED_MAX: usize = 10;
+
+/// 결과 검토 담당에게 보여 줄 작업자 복기 (합친 작업만, ADR-0010 결정 2). 복기가 실제 변경과 맞는지 짚게 한다.
+fn review_reports(flow: &FlowSnapshot) -> String {
+    let lines: Vec<String> = flow
+        .tasks
+        .iter()
+        .filter(|t| t.state == TaskState::Merged)
+        .filter_map(|t| {
+            let report = t.report.as_ref()?;
+            let who = format!("[{} {}]", t.task.id, t.task.role);
+            if let Some(missing) = &report.missing {
+                return Some(format!("{who} 복기 없음 ({missing})"));
+            }
+            let mut parts = Vec::new();
+            if !report.decisions.is_empty() {
+                let decisions: Vec<String> = report.decisions.iter().map(decision_text).collect();
+                parts.push(format!("판단: {}", decisions.join(" / ")));
+            }
+            if !report.intents.is_empty() {
+                let intents: Vec<String> = report
+                    .intents
+                    .iter()
+                    .take(REPORT_ITEMS_MAX * 2)
+                    .map(|i| format!("{} — {}", i.file, i.why))
+                    .collect();
+                parts.push(format!("의도: {}", intents.join(" / ")));
+            }
+            if !report.checks.is_empty() {
+                parts.push(format!("확인할 곳: {}", report.checks.join(" / ")));
+            }
+            if !report.unexplained.is_empty() {
+                parts.push(format!(
+                    "의도를 안 적은 파일: {}",
+                    report.unexplained.join(", ")
+                ));
+            }
+            Some(if parts.is_empty() {
+                format!("{who} 적은 것 없음")
+            } else {
+                format!("{who} {}", parts.join("; "))
+            })
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "작업자들이 남긴 복기(판단·의도·확인할 곳):\n{}\n복기가 실제 변경과 맞는지도 짚어 주세요: 적힌 의도와 다른 변경, 복기에 빠진 중요한 판단, 확인할 곳에 없는 위험.\n",
+        lines.join("\n")
+    )
+}
 
 /// 작업이 멈췄을 때 리더에게 보내는 상황 (5-4). 리더 터미널에는 한 줄로 들어간다 ([`FlowManager::ask_again`]).
 pub fn advice_prompt(
