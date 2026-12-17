@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 use super::guard;
 use super::model::SessionStatus;
-use crate::harness::event::{AgentEvent, AgentEventListener, TestRun};
+use crate::harness::event::{AgentEvent, AgentEventListener, TestRun, TokenUsage};
 
 /// FIT 서버에 hook을 보낼 때 쓰는 헤더 이름.
 pub const TOKEN_HEADER: &str = "x-fit-hook-token";
@@ -71,6 +71,188 @@ struct HookTarget {
     blocks: AtomicU32,
     /// 열려 있는 턴의 대화 기록 파일과 이미 읽은 위치 (턴이 끝나면 None)
     watch: Mutex<Option<TurnWatch>>,
+    /// 토큰을 세는 대화 기록 파일 (hook에서 경로를 알게 된 뒤로, 턴이 끝나도 계속)
+    tally: Mutex<Option<UsageTally>>,
+}
+
+impl HookTarget {
+    /// 대화 기록에 새로 붙은 줄에서 토큰을 세고, 토큰이 바뀌었거나 턴이 열린 동안 기록이 늘었으면 알린다.
+    /// 알림은 세는 잠금을 쥔 채 보내서, 여러 스레드가 불러도 옛 합계가 새 합계를 덮지 않는다.
+    fn read_transcript(&self, session_id: &str) {
+        let turn_open = lock(&self.watch).is_some();
+        let mut tally = lock(&self.tally);
+        let Some(tally) = tally.as_mut() else {
+            return;
+        };
+        let (grew, changed) = tally.scan();
+        if (grew && turn_open) || changed {
+            self.listener.on_event(&AgentEvent::TranscriptRead {
+                session_id: session_id.to_string(),
+                transcript: tally.path.to_string_lossy().into_owned(),
+                usage: tally.total(),
+                grew: grew && turn_open,
+                timestamp: Utc::now(),
+            });
+        }
+    }
+}
+
+/// 대화 기록 파일 하나에서 센 토큰. 처음 보는 파일은 처음부터 읽는다 (이어 간 대화의 지난 사용량도 그 파일 몫).
+struct UsageTally {
+    path: PathBuf,
+    /// 여기까지 읽었다 (덜 쓴 마지막 줄은 다음에 읽는다)
+    offset: u64,
+    /// API 호출 하나당 토큰. claude는 응답 ID(`message.id`), agy는 단계 번호(`step_index`)로 묶는다 —
+    /// claude는 응답 하나를 내용 블록마다 여러 줄로 나눠 같은 사용량을 되풀이해 남긴다(실측).
+    calls: HashMap<String, TokenUsage>,
+    /// 묶을 키가 없는 줄의 토큰 (줄마다 더함)
+    loose: Option<TokenUsage>,
+    /// codex는 누적 합계를 남긴다 (마지막 것)
+    running: Option<TokenUsage>,
+}
+
+/// 대화 기록 한 줄에서 읽은 토큰.
+enum LineUsage {
+    /// API 호출 하나 (같은 키가 또 나오면 바꿔 넣는다)
+    Call(Option<String>, TokenUsage),
+    /// 지금까지의 누적 합계 (codex)
+    Total(TokenUsage),
+}
+
+impl UsageTally {
+    fn new(path: &str) -> Self {
+        Self {
+            path: PathBuf::from(path),
+            offset: 0,
+            calls: HashMap::new(),
+            loose: None,
+            running: None,
+        }
+    }
+
+    /// 센 토큰 합계. 토큰을 남긴 줄이 없었으면 None.
+    fn total(&self) -> Option<TokenUsage> {
+        let mut parts = self
+            .calls
+            .values()
+            .copied()
+            .chain(self.loose)
+            .chain(self.running);
+        let mut total = parts.next()?;
+        for usage in parts {
+            total += usage;
+        }
+        Some(total)
+    }
+
+    /// 지난번 이후 새로 붙은 완성된 줄을 읽는다 → (기록이 늘었나, 합계가 바뀌었나).
+    fn scan(&mut self) -> (bool, bool) {
+        let Ok(file) = fs::File::open(&self.path) else {
+            return (false, false);
+        };
+        let Ok(len) = file.metadata().map(|m| m.len()) else {
+            return (false, false);
+        };
+        let before = self.total();
+        if len < self.offset {
+            // 파일이 새로 써졌다
+            *self = Self::new(&self.path.to_string_lossy());
+        }
+        if len == self.offset {
+            return (false, before != self.total());
+        }
+        let mut reader = BufReader::new(file);
+        if reader.seek(SeekFrom::Start(self.offset)).is_err() {
+            return (false, false);
+        }
+        let mut reader = reader.take(len - self.offset);
+        let mut line = Vec::new();
+        let mut grew = false;
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                // 줄바꿈이 아직 안 붙은 마지막 줄도 JSON이 온전하면 다 쓴 줄이다 — claude는 응답 끝 hook 뒤에
+                // 마지막 답 줄을 쓰는데, 줄바꿈보다 먼저 읽힐 때가 있었다(실측). 덜 쓴 JSON은 온전할 수 없다.
+                Ok(n)
+                    if n > 0
+                        && (line.ends_with(b"\n")
+                            || serde_json::from_slice::<Value>(&line).is_ok()) =>
+                {
+                    self.offset += n as u64;
+                    grew = true;
+                    match line_usage(&String::from_utf8_lossy(&line)) {
+                        Some(LineUsage::Call(Some(key), usage)) => {
+                            self.calls.insert(key, usage);
+                        }
+                        Some(LineUsage::Call(None, usage)) => {
+                            *self.loose.get_or_insert_default() += usage;
+                        }
+                        Some(LineUsage::Total(usage)) => self.running = Some(usage),
+                        None => {}
+                    }
+                }
+                _ => break,
+            }
+        }
+        (grew, before != self.total())
+    }
+}
+
+/// 대화 기록 한 줄의 토큰 (세 CLI 모두 실측한 모양). 토큰이 없는 줄이면 None.
+/// - claude: `message.usage` (`input_tokens`·`output_tokens`·`cache_read_input_tokens`·`cache_creation_input_tokens`),
+///   응답 ID `message.id`로 묶는다.
+/// - agy(`transcript_full.jsonl`): 모델 답(`PLANNER_RESPONSE`)마다 `input_tokens`·`output_tokens`·`cache_read_tokens`,
+///   단계 번호 `step_index`로 묶는다. `input_tokens`는 캐시 읽은 것을 뺀 값이다.
+/// - codex(rollout): `event_msg`의 `token_count` → `info.total_token_usage` 누적 합계.
+///   `input_tokens`가 캐시 읽은 것(`cached_input_tokens`)을 포함해서 빼 준다.
+fn line_usage(line: &str) -> Option<LineUsage> {
+    if !line.contains("output_tokens") {
+        return None;
+    }
+    let entry: Value = serde_json::from_str(line).ok()?;
+    let count = |value: &Value, key: &str| value[key].as_u64().unwrap_or(0);
+    let usage = &entry["message"]["usage"];
+    if usage.is_object() {
+        let key = entry["message"]["id"]
+            .as_str()
+            .or_else(|| entry["requestId"].as_str())
+            .map(str::to_string);
+        return Some(LineUsage::Call(
+            key,
+            TokenUsage {
+                input: count(usage, "input_tokens"),
+                output: count(usage, "output_tokens"),
+                cache_read: count(usage, "cache_read_input_tokens"),
+                cache_creation: count(usage, "cache_creation_input_tokens"),
+            },
+        ));
+    }
+    if entry["type"] == "PLANNER_RESPONSE" && entry["output_tokens"].is_u64() {
+        let key = entry["step_index"].as_i64().map(|i| format!("step-{i}"));
+        return Some(LineUsage::Call(
+            key,
+            TokenUsage {
+                input: count(&entry, "input_tokens"),
+                output: count(&entry, "output_tokens"),
+                cache_read: count(&entry, "cache_read_tokens"),
+                cache_creation: 0,
+            },
+        ));
+    }
+    let total = &entry["payload"]["info"]["total_token_usage"];
+    if entry["type"] == "event_msg"
+        && entry["payload"]["type"] == "token_count"
+        && total.is_object()
+    {
+        let cached = count(total, "cached_input_tokens");
+        return Some(LineUsage::Total(TokenUsage {
+            input: count(total, "input_tokens").saturating_sub(cached),
+            output: count(total, "output_tokens"),
+            cache_read: cached,
+            cache_creation: count(total, "cache_write_input_tokens"),
+        }));
+    }
+    None
 }
 
 /// 턴 도중 끊었는지 지켜보는 대화 기록 파일.
@@ -205,6 +387,7 @@ impl HookRegistry {
                 turns: AtomicU32::new(0),
                 blocks: AtomicU32::new(0),
                 watch: Mutex::new(None),
+                tally: Mutex::new(None),
             }),
         );
         token
@@ -230,8 +413,12 @@ impl HookRegistry {
         }
     }
 
+    /// 세션을 지운다. 그 전에 대화 기록을 마지막으로 한 번 더 읽어 늦게 써진 토큰까지 센다.
     pub fn unregister(&self, session_id: &str) {
-        lock(&self.targets).remove(session_id);
+        let target = lock(&self.targets).remove(session_id);
+        if let Some(target) = target {
+            target.read_transcript(session_id);
+        }
         let _ = fs::remove_file(self.settings_path(session_id));
     }
 
@@ -264,10 +451,20 @@ impl HookRegistry {
                 _ => {}
             }
         }
+        // 토큰은 처음 알게 된 기록 파일부터 센다. 다른 파일이 오면(`/clear` 등) 그 파일을 새로 센다 —
+        // 앞 파일에서 센 것은 세션에 파일별로 남아 있다.
+        if let Some(path) = transcript {
+            let mut tally = lock(&target.tally);
+            if tally.as_ref().map(|t| t.path.as_path()) != Some(Path::new(path)) {
+                *tally = Some(UsageTally::new(path));
+            }
+        }
         if event_name == "Stop"
             && let Some(final_message) = payload_final_message(payload)
         {
-            // codex는 응답 끝 hook에 마지막 답변을 바로 담아 보낸다.
+            // codex는 응답 끝 hook에 마지막 답변을 바로 담아 보낸다 (agy는 `fit agy-hook`이 기록에서 읽어 담는다).
+            // 끝난 턴의 토큰을 먼저 세어, 안 읽음이 된 모습에 이번 턴까지 들어 있게 한다.
+            target.read_transcript(session_id);
             target.listener.on_event(&AgentEvent::TurnCompleted {
                 session_id: session_id.to_string(),
                 final_message,
@@ -285,6 +482,8 @@ impl HookRegistry {
                 let final_message = transcript
                     .and_then(|path| wait_final_message(&path, FINAL_MESSAGE_WAIT))
                     .unwrap_or_else(|| NO_FINAL_MESSAGE.to_string());
+                // 마지막 답변 줄(토큰 포함)이 써졌으니 끝난 턴의 토큰까지 센다.
+                target.read_transcript(&session_id);
                 target.listener.on_event(&AgentEvent::TurnCompleted {
                     session_id,
                     final_message,
@@ -334,12 +533,13 @@ impl HookRegistry {
             };
             if let Some(note) = note {
                 target.listener.on_event(&AgentEvent::TurnCompleted {
-                    session_id,
+                    session_id: session_id.clone(),
                     final_message: note.to_string(),
                     turn_count: target.turns.load(Ordering::SeqCst),
                     timestamp: Utc::now(),
                 });
             }
+            target.read_transcript(&session_id);
         }
     }
 

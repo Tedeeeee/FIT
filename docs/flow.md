@@ -207,6 +207,16 @@ sequenceDiagram
   - 화면: `last` 없음 + `editedAfter` → "테스트 안 돌림", `last`가 있으면 통과·실패·모름, `editedAfter`면 "테스트 뒤에 또 고침". 파일을 안 고친 세션(질문·답만)은 아무것도 안 보인다.
   - 한계: Bash로 파일을 고친 것(`sed -i`, `cat > f`)은 "또 고침"으로 안 센다. 사람이 터미널에서 직접 돌린 테스트는 모른다.
   - 실제 확인(2026-12-16, 일부러 실패하는 `node --test` 저장소): claude haiku `npm test 2>&1 | tail -40` → "— 테스트 실패"(종료 코드 0인데 출력으로) → Edit → `npm test` 통과(`runs: 2`, `editedAfter: false`). agy `npm test` → "실패: Exit code 1" → 고침 → 통과, 다음 턴에 주석만 넣게 하니 `editedAfter: true`.
+- **마지막 활동과 쓴 토큰** (세션의 `lastActivityAt`·`usage`, 사용자 결정 2026-12-17: 시각만 내려주고 "오래 걸림" 경고·알림은 만들지 않음):
+  - `lastActivityAt` = 에이전트 이벤트(hook)가 온 때, 또는 **턴이 열린 동안** 대화 기록이 늘어난 때(도구 없이 생각만 해도 기록이 늘면 활동). 사람의 읽음·종료·이어 가기는 활동이 아니다. 아직 없으면 `null` — 화면은 `createdAt`을 쓰면 된다.
+  - 토큰: hook에서 대화 기록 경로를 알게 되면 그 파일을 **처음부터** 세고(이어 간 대화의 지난 사용량도 그 파일 몫), 끊김 감시와 같은 1초마다 새로 붙은 줄만 더 읽는다(`HookRegistry::check_interrupts` → `TranscriptRead` 이벤트, 상태·세션 기록·`updatedAt`은 안 바꾸고 JSONL 로그에도 안 남김).
+    - claude: 줄마다 `message.usage`(`input_tokens`·`output_tokens`·`cache_read_input_tokens`·`cache_creation_input_tokens`). 응답 하나를 내용 블록마다 여러 줄로 나눠 같은 값을 되풀이하므로(실측) `message.id`마다 한 번만 센다.
+    - agy(`transcript_full.jsonl`): 모델 답(`PLANNER_RESPONSE`)마다 `input_tokens`·`output_tokens`·`cache_read_tokens`, `step_index`마다 한 번. `input_tokens`는 캐시 읽은 것을 뺀 값(실측: 2992 + 캐시 10075).
+    - codex(rollout): `event_msg`·`token_count`의 `info.total_token_usage` 누적 합계의 마지막 것. `input_tokens`에 캐시 읽은 것(`cached_input_tokens`)이 들어 있어 뺀다. 실제 codex로는 안 돌려 봄(파일 모양만 실측).
+    - 응답 끝: 마지막 답 줄을 읽은 뒤 토큰을 한 번 더 세고 나서 `안 읽음`으로 바꾼다(그 모습에 이번 턴까지 들어 있게). 줄바꿈이 아직 안 붙은 마지막 줄도 JSON이 온전하면 센다(첫 실제 확인에서 마지막 답 줄을 1초 늦게 셈 → 고침). 세션이 끝날 때(`unregister`)도 한 번 더 읽는다.
+  - 세션 `usage = { input, output, cacheRead, cacheCreation } | null`(`input`은 캐시 안 읽은 입력), `usageParts = [{ transcript, usage }]`(파일마다). 같은 파일을 다시 세면 바꿔 넣어 FIT를 다시 켜고 이어 가도 두 번 더하지 않고, `/clear` 등으로 새 파일이 생기면 따로 세어 더한다. 세션 기록 파일에 남는다.
+  - 한계: claude 서브에이전트(Task) 기록은 따로 파일이라 안 센다. 대화 기록 경로를 hook으로 알기 전(첫 프롬프트 전)의 일은 첫 hook 때 파일을 처음부터 읽으며 같이 센다. ACP·체험 세션은 `usage`가 없다.
+  - 실제 확인(2026-12-17, 따로 띄운 서버·임시 저장소, "README 둘째 줄 알려 줘"): claude haiku `usage {input 4, output 156, cacheRead 71527, cacheCreation 30170}`, agy hydrogen-low `{14573, 267, 9566, 0}` — 둘 다 `안 읽음`이 된 순간의 값이 대화 기록을 따로 센 값(응답 2개씩)과 같음. `lastActivityAt`은 턴 끝 시각.
 - **Esc 키**: 세션이 `작업 중`일 때 사람이 FIT 터미널에서 Esc를 누르면(키 입력이 `\x1b` 하나 — 방향키·Alt 조합은 뒤에 글자가 붙어 다르다) 그 턴을 바로 `안 읽음`으로 끝낸다(결과 글 "Esc로 멈췄어요. 터미널에서 다음 지시를 기다려요.", `HookRegistry::escape_pressed`). 위 대화 기록 감시보다 먼저 알고, 같은 턴을 두 번 끝내지 않게 감시를 닫는다.
   - Esc가 메뉴만 닫고 CLI가 계속 일했다면 다음 hook(도구 끝 → `작업 중`, 응답 끝 → 진짜 답으로 `안 읽음`)이 다시 맞춘다.
   - `확인 필요`(허락 창·질문 창)에서의 Esc는 건드리지 않는다 — claude가 대화 기록에 끊김 줄을 남겨 위 감시가 잡는다(질문 창 Esc 실제 확인).
@@ -352,6 +362,7 @@ sequenceDiagram
   - 다시 하기·빼기를 하면 그 작업의 조언을 지운다(다시 한 작업이 또 멈추면 다시 묻는다). 묻는 사이 사람이 먼저 다시 하거나 뺀 작업은 리더 답을 붙이지 않는다.
   - "그대로 따르기": `RETRY`면 `POST …/tasks/{task}/retry`에 `{ "followAdvice": true }` → 새 작업자 프롬프트 끝에 "리더 조언: <note>". 따를 조언(`READY` + `RETRY`)이 없으면 409. `SKIP`은 그냥 `…/skip`, `WAIT`은 따를 동작이 없다.
   - 실제 확인(2026-12-16, 리더·작업자 claude haiku, 따로 띄운 서버·임시 저장소): 두 작업이 동시에 README 첫 줄을 다르게 고쳐 t1 `CONFLICT` → 리더가 한 줄 글을 받아 `git -C <오케스트레이션 워크트리>`로 보고 `advice.json`에 RETRY + "README는 이미 t2가 합쳤으니 건드리지 말고 drafts/title-fruit.md 새 파일에…" → `followAdvice`로 다시 하기 → 새 작업자가 조언대로 해서 `MERGED` → Gate 2. 리더는 사람 확인을 기다리는 자리라 `cat > .fit/advice.json <<'EOF'` 같은 명령은 물었다(흐름 `attention`에 보임).
+- **쓴 토큰** (세션 `usage`를 더함, 위 6-2절): 작업마다 `tasks[].usage` = 지금 세션 + 지난 시도 세션, 흐름 `usage` = 흐름의 모든 세션(리더·계획 검토·작업자·지난 시도·결과 검토). 흐름이 도는 동안 0.3초마다, Gate 2 결정·취소 때 다시 더한다. 목록에서 빠진 세션이 있으면 그 합은 지난 값을 그대로 둔다. 걸린 시간은 따로 두지 않는다: 흐름은 `createdAt` → (끝났으면 `updatedAt`, 아니면 지금), 작업은 그 세션의 `createdAt` → (끝났으면 `lastActivityAt`, 아니면 지금).
 - 처음 시작하는 작업자·리더·계획 검토는 흐름 시작 때의 커밋(`baseRef`)에서, 기다리던 작업·다시 하는 작업·결과 검토는 지금 오케스트레이션 브랜치에서 작업 폴더를 만든다.
 - 흐름 기록(`FlowSnapshot` 그대로)은 바뀔 때마다 `%LOCALAPPDATA%\FIT\flows\<흐름ID>.json`에 남긴다(임시 파일에 쓴 뒤 이름 바꾸기). 다시 켜면 읽어 들인다(`FlowManager::restore`): Gate 1·Gate 2·끝난 흐름은 그대로, 계획 검토 중 → Gate 1, 결과 검토 중 → Gate 2(검토는 "FIT가 꺼져서 받지 못했습니다"), 계획 중 → 종료(세션은 이미 꺼졌으니 건드리지 않음). **작업 중이던 흐름은 살린다**: 합친 작업은 그대로, 턴이 끝나 있던 작업은 다시 지켜보며 합치고, FIT와 함께 꺼진 작업자의 작업은 `FAILED`("취소됨 — FIT가 꺼지면서 …") → 사람이 다시 하기·빼기. `WAITING` 작업은 그대로 기다린다. 작업마다 상태·ID가 없던 옛 기록은 ID를 붙이고, 작업 단계를 지났으면 `MERGED`로 읽는다. 옛 `MERGING`(한꺼번에 합치던 단계)은 충돌로 멈춘 것만 그대로, 나머지는 종료. 다시 켠 뒤 Gate 1에서 의견 보내 다시는 리더 터미널이 닫혀 있어 거절한다(그 세션을 이어 가기로 연 뒤 다시).
 
@@ -512,7 +523,7 @@ src/
     web.rs                REST + WebSocket + 내장 UI
     worktree.rs           세션별 Git Worktree (6-1절)
     worktree_service.rs   작업 폴더 목록·남기기·버리기·자동 정리 (6-1절)
-    hooks.rs              CLI hook으로 터미널 세션 상태 읽기 (6-2절)
+    hooks.rs              CLI hook으로 터미널 세션 상태 읽기, 대화 기록에서 토큰·마지막 활동 세기 (6-2절)
     guard.rs              안전장치: 도구 쓰기 직전 규칙 검사, 자동 허락·막음·사람 확인 나누기, 기다리지 않는 세션의 돌려보내기 글 (6-2절)
     rollback.rs           지시 되돌리기: 지시마다 폴더 모습을 git tree로 찍고 파일만 되돌림 (6-2절)
     journal.rs            프로젝트 기록: 막힘·멈춤·실패·되돌리기를 프로젝트마다 모음 (6-2절)

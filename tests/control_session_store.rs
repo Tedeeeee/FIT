@@ -17,6 +17,7 @@ use fit::control::adapter::{
 };
 use fit::control::model::{
     AutonomyLevel, NotificationLevel, SessionLogEntry, SessionSnapshot, SessionStatus,
+    TranscriptUsage,
 };
 use fit::control::projects::ProjectRegistry;
 use fit::control::session_manager::{
@@ -27,7 +28,7 @@ use fit::control::terminal::{TerminalRegistry, TerminalSpec};
 use fit::control::web::build_app_full;
 use fit::control::worktree::WorktreeManager;
 use fit::harness::agent_loop::{AgentLoopResult, LoopStatus};
-use fit::harness::event::{AgentEvent, noop_listener};
+use fit::harness::event::{AgentEvent, TokenUsage, noop_listener};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -360,6 +361,43 @@ fn 이어_가기를_못_하는_어댑터면_거절하고_상태를_바꾸지_않
 }
 
 #[test]
+fn 다시_켜도_세션이_쓴_토큰과_마지막_활동이_남는다() {
+    let dir = TempDir::new().unwrap();
+    let sessions = dir.path().join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let usage = TokenUsage {
+        input: 4,
+        output: 17,
+        cache_read: 210,
+        cache_creation: 20,
+    };
+    let mut saved = saved_snapshot("sess-paid", SessionStatus::Done);
+    saved.last_activity_at = Some(saved.created_at);
+    // 합계는 저장된 값이 아니라 파일마다 센 것에서 다시 낸다.
+    saved.usage_parts = vec![TranscriptUsage {
+        transcript: "C:/claude/conversation.jsonl".into(),
+        usage,
+    }];
+    fs::write(
+        sessions.join("sess-paid.json"),
+        serde_json::to_string(&saved).unwrap(),
+    )
+    .unwrap();
+
+    let manager = manager_with_store(RecordingAdapter::new(false), &SessionStore::new(&sessions));
+    let restored = manager.get_session("sess-paid").unwrap();
+    assert_eq!(restored.usage, Some(usage));
+    assert_eq!(restored.last_activity_at, Some(saved.created_at));
+    let json = serde_json::to_value(&restored).unwrap();
+    assert_eq!(
+        json["usage"],
+        serde_json::json!({ "input": 4, "output": 17, "cacheRead": 210, "cacheCreation": 20 })
+    );
+    assert!(json["lastActivityAt"].is_string(), "{json}");
+    assert_eq!(json["usageParts"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn 저장_폴더의_깨진_파일과_이름이_다른_파일은_건너뛴다() {
     let dir = TempDir::new().unwrap();
     let sessions = dir.path().join("sessions");
@@ -536,6 +574,9 @@ fn saved_snapshot(id: &str, status: SessionStatus) -> SessionSnapshot {
         running: false,
         tests: Default::default(),
         deferred: Vec::new(),
+        last_activity_at: None,
+        usage: None,
+        usage_parts: Vec::new(),
     }
 }
 

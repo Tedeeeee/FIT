@@ -19,7 +19,7 @@ use fit::control::session_manager::{SessionManager, noop_broadcaster};
 use fit::control::terminal::TerminalRegistry;
 use fit::control::worktree::{Worktree, WorktreeManager};
 use fit::harness::agent_loop::{AgentLoopResult, LoopStatus};
-use fit::harness::event::{AgentEvent, AgentEventListener, noop_listener};
+use fit::harness::event::{AgentEvent, AgentEventListener, TokenUsage, noop_listener};
 use tempfile::TempDir;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -186,26 +186,27 @@ fn planner(fx: &Fixture) -> Arc<dyn AgentAdapter> {
 /// 프롬프트에 적힌 고칠 파일에 내용을 쓰는 작업자. `commit`이면 스스로 커밋한다.
 fn worker(fx: &Fixture, id: &str, commit: bool) -> Arc<dyn AgentAdapter> {
     let name = id.to_string();
-    fx.agent(id, move |run, wt| {
-        let id = &name;
-        // 앞 작업 요약에도 파일 이름이 나올 수 있어 "고칠 파일" 줄만 본다.
-        let files = run
-            .prompt
-            .lines()
-            .find(|line| line.starts_with("고칠 파일:"))
-            .unwrap_or_default();
-        let file = if files.contains("src/list.txt") {
-            "src/list.txt"
-        } else {
-            "src/cart.txt"
-        };
-        write(&wt.path, file, &format!("{id}가 만듦\n"));
-        if commit {
-            git(&wt.path, &["add", "-A"]);
-            git(&wt.path, &["commit", "-q", "-m", "작업"]);
-        }
-        Ok(format!("{file} 완료"))
-    })
+    fx.agent(id, move |run, wt| work(run, wt, &name, commit))
+}
+
+fn work(run: &AdapterRun, wt: &Worktree, id: &str, commit: bool) -> Result<String, String> {
+    // 앞 작업 요약에도 파일 이름이 나올 수 있어 "고칠 파일" 줄만 본다.
+    let files = run
+        .prompt
+        .lines()
+        .find(|line| line.starts_with("고칠 파일:"))
+        .unwrap_or_default();
+    let file = if files.contains("src/list.txt") {
+        "src/list.txt"
+    } else {
+        "src/cart.txt"
+    };
+    write(&wt.path, file, &format!("{id}가 만듦\n"));
+    if commit {
+        git(&wt.path, &["add", "-A"]);
+        git(&wt.path, &["commit", "-q", "-m", "작업"]);
+    }
+    Ok(format!("{file} 완료"))
 }
 
 fn choice(id: &str) -> AgentChoice {
@@ -700,6 +701,76 @@ fn 실패한_작업을_빼면_남은_작업만으로_결과_검토와_gate2로_�
         review.contains("사람이 뺀 작업(결과에 없음): 2. 장바구니"),
         "{review}"
     );
+}
+
+// ---- 쓴 토큰 ----
+
+/// 가짜 AI가 대화 기록에서 토큰을 센 것처럼 알린다 (입력·출력만).
+fn spend(run: &AdapterRun, input: u64, output: u64) {
+    run.listener.on_event(&AgentEvent::TranscriptRead {
+        session_id: run.session_id.clone(),
+        transcript: format!("{}.jsonl", run.session_id),
+        usage: Some(TokenUsage {
+            input,
+            output,
+            ..Default::default()
+        }),
+        grew: true,
+        timestamp: chrono::Utc::now(),
+    });
+}
+
+fn io(input: u64, output: u64) -> Option<TokenUsage> {
+    Some(TokenUsage {
+        input,
+        output,
+        ..Default::default()
+    })
+}
+
+#[test]
+fn 흐름은_작업마다_지난_시도까지와_흐름_전체가_쓴_토큰을_더한다() {
+    let fx = Fixture::new();
+    let leader = fx.agent("planner-ai", |run, wt| {
+        spend(run, 100, 10);
+        write(&wt.path, PLAN_FILE, PLAN);
+        Ok("두 작업으로 나눴어요".into())
+    });
+    let broken = fx.agent("broken-ai", |run, _wt| {
+        spend(run, 5, 1);
+        Err("CLI가 죽었어요".into())
+    });
+    let spending = |id: &'static str, commit: bool, input: u64, output: u64| {
+        fx.agent(id, move |run, wt| {
+            spend(run, input, output);
+            work(run, wt, id, commit)
+        })
+    };
+    let (flows, _) = fx.flows(vec![
+        leader,
+        broken,
+        spending("spend-a", true, 30, 3),
+        spending("spend-b", false, 20, 2),
+    ]);
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    assert_eq!(gate1.usage, io(100, 10), "리더도 센다");
+    flows
+        .decide_gate1(&id, approve(&gate1, &["spend-a", "broken-ai"]))
+        .unwrap();
+    wait_task(&flows, &id, "t2");
+    let retry = RetryTask {
+        agent: Some(choice("spend-b")),
+        ..Default::default()
+    };
+    flows.retry_task(&id, "t2", retry).unwrap();
+
+    let gate2 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+    assert_eq!(task(&gate2, "t1").usage, io(30, 3));
+    assert_eq!(task(&gate2, "t2").usage, io(25, 3), "지난 시도까지 더한다");
+    assert_eq!(gate2.usage, io(155, 16));
+    let discarded = flows.decide_gate2(&id, Gate2Decision::Discard).unwrap();
+    assert_eq!(discarded.usage, io(155, 16));
 }
 
 // ---- 작업 순서 (dependsOn) ----
@@ -1620,6 +1691,7 @@ fn 다시_켜도_작업_중이던_흐름은_합친_작업을_두고_꺼진_작�
         problem: None,
         attempts: Vec::new(),
         advice: None,
+        usage: None,
     };
     let mut working = gate1.clone();
     working.stage = FlowStage::Working;

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::harness::event::Timestamp;
+use crate::harness::event::{Timestamp, TokenUsage};
 
 /// 세션 상태. priority가 낮을수록 사이드바 위쪽에 놓인다 (확인 필요가 맨 위).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -128,6 +128,33 @@ pub struct SessionSnapshot {
     /// 사람 확인이 필요해서 실행하지 않고 돌려보낸 명령·질문 (사람을 기다리지 않는 세션만, 5-3).
     #[serde(default)]
     pub deferred: Vec<DeferredCall>,
+    /// 마지막 활동 시각: 에이전트 이벤트(hook)가 온 때, 또는 턴이 열린 동안 대화 기록이 늘어난 때.
+    /// 사람의 동작(읽음·종료·이어 가기)은 활동이 아니다. 아직 활동이 없으면 None.
+    #[serde(default)]
+    pub last_activity_at: Option<Timestamp>,
+    /// CLI 대화 기록에서 센 토큰 합계 (`usage_parts`를 더한 것). 센 적이 없으면 None.
+    #[serde(default)]
+    pub usage: Option<TokenUsage>,
+    /// 대화 기록 파일마다 센 토큰. 같은 파일을 다시 세면 바꿔 넣어 두 번 더하지 않는다
+    /// (FIT를 다시 켜고 이어 가면 같은 파일을 처음부터 다시 센다). 화면은 `usage`만 보면 된다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_parts: Vec<TranscriptUsage>,
+}
+
+/// 대화 기록 파일 하나에서 센 토큰.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptUsage {
+    pub transcript: String,
+    pub usage: TokenUsage,
+}
+
+/// 대화 기록 파일마다 센 토큰을 더한다. 하나도 없으면 None.
+pub fn total_usage(parts: &[TranscriptUsage]) -> Option<TokenUsage> {
+    parts.iter().map(|p| p.usage).reduce(|mut total, u| {
+        total += u;
+        total
+    })
 }
 
 /// 실행하지 않고 돌려보낸 도구 호출 하나 ("미룬 명령").

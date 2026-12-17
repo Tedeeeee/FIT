@@ -20,6 +20,8 @@ pub fn transition_on_event(current: SessionStatus, event: &AgentEvent) -> Sessio
         AgentEvent::NeedsUserInput { .. } => SessionStatus::NeedsReview,
         AgentEvent::TurnCompleted { .. } => SessionStatus::Unread,
         AgentEvent::TurnFailed { .. } => SessionStatus::Failed,
+        // 대화 기록을 읽은 소식(토큰·활동)은 상태를 바꾸지 않는다.
+        AgentEvent::TranscriptRead { .. } => current,
     }
 }
 

@@ -36,7 +36,7 @@ use super::session_manager::{NewSession, SessionManager};
 use super::terminal::TerminalRegistry;
 use super::worktree::{ChangedFile, MergeOutcome, Worktree, WorktreeManager, validate_session_id};
 use super::worktree_service::{DIFF_LIMIT, FileChange, WorktreeDiff};
-use crate::harness::event::Timestamp;
+use crate::harness::event::{Timestamp, TokenUsage};
 
 /// 리더가 계획을 쓰는 파일 (리더 작업 폴더 기준).
 pub const PLAN_FILE: &str = ".fit/plan.json";
@@ -261,6 +261,9 @@ pub struct FlowTask {
     /// 멈춘 뒤 리더에게 받은 조언 (5-4). 다시 하거나 빼면 지운다.
     #[serde(default)]
     pub advice: Option<TaskAdvice>,
+    /// 이 작업의 세션들(지난 시도 포함)이 쓴 토큰. 센 적이 없으면 None.
+    #[serde(default)]
+    pub usage: Option<TokenUsage>,
 }
 
 /// 작업 다시 하기 요청. 비운 것은 지난번 그대로 쓴다.
@@ -307,6 +310,9 @@ pub struct FlowSnapshot {
     /// 작업자·검토 담당이 사람 확인 대신 돌려받은 명령·질문 (5-3). 사람이 합치기 전에(Gate 2) 본다.
     #[serde(default)]
     pub deferred: Vec<FlowDeferred>,
+    /// 이 흐름의 모든 세션(리더·계획 검토·작업자·지난 시도·결과 검토)이 쓴 토큰. 센 적이 없으면 None.
+    #[serde(default)]
+    pub usage: Option<TokenUsage>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -561,6 +567,7 @@ impl FlowManager {
             result_review: None,
             sessions: Vec::new(),
             deferred: Vec::new(),
+            usage: None,
             created_at: now,
             updated_at: now,
         };
@@ -790,6 +797,7 @@ impl FlowManager {
                         problem: None,
                         attempts: Vec::new(),
                         advice: None,
+                        usage: None,
                     })
                     .collect();
                 let mut started = Vec::new();
@@ -919,6 +927,7 @@ impl FlowManager {
         }
         state.snapshot.attention = None;
         state.snapshot.updated_at = Utc::now();
+        self.collect_usage(&mut state.snapshot);
         self.close_sessions(&state.snapshot);
         self.persist(&mut state);
         Ok(state.snapshot.clone())
@@ -933,6 +942,7 @@ impl FlowManager {
         state.snapshot.stage = FlowStage::Cancelled;
         state.snapshot.attention = None;
         state.snapshot.updated_at = Utc::now();
+        self.collect_usage(&mut state.snapshot);
         self.close_sessions(&state.snapshot);
         self.persist(&mut state);
         Ok(state.snapshot.clone())
@@ -1098,6 +1108,7 @@ impl FlowManager {
             }
             let before = state.snapshot.clone();
             self.step(&mut state);
+            self.collect_usage(&mut state.snapshot);
             // 작업 상태·리더 조언·미룬 명령처럼 단계가 그대로인 변화도 "마지막으로 바뀐 때"로 친다 (화면이 이걸 보고 다시 그린다).
             if state.snapshot != before {
                 state.snapshot.updated_at = Utc::now();
@@ -1562,6 +1573,32 @@ impl FlowManager {
     }
 
     // ---- 세션 ----
+
+    /// 흐름 세션들이 쓴 토큰을 작업마다(지난 시도 포함)·흐름 전체로 더한다.
+    /// 목록에서 빠진 세션이 있으면 그 합은 지난 값을 그대로 둔다 (빠진 만큼 줄어들지 않게).
+    fn collect_usage(&self, flow: &mut FlowSnapshot) {
+        let sum = |ids: &mut dyn Iterator<Item = &String>| -> Option<Option<TokenUsage>> {
+            let mut total: Option<TokenUsage> = None;
+            for id in ids {
+                if let Some(usage) = self.sessions.usage_of(id).ok()? {
+                    *total.get_or_insert_default() += usage;
+                }
+            }
+            Some(total)
+        };
+        for task in &mut flow.tasks {
+            let mut ids = task
+                .session_id
+                .iter()
+                .chain(task.attempts.iter().filter_map(|a| a.session_id.as_ref()));
+            if let Some(total) = sum(&mut ids) {
+                task.usage = total;
+            }
+        }
+        if let Some(total) = sum(&mut flow.sessions.iter()) {
+            flow.usage = total;
+        }
+    }
 
     /// 흐름 세션들이 사람 확인 대신 돌려받은 명령·질문(미룬 명령)을 모은다. 이미 모은 것은 다시 넣지 않는다.
     /// 리더는 사람과 계획을 짜는 자리라 묻는 대로 둔다(모을 것이 없다).

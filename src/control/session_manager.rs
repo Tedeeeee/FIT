@@ -18,11 +18,11 @@ use super::adapter::{AdapterRun, AgentAdapter, WorkspaceInfo};
 use super::journal::{self, JournalKind, ProjectJournal};
 use super::model::{
     AutonomyLevel, DeferredCall, NotificationLevel, SessionLogEntry, SessionSnapshot,
-    SessionStatus, TestRecord, TestReport, WorkspaceKind,
+    SessionStatus, TestRecord, TestReport, TranscriptUsage, WorkspaceKind, total_usage,
 };
 use super::state_machine;
 use crate::harness::agent_loop::{AgentLoopResult, LoopStatus};
-use crate::harness::event::{AgentEvent, AgentEventListener, Timestamp, format_args};
+use crate::harness::event::{AgentEvent, AgentEventListener, Timestamp, TokenUsage, format_args};
 use crate::util::{abbreviate, catch_panic};
 
 const MAX_TITLE_CHARS: usize = 36;
@@ -392,6 +392,11 @@ impl SessionManager {
         Ok(self.require(id)?.snapshot())
     }
 
+    /// 세션이 쓴 토큰만 (기록 전체를 복사하지 않는다). 센 적이 없으면 `Ok(None)`.
+    pub fn usage_of(&self, id: &str) -> Result<Option<TokenUsage>, SessionError> {
+        Ok(total_usage(&self.require(id)?.lock().usage_parts))
+    }
+
     pub fn mark_read(&self, id: &str) -> Result<SessionSnapshot, SessionError> {
         let updated = self.require(id)?.mark_read();
         safe_broadcast(&self.broadcaster, &updated);
@@ -663,6 +668,8 @@ struct SessionState {
     conversation_id: Option<String>,
     tests: TestReport,
     deferred: Vec<DeferredCall>,
+    last_activity_at: Option<Timestamp>,
+    usage_parts: Vec<TranscriptUsage>,
 }
 
 /// 세션 하나에 남기는 미룬 명령 수 상한 (같은 명령을 되풀이해도 기록이 끝없이 늘지 않게).
@@ -713,6 +720,8 @@ impl ManagedSession {
                 conversation_id: None,
                 tests: TestReport::default(),
                 deferred: Vec::new(),
+                last_activity_at: None,
+                usage_parts: Vec::new(),
             }),
         }
     }
@@ -765,6 +774,8 @@ impl ManagedSession {
                 conversation_id: saved.conversation_id,
                 tests: saved.tests,
                 deferred: saved.deferred,
+                last_activity_at: saved.last_activity_at,
+                usage_parts: saved.usage_parts,
             }),
         }
     }
@@ -843,11 +854,41 @@ impl ManagedSession {
             running: self.running.load(Ordering::SeqCst),
             tests: state.tests.clone(),
             deferred: state.deferred.clone(),
+            last_activity_at: state.last_activity_at,
+            usage: total_usage(&state.usage_parts),
+            usage_parts: state.usage_parts.clone(),
         }
     }
 
     fn on_event(&self, event: &AgentEvent) -> SessionSnapshot {
         let mut state = self.lock();
+        // 대화 기록을 읽은 소식: 토큰과 마지막 활동만 바꾼다 (상태·기록·`updated_at`은 그대로).
+        if let AgentEvent::TranscriptRead {
+            transcript,
+            usage,
+            grew,
+            timestamp,
+            ..
+        } = event
+        {
+            if let Some(usage) = usage {
+                match state
+                    .usage_parts
+                    .iter_mut()
+                    .find(|p| &p.transcript == transcript)
+                {
+                    Some(part) => part.usage = *usage,
+                    None => state.usage_parts.push(TranscriptUsage {
+                        transcript: transcript.clone(),
+                        usage: *usage,
+                    }),
+                }
+            }
+            if *grew {
+                state.last_activity_at = Some(*timestamp);
+            }
+            return self.snapshot_of(&state);
+        }
         let before = state.status;
         state.status = state_machine::transition_while_waiting(
             state.status,
@@ -867,6 +908,7 @@ impl ManagedSession {
             _ => None,
         };
         state.updated_at = event.timestamp();
+        state.last_activity_at = Some(event.timestamp());
         state.logs.push(log_entry(event));
         match event {
             AgentEvent::NeedsUserInput { reason, .. } | AgentEvent::TurnFailed { reason, .. } => {
@@ -1067,6 +1109,10 @@ fn log_entry(event: &AgentEvent) -> SessionLogEntry {
             false,
         ),
         AgentEvent::TurnFailed { reason, .. } => (format!("실패: {reason}"), true),
+        // `on_event`가 기록 없이 따로 다룬다 (여기 오지 않는다).
+        AgentEvent::TranscriptRead { transcript, .. } => {
+            (format!("대화 기록 읽음: {transcript}"), false)
+        }
     };
     SessionLogEntry {
         event_type: event.type_name().to_string(),

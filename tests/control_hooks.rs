@@ -15,12 +15,12 @@ use fit::control::hooks::{
     is_escape_key, last_assistant_text, map_hook, test_output_failed, test_output_passed,
     tool_call_key,
 };
-use fit::control::model::{SessionSnapshot, SessionStatus};
+use fit::control::model::{SessionSnapshot, SessionStatus, WorkspaceKind};
 use fit::control::session_manager::{NewSession, SessionManager, noop_broadcaster};
 use fit::control::terminal::TerminalRegistry;
 use fit::control::web::build_app_full;
 use fit::harness::agent_loop::{AgentLoopResult, LoopStatus};
-use fit::harness::event::{AgentEvent, TestRun, noop_listener};
+use fit::harness::event::{AgentEvent, TestRun, TokenUsage, noop_listener};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -622,6 +622,14 @@ impl AgentAdapter for WaitingAdapter {
     fn is_terminal(&self) -> bool {
         true
     }
+    fn prepare_resume(
+        &self,
+        _session_id: &str,
+        _project_id: Option<&str>,
+        _workspace: WorkspaceKind,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     fn execute(&self, run: AdapterRun) -> Result<AgentLoopResult, String> {
         let token = self
             .registry
@@ -645,6 +653,16 @@ fn start_waiting_session(
     registry: &Arc<HookRegistry>,
     prompt: &str,
 ) -> (SessionManager, String, String) {
+    let (manager, id, slot) = start_waiting_session_with_slot(registry, prompt);
+    let token = wait_token(&slot);
+    (manager, id, token)
+}
+
+/// 새로 등록할 때마다(이어 가기 포함) hook 토큰이 들어오는 칸을 같이 돌려준다.
+fn start_waiting_session_with_slot(
+    registry: &Arc<HookRegistry>,
+    prompt: &str,
+) -> (SessionManager, String, Arc<Mutex<Option<String>>>) {
     let token = Arc::new(Mutex::new(None));
     let adapter: Arc<dyn AgentAdapter> = Arc::new(WaitingAdapter {
         registry: registry.clone(),
@@ -668,15 +686,18 @@ fn start_waiting_session(
         })
         .unwrap()
         .id;
+    (manager, id, token)
+}
+
+fn wait_token(slot: &Mutex<Option<String>>) -> String {
     let deadline = Instant::now() + WAIT;
-    let token = loop {
-        if let Some(t) = token.lock().unwrap().clone() {
-            break t;
+    loop {
+        if let Some(t) = slot.lock().unwrap().clone() {
+            return t;
         }
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(20));
-    };
-    (manager, id, token)
+    }
 }
 
 fn wait_until(
@@ -1356,4 +1377,281 @@ fn agy가_단계를_취소하거나_허락을_거절했다고_기록하면_그_�
         completed_messages(&events).last().unwrap(),
         "도구를 쓰려다 멈췄어요 (거절 또는 Esc). 터미널에서 다음 지시를 기다려요."
     );
+}
+
+// ---- 대화 기록의 토큰 · 마지막 활동 ----
+
+/// claude 응답 한 줄 (응답 ID·토큰). 같은 응답은 내용 블록마다 같은 토큰을 되풀이해 남긴다(실측).
+fn claude_usage_line(id: &str, block: Value, usage: [u64; 4]) -> String {
+    let [input, output, read, create] = usage;
+    format!(
+        "{}\n",
+        json!({ "type": "assistant", "isSidechain": false, "message": {
+            "id": id, "role": "assistant", "content": [block],
+            "usage": { "input_tokens": input, "output_tokens": output,
+                "cache_read_input_tokens": read, "cache_creation_input_tokens": create, "service_tier": "standard" } } })
+    )
+}
+
+fn tokens(input: u64, output: u64, cache_read: u64, cache_creation: u64) -> TokenUsage {
+    TokenUsage {
+        input,
+        output,
+        cache_read,
+        cache_creation,
+    }
+}
+
+/// 받은 이벤트 중 마지막으로 센 토큰.
+fn last_usage(events: &Mutex<Vec<AgentEvent>>) -> Option<TokenUsage> {
+    events.lock().unwrap().iter().rev().find_map(|e| match e {
+        AgentEvent::TranscriptRead { usage, .. } => *usage,
+        _ => None,
+    })
+}
+
+#[test]
+fn claude_대화_기록의_토큰은_같은_응답을_한_번만_세고_덜_쓴_줄은_다음에_센다() {
+    let dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(dir.path().to_path_buf());
+    let (token, events) = interrupt_target(&registry);
+    // 이어 간 대화라 지난 응답이 이미 있다: 이 파일 몫이라 처음부터 센다.
+    let path = dir.path().join("transcript.jsonl");
+    fs::write(
+        &path,
+        claude_usage_line(
+            "msg_1",
+            json!({ "type": "thinking", "thinking": "..." }),
+            [3, 10, 100, 20],
+        ) + &claude_usage_line(
+            "msg_1",
+            json!({ "type": "text", "text": "output_tokens 라는 글도 있어요" }),
+            [3, 10, 100, 20],
+        ),
+    )
+    .unwrap();
+    let path = path.to_string_lossy().into_owned();
+    registry
+        .deliver(
+            "s1",
+            &token,
+            &hook("UserPromptSubmit", json!({ "transcript_path": path })),
+        )
+        .unwrap();
+    registry.check_interrupts();
+    assert_eq!(last_usage(&events), Some(tokens(3, 10, 100, 20)));
+
+    // 덜 쓴 줄은 다 써진 뒤에 센다.
+    let next = claude_usage_line(
+        "msg_2",
+        json!({ "type": "tool_use", "name": "Bash" }),
+        [1, 7, 110, 0],
+    );
+    let (head, tail) = next.split_at(40);
+    append(Path::new(&path), head);
+    registry.check_interrupts();
+    assert_eq!(last_usage(&events), Some(tokens(3, 10, 100, 20)));
+    append(Path::new(&path), tail);
+    registry.check_interrupts();
+    assert_eq!(last_usage(&events), Some(tokens(4, 17, 210, 20)));
+
+    // 줄바꿈이 아직 안 붙었어도 JSON이 온전하면 센다 (뒤에 붙는 줄바꿈으로 두 번 세지 않는다).
+    let last = claude_usage_line(
+        "msg_3",
+        json!({ "type": "text", "text": "끝" }),
+        [1, 1, 0, 0],
+    );
+    append(Path::new(&path), last.trim_end());
+    registry.check_interrupts();
+    assert_eq!(last_usage(&events), Some(tokens(5, 18, 210, 20)));
+    append(Path::new(&path), "\n");
+    registry.check_interrupts();
+    assert_eq!(last_usage(&events), Some(tokens(5, 18, 210, 20)));
+
+    // 도구 결과처럼 토큰이 없는 줄은 합계를 바꾸지 않는다.
+    append(
+        Path::new(&path),
+        &claude_line(
+            "user",
+            json!([{ "type": "tool_result", "content": "\"output_tokens\": 999" }]),
+        ),
+    );
+    registry.check_interrupts();
+    assert_eq!(last_usage(&events), Some(tokens(5, 18, 210, 20)));
+}
+
+#[test]
+fn agy와_codex_대화_기록의_토큰도_센다() {
+    let dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(dir.path().to_path_buf());
+    let (token, events) = interrupt_target(&registry);
+    let send = |path: &Path| {
+        let path = path.to_string_lossy();
+        registry
+            .deliver(
+                "s1",
+                &token,
+                &hook("UserPromptSubmit", json!({ "transcript_path": path })),
+            )
+            .unwrap();
+        registry.check_interrupts();
+    };
+
+    // agy `transcript_full.jsonl`: 모델 답마다 토큰, 단계 번호로 묶는다 (같은 단계가 다시 써져도 한 번).
+    let agy = dir.path().join("transcript_full.jsonl");
+    let answer = |step: u64, input: u64, read: u64, output: u64| {
+        json!({ "step_index": step, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "content": "", "model": "gemini-4-hydrogen-low",
+            "input_tokens": input, "cache_read_tokens": read, "output_tokens": output })
+        .to_string()
+    };
+    let lines = [
+        json!({ "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "목록 만들어 줘" })
+            .to_string(),
+        answer(1, 12124, 0, 154),
+        json!({ "step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE" }).to_string(),
+        answer(4, 2992, 10075, 109),
+        answer(4, 2992, 10075, 109),
+    ];
+    fs::write(&agy, lines.join("\n") + "\n").unwrap();
+    send(&agy);
+    assert_eq!(last_usage(&events), Some(tokens(15116, 263, 10075, 0)));
+
+    // codex rollout: 누적 합계의 마지막 것. 입력에 캐시 읽은 것이 들어 있어 뺀다.
+    let codex = dir.path().join("rollout.jsonl");
+    let count = |input: u64, cached: u64, output: u64| {
+        json!({ "type": "event_msg", "payload": { "type": "token_count", "info": {
+            "total_token_usage": { "input_tokens": input, "cached_input_tokens": cached,
+                "cache_write_input_tokens": 0, "output_tokens": output, "reasoning_output_tokens": 1,
+                "total_tokens": input + output } } } })
+        .to_string()
+    };
+    let lines = [
+        json!({ "type": "event_msg", "payload": { "type": "token_count", "info": null,
+            "rate_limits": { "primary": { "used_percent": 38.0 } } } })
+        .to_string(),
+        count(20326, 6912, 285),
+        count(46334, 26112, 721),
+    ];
+    fs::write(&codex, lines.join("\n") + "\n").unwrap();
+    send(&codex);
+    assert_eq!(last_usage(&events), Some(tokens(20222, 721, 26112, 0)));
+}
+
+#[test]
+fn 세션은_토큰과_마지막_활동을_남기고_이어_가도_같은_기록을_두_번_세지_않는다() {
+    let dir = TempDir::new().unwrap();
+    let registry = HookRegistry::new(dir.path().to_path_buf());
+    let (manager, id, slot) = start_waiting_session_with_slot(&registry, "목록 만들어 줘");
+    let token = wait_token(&slot);
+    let started = manager.get_session(&id).unwrap();
+    assert_eq!(started.last_activity_at, None, "아직 활동이 없다");
+    assert_eq!(started.usage, None);
+
+    let path = dir.path().join("conversation.jsonl");
+    fs::write(&path, claude_line("user", json!("목록 만들어 줘"))).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    registry
+        .deliver(
+            &id,
+            &token,
+            &hook("UserPromptSubmit", json!({ "transcript_path": path })),
+        )
+        .unwrap();
+    let working = wait_until(&manager, &id, |s| s.last_activity_at.is_some());
+
+    // 도구 없이 생각만 해도 턴이 열린 동안 기록이 늘면 활동이다.
+    thread::sleep(Duration::from_millis(20));
+    append(
+        Path::new(&path),
+        &claude_usage_line(
+            "msg_1",
+            json!({ "type": "thinking", "thinking": "..." }),
+            [3, 10, 100, 20],
+        ),
+    );
+    registry.check_interrupts();
+    let thinking = wait_until(&manager, &id, |s| s.usage == Some(tokens(3, 10, 100, 20)));
+    assert!(thinking.last_activity_at > working.last_activity_at);
+    assert_eq!(thinking.updated_at, working.updated_at, "상태는 그대로");
+    assert_eq!(
+        thinking.logs.len(),
+        working.logs.len(),
+        "세션 기록에 안 남김"
+    );
+
+    // 응답 끝: 마지막 답 줄의 토큰까지 센 뒤에 안 읽음이 된다.
+    append(
+        Path::new(&path),
+        &claude_usage_line(
+            "msg_2",
+            json!({ "type": "text", "text": "다 만들었어요" }),
+            [1, 7, 110, 0],
+        ),
+    );
+    registry
+        .deliver(
+            &id,
+            &token,
+            &hook("Stop", json!({ "transcript_path": path })),
+        )
+        .unwrap();
+    let done = wait_until(&manager, &id, |s| s.status == SessionStatus::Unread);
+    assert_eq!(done.usage, Some(tokens(4, 17, 210, 20)));
+    let finished_at = done.last_activity_at;
+
+    // 턴이 끝난 뒤에 늘어난 기록, 사람의 읽음 처리는 활동이 아니다.
+    append(Path::new(&path), &claude_line("user", json!([])));
+    registry.check_interrupts();
+    manager.mark_read(&id).unwrap();
+    let read = manager.get_session(&id).unwrap();
+    assert_eq!(read.last_activity_at, finished_at);
+
+    // 이어 가기: 같은 대화 기록을 처음부터 다시 세도 두 번 더하지 않는다.
+    manager.cancel_session(&id).unwrap();
+    wait_until(&manager, &id, |s| !s.running);
+    *slot.lock().unwrap() = None;
+    manager.resume_session(&id).unwrap();
+    let token = wait_token(&slot);
+    registry
+        .deliver(
+            &id,
+            &token,
+            &hook("UserPromptSubmit", json!({ "transcript_path": path })),
+        )
+        .unwrap();
+    append(
+        Path::new(&path),
+        &claude_usage_line(
+            "msg_3",
+            json!({ "type": "text", "text": "이어서 했어요" }),
+            [2, 3, 0, 0],
+        ),
+    );
+    registry.check_interrupts();
+    wait_until(&manager, &id, |s| s.usage == Some(tokens(6, 20, 210, 20)));
+
+    // `/clear`로 새 대화 기록이 생기면 따로 세어 더한다.
+    let fresh = dir.path().join("fresh.jsonl");
+    fs::write(
+        &fresh,
+        claude_usage_line(
+            "msg_9",
+            json!({ "type": "text", "text": "새 대화" }),
+            [5, 5, 0, 0],
+        ),
+    )
+    .unwrap();
+    let fresh = fresh.to_string_lossy().into_owned();
+    registry
+        .deliver(
+            &id,
+            &token,
+            &hook("UserPromptSubmit", json!({ "transcript_path": fresh })),
+        )
+        .unwrap();
+    registry.check_interrupts();
+    let both = wait_until(&manager, &id, |s| s.usage == Some(tokens(11, 25, 210, 20)));
+    assert_eq!(both.usage_parts.len(), 2);
+    manager.cancel_session(&id).unwrap();
 }

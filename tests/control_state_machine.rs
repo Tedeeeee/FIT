@@ -262,5 +262,8 @@ fn snapshot(id: &str, status: SessionStatus, updated_at: DateTime<Utc>) -> Sessi
         running: false,
         tests: Default::default(),
         deferred: Vec::new(),
+        last_activity_at: None,
+        usage: None,
+        usage_parts: Vec::new(),
     }
 }

@@ -57,6 +57,10 @@ impl JsonlEventLogger {
 
 impl AgentEventListener for JsonlEventLogger {
     fn on_event(&self, event: &AgentEvent) {
+        // 대화 기록을 읽은 소식(토큰·활동)은 1초마다 올 수 있어 남기지 않는다. 값은 세션 스냅샷에 남는다.
+        if matches!(event, AgentEvent::TranscriptRead { .. }) {
+            return;
+        }
         if let Err(e) = self.record(event) {
             tracing::warn!(
                 session_id = event.session_id(),
@@ -136,6 +140,12 @@ fn to_json(event: &AgentEvent) -> Value {
             json!({ "turnCount": turn_count, "finalMessage": final_message })
         }
         AgentEvent::TurnFailed { reason, .. } => json!({ "reason": reason }),
+        AgentEvent::TranscriptRead {
+            transcript,
+            usage,
+            grew,
+            ..
+        } => json!({ "transcript": transcript, "usage": usage, "grew": grew }),
     };
     if let Value::Object(fields) = details {
         payload.extend(fields);

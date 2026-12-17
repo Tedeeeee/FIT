@@ -2,6 +2,7 @@
 //! 위층 관제실(UI, 상태 머신, 로그)은 이 이벤트 흐름만 보고 상태를 갱신한다.
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub type Timestamp = DateTime<Utc>;
@@ -81,6 +82,39 @@ pub enum AgentEvent {
         reason: String,
         timestamp: Timestamp,
     },
+    /// CLI 대화 기록 파일을 FIT가 읽어서 안 것 (hook이 아님). 세션 상태와 세션 기록(타임라인)은 바꾸지 않는다.
+    TranscriptRead {
+        session_id: String,
+        /// 읽은 대화 기록 파일. 토큰은 파일마다 따로 두어, 같은 파일을 다시 세면(이어 가기 등) 바꿔 넣는다.
+        transcript: String,
+        /// 그 파일에서 지금까지 센 토큰 (토큰을 남기지 않은 기록이면 None)
+        usage: Option<TokenUsage>,
+        /// 턴이 열린 동안 기록이 늘었다 — 도구 없이 생각만 해도 "마지막 활동"으로 본다.
+        grew: bool,
+        timestamp: Timestamp,
+    },
+}
+
+/// CLI 대화 기록에서 센 토큰 (API 호출마다 남긴 값을 더함).
+/// `input`은 캐시에서 읽지 않은 입력만이다 (claude·agy 기록 그대로, codex는 누적 입력에서 캐시 읽은 것을 뺌).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsage {
+    pub input: u64,
+    pub output: u64,
+    /// 캐시에서 읽은 입력
+    pub cache_read: u64,
+    /// 캐시에 새로 쓴 입력 (claude·codex만)
+    pub cache_creation: u64,
+}
+
+impl std::ops::AddAssign for TokenUsage {
+    fn add_assign(&mut self, other: Self) {
+        self.input = self.input.saturating_add(other.input);
+        self.output = self.output.saturating_add(other.output);
+        self.cache_read = self.cache_read.saturating_add(other.cache_read);
+        self.cache_creation = self.cache_creation.saturating_add(other.cache_creation);
+    }
 }
 
 /// 에이전트가 돌린 테스트 명령 하나의 결과.
@@ -102,7 +136,8 @@ impl AgentEvent {
             | Self::ToolDeferred { session_id, .. }
             | Self::NeedsUserInput { session_id, .. }
             | Self::TurnCompleted { session_id, .. }
-            | Self::TurnFailed { session_id, .. } => session_id,
+            | Self::TurnFailed { session_id, .. }
+            | Self::TranscriptRead { session_id, .. } => session_id,
         }
     }
 
@@ -116,7 +151,8 @@ impl AgentEvent {
             | Self::ToolDeferred { timestamp, .. }
             | Self::NeedsUserInput { timestamp, .. }
             | Self::TurnCompleted { timestamp, .. }
-            | Self::TurnFailed { timestamp, .. } => *timestamp,
+            | Self::TurnFailed { timestamp, .. }
+            | Self::TranscriptRead { timestamp, .. } => *timestamp,
         }
     }
 
@@ -132,6 +168,7 @@ impl AgentEvent {
             Self::NeedsUserInput { .. } => "NeedsUserInput",
             Self::TurnCompleted { .. } => "TurnCompleted",
             Self::TurnFailed { .. } => "TurnFailed",
+            Self::TranscriptRead { .. } => "TranscriptRead",
         }
     }
 }
