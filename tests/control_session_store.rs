@@ -40,6 +40,8 @@ struct RecordingAdapter {
     resumable: bool,
     runs: Mutex<Vec<bool>>,
     hold: Arc<AtomicBool>,
+    /// 실행이 실패로 끝난다 (CLI가 비정상으로 꺼진 것처럼).
+    fails: bool,
 }
 
 impl RecordingAdapter {
@@ -48,6 +50,16 @@ impl RecordingAdapter {
             resumable,
             runs: Mutex::new(Vec::new()),
             hold: Arc::new(AtomicBool::new(false)),
+            fails: false,
+        })
+    }
+
+    fn failing() -> Arc<Self> {
+        Arc::new(Self {
+            resumable: true,
+            runs: Mutex::new(Vec::new()),
+            hold: Arc::new(AtomicBool::new(false)),
+            fails: true,
         })
     }
 
@@ -98,6 +110,14 @@ impl AgentAdapter for RecordingAdapter {
             turn_count: 1,
             timestamp: Utc::now(),
         });
+        if self.fails {
+            return Ok(AgentLoopResult {
+                status: LoopStatus::Failed,
+                message: "터미널이 코드 1로 끝났어요".to_string(),
+                transcript: Vec::new(),
+                turns_used: 1,
+            });
+        }
         Ok(AgentLoopResult {
             status: LoopStatus::Completed,
             message: "끝".to_string(),
@@ -579,6 +599,7 @@ fn saved_snapshot(id: &str, status: SessionStatus) -> SessionSnapshot {
         last_activity_at: None,
         usage: None,
         usage_parts: Vec::new(),
+        open: false,
     }
 }
 
@@ -733,4 +754,114 @@ fn 바꾼_세션_권한_모드는_저장되어_hook이_세션_파일에서_읽�
         manager2.get_session(&started.id).unwrap().permission_mode,
         PermissionMode::Ask
     );
+}
+
+// ---- 닫기 전까지 남는 세션 (ADR-0013) ----
+
+#[test]
+fn 새_세션은_열려_있고_스스로_정상_종료하면_닫히고_실패로_끝나면_열린_채_남는다() {
+    let dir = TempDir::new().unwrap();
+    let store = SessionStore::new(dir.path().join("sessions"));
+    let adapter = RecordingAdapter::new(false);
+    adapter.hold.store(true, Ordering::SeqCst);
+    let manager = manager_with_store(adapter.clone(), &store);
+    let started = start(&manager, "rec");
+    assert!(started.open, "만들면 열린 세션");
+    let working = wait_until(&manager, &started.id, turn_started);
+    assert!(working.open && working.running);
+    adapter.hold.store(false, Ordering::SeqCst);
+    let finished = wait_until(&manager, &started.id, |s| {
+        s.final_message.as_deref() == Some("끝") && !s.running
+    });
+    assert!(
+        !finished.open,
+        "CLI가 스스로 정상 종료하면 닫힌다 (지난 세션으로)"
+    );
+    assert!(!manager.is_open(&started.id));
+
+    // 다른 FIT 데이터 폴더 (한 저장소에 관리자 둘을 붙이면 쓰는 스레드가 엇갈린다)
+    let other = TempDir::new().unwrap();
+    let store = SessionStore::new(other.path().join("sessions"));
+    let manager = manager_with_store(RecordingAdapter::failing(), &store);
+    let started = start(&manager, "rec");
+    let failed = wait_until(&manager, &started.id, |s| {
+        s.status == SessionStatus::Failed && !s.running
+    });
+    assert!(failed.open, "비정상으로 꺼지면 열린 채 (이어 갈 수 있게)");
+    assert!(manager.is_open(&started.id));
+}
+
+#[test]
+fn 사람이_종료하면_닫히고_터미널이_꺼진_열린_세션은_상태와_이유를_그대로_두고_닫기만_한다() {
+    let dir = TempDir::new().unwrap();
+    let store = SessionStore::new(dir.path().join("sessions"));
+    let adapter = RecordingAdapter::new(false);
+    adapter.hold.store(true, Ordering::SeqCst);
+    let manager = manager_with_store(adapter.clone(), &store);
+    let started = start(&manager, "rec");
+    wait_until(&manager, &started.id, turn_started);
+    let cancelled = manager.cancel_session(&started.id).unwrap();
+    assert!(!cancelled.open);
+    assert_eq!(cancelled.status, SessionStatus::Cancelled);
+    assert_eq!(cancelled.logs.last().unwrap().event_type, "CancelRequested");
+    adapter.hold.store(false, Ordering::SeqCst);
+
+    let other = TempDir::new().unwrap();
+    let store = SessionStore::new(other.path().join("sessions"));
+    let manager = manager_with_store(RecordingAdapter::failing(), &store);
+    let started = start(&manager, "rec");
+    let failed = wait_until(&manager, &started.id, |s| {
+        s.status == SessionStatus::Failed && !s.running
+    });
+    let closed = manager.cancel_session(&started.id).unwrap();
+    assert!(!closed.open);
+    assert_eq!(closed.status, SessionStatus::Failed, "상태는 그대로");
+    assert_eq!(
+        closed.attention_reason, failed.attention_reason,
+        "실패 이유도 그대로"
+    );
+    let last = closed.logs.last().unwrap();
+    assert_eq!(last.event_type, "Closed");
+    assert!(last.summary.contains("닫았어요"), "{}", last.summary);
+    wait_saved(&other.path().join("sessions"), &started.id, |s| !s.open);
+}
+
+#[test]
+fn 닫지_않은_세션은_fit을_다시_켜도_열린_채_돌아오고_닫은_세션도_이어_가면_다시_열린다() {
+    let dir = TempDir::new().unwrap();
+    let sessions = dir.path().join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    // 답을 끝내고 다음 지시를 기다리던 터미널이 FIT와 함께 꺼진 세션
+    let mut waiting = saved_snapshot("sess-open01", SessionStatus::Unread);
+    waiting.open = true;
+    waiting.running = true;
+    fs::write(
+        sessions.join("sess-open01.json"),
+        serde_json::to_string(&waiting).unwrap(),
+    )
+    .unwrap();
+    // 이 기능 전에 저장된 세션 (open 값 없음)
+    let mut old =
+        serde_json::to_value(saved_snapshot("sess-old001", SessionStatus::Cancelled)).unwrap();
+    old.as_object_mut().unwrap().remove("open");
+    fs::write(sessions.join("sess-old001.json"), old.to_string()).unwrap();
+
+    let store = SessionStore::new(sessions.clone());
+    let manager = manager_with_store(RecordingAdapter::new(true), &store);
+    let restored = manager.get_session("sess-open01").unwrap();
+    assert!(restored.open, "다시 켜도 사이드바에 남는다");
+    assert!(!restored.running, "터미널은 FIT와 함께 꺼졌다");
+    assert_eq!(restored.status, SessionStatus::Unread, "상태는 그대로");
+    assert_eq!(
+        restored.logs.last().unwrap().event_type,
+        "TerminalClosedWithFit"
+    );
+    let old = manager.get_session("sess-old001").unwrap();
+    assert!(!old.open, "옛 기록은 지난 세션 그대로");
+
+    // 닫은 세션도 이어 가면 다시 열린다
+    manager.cancel_session("sess-open01").unwrap();
+    assert!(!manager.is_open("sess-open01"));
+    let resumed = resume_when_idle(&manager, "sess-open01");
+    assert!(resumed.open);
 }

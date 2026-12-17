@@ -1,7 +1,9 @@
 //! FIT 관제실 실행 파일: 설정을 읽고 어댑터를 조립해 로컬 관제실 서버를 띄우고, 기본으로 FIT 창에 화면을 연다.
 //! 사용법: fit [--config <fit.toml 경로>] [--port <포트>] [--server]
-//! - 기본: 데스크톱 창 모드. 서버는 뒤에서 돌고, 창을 닫으면 FIT가 끝난다.
+//! - 기본: 데스크톱 창 모드. 서버는 뒤에서 돌고, 창을 닫으면 트레이로 숨는다 (트레이 메뉴 `완전 종료`로 끝남, ADR-0013).
 //! - `--server`: 창 없이 서버만 띄운다 (브라우저로 `http://127.0.0.1:<포트>` 접속, Ctrl+C로 종료).
+//! - 같은 데이터 폴더로 FIT가 이미 떠 있으면 새로 띄우지 않는다: 창 모드는 떠 있는 창을 보여 주고 끝나고,
+//!   `--server`는 오류로 끝난다 (`fit::instance`).
 //! - `fit hook <주소> <토큰>`: FIT가 띄운 claude의 hook이 부르는 내부 명령. stdin의 hook JSON을 FIT로 보낸다.
 //!   아무것도 출력하지 않고 항상 정상 종료한다 (출력이 claude 대화에 끼어들지 않게).
 //! - `fit memory read|search|context …`: 프로젝트 기억 카드를 읽기만 하는 명령 (에이전트·세션 시작 hook이 부른다).
@@ -33,6 +35,8 @@ struct Args {
     port: Option<u16>,
     /// 창 없이 서버만 띄운다
     server_only: bool,
+    /// 콘솔 창 없이 다시 띄운 실행이다 (내부용, `relaunch_without_console`).
+    detached: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -40,6 +44,7 @@ fn parse_args() -> Result<Args, String> {
         config: None,
         port: None,
         server_only: false,
+        detached: false,
     };
     let mut iter = std::env::args().skip(1);
     while let Some(arg) = iter.next() {
@@ -60,6 +65,7 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--server" => args.server_only = true,
+            DETACHED_FLAG => args.detached = true,
             "-h" | "--help" => return Err(USAGE.to_string()),
             other => return Err(format!("알 수 없는 인자입니다: {other}")),
         }
@@ -100,11 +106,33 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let args = parse_args()?;
+    #[cfg(windows)]
+    if !args.server_only && !args.detached && relaunch_without_console() {
+        return Ok(());
+    }
+    // 같은 데이터 폴더의 FIT는 하나만 (두 FIT가 같은 세션 기록을 쓰지 않게). 데이터 폴더를 모르면 막지 않는다.
+    let instance = match fit::control::config::fit_data_dir()
+        .map(|dir| fit::instance::acquire(&dir))
+    {
+        Ok(fit::instance::Instance::First(guard)) => Some(guard),
+        Ok(fit::instance::Instance::Running(running)) => {
+            if args.server_only {
+                return Err(
+                    "같은 데이터 폴더로 FIT가 이미 떠 있어요. 그 FIT를 완전 종료한 뒤에 다시 하세요."
+                        .to_string(),
+                );
+            }
+            running.ask_to_show();
+            tracing::info!("FIT가 이미 떠 있어 그 창을 보여 줬어요.");
+            return Ok(());
+        }
+        Err(_) => None,
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("비동기 런타임을 만들지 못했습니다: {e}"))?;
-    let (app, listener) = runtime.block_on(prepare(&args))?;
+    let (app, listener, terminals) = runtime.block_on(prepare(&args))?;
     let address = listener
         .local_addr()
         .map_err(|e| format!("서버 주소를 확인하지 못했습니다: {e}"))?;
@@ -112,16 +140,54 @@ fn run() -> Result<(), String> {
     tracing::info!("FIT 관제실: {url}");
 
     if args.server_only {
-        return runtime.block_on(serve(listener, app, async {
+        let served = runtime.block_on(serve(listener, app, async {
             let _ = tokio::signal::ctrl_c().await;
         }));
+        drop(instance);
+        return served;
     }
     runtime.spawn(async move {
         if let Err(e) = serve(listener, app, std::future::pending()).await {
             tracing::error!("{e}");
         }
     });
-    desktop::run(&url)
+    desktop::run(&url, instance, move || terminals.alive_count())
+}
+
+/// 콘솔 창 없이 다시 띄운 실행에 붙이는 내부 인자.
+const DETACHED_FLAG: &str = "--detached";
+
+/// 탐색기·바로가기로 켜면 FIT 혼자 쓰는 콘솔 창(로그)이 함께 뜬다 (fit.exe는 hook 명령 때문에 콘솔 프로그램이다).
+/// 창을 트레이로 숨겨도 그 콘솔 창이 작업 표시줄에 남고, 그 창을 닫으면 FIT와 모든 CLI가 끝난다 (ADR-0013).
+/// 그래서 창 모드에서 콘솔을 FIT 혼자 쓰면, 창 없는 콘솔(`CREATE_NO_WINDOW`)로 자신을 다시 띄우고 이 실행은 끝낸다.
+/// - 창 없는 콘솔이라도 콘솔은 있어서, FIT가 띄우는 git 같은 콘솔 프로그램이 새 창을 띄우지 않는다.
+/// - 터미널에서 켰으면(`cargo run` 등, 콘솔을 다른 프로세스와 같이 씀) 그대로 둔다 — 로그가 그 터미널에 보인다.
+/// - 다시 띄웠으면 true (이 실행은 바로 끝낸다). 다시 띄우지 못하면 false (예전처럼 콘솔과 함께 뜬다).
+#[cfg(windows)]
+fn relaunch_without_console() -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let mut attached = [0u32; 2];
+    let count = unsafe { GetConsoleProcessList(attached.as_mut_ptr(), attached.len() as u32) };
+    if count != 1 {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .arg(DETACHED_FLAG)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .inspect_err(|e| tracing::warn!("콘솔 창 없이 다시 띄우지 못했어요: {e}"))
+        .is_ok()
 }
 
 /// 설정을 읽고 어댑터를 조립해 라우터를 만들고, 서버 포트를 연다.
@@ -467,7 +533,7 @@ fn run_guard(args: &[String]) {
     tell_fit(&mut payload, GUARD_BLOCKED_EVENT, &reason);
 }
 
-async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
+async fn prepare(args: &Args) -> Result<(Router, TcpListener, Arc<TerminalRegistry>), String> {
     let (config, source) = FitConfig::load(args.config.as_deref())?;
     let port = args.port.unwrap_or(config.server.port);
     let address: SocketAddr = format!("{}:{port}", config.server.address)
@@ -487,7 +553,6 @@ async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
     let (worktrees, hooks, projects) = match config.build_terminal_setup(terminals.clone()) {
         Ok(Some(setup)) => {
             adapters.extend(setup.adapters);
-            spawn_auto_cleanup(setup.worktrees.clone());
             (
                 Some(setup.worktrees),
                 Some(setup.hooks),
@@ -503,10 +568,12 @@ async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
     if adapters.is_empty() {
         adapters = config.build_adapters();
     }
+    // 자동 정리는 세션을 불러온 뒤에 시작한다 (닫지 않은 세션의 작업 폴더를 빼려고, ADR-0013).
+    let cleanup = worktrees.clone();
     let app = web::build_app_full(
         adapters,
         logger,
-        terminals,
+        terminals.clone(),
         worktrees,
         hooks.clone(),
         projects,
@@ -531,9 +598,12 @@ async fn prepare(args: &Args) -> Result<(Router, TcpListener), String> {
         }
         hooks.set_base_url(&format!("http://{bound}"));
     }
+    if let Some(cleanup) = cleanup {
+        spawn_auto_cleanup(cleanup);
+    }
     tracing::info!("설정: {source}");
     tracing::info!("워크스페이스: {}", config.workspace_root().display());
-    Ok((app, listener))
+    Ok((app, listener, terminals))
 }
 
 /// 시작할 때 한 번, 그 뒤 1분마다 합쳐진 작업 폴더를 정리한다.

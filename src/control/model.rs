@@ -126,6 +126,12 @@ pub struct SessionSnapshot {
     /// 저장 기록에서 다시 불러온 세션은 늘 false (FIT와 함께 꺼졌다).
     #[serde(default)]
     pub running: bool,
+    /// 사람이 닫지 않은 세션 ([ADR-0013](../../docs/adr/0013-tray-and-open-sessions.md)). 사이드바는 열린 세션을 남긴다.
+    /// - 만들 때·이어 갈 때 true, 사람이 종료(닫기)하거나 CLI가 스스로 정상 종료하면 false.
+    /// - FIT와 함께 꺼지거나 CLI가 비정상으로 꺼져도 그대로라, 다시 켜도 남아 이어 갈 수 있다.
+    /// - 이 값이 없는 옛 기록은 false.
+    #[serde(default)]
+    pub open: bool,
     /// 에이전트가 이 세션에서 돌린 테스트 (세션 카드의 테스트 결과).
     #[serde(default)]
     pub tests: TestReport,

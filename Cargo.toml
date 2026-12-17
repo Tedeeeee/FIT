@@ -30,7 +30,9 @@ http-body-util = "0.1.5"
 tower = { version = "0.5.3", features = ["util"] }
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+# 트레이 아이콘·메뉴 (tao·wry와 같은 tauri-apps 것, ADR-0013)
+tray-icon = { version = "0.28.0", default-features = false }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 
 # fit.exe 파일 아이콘(탐색기·바로가기)을 실행 파일 리소스로 넣는다 (build.rs)
 [target."cfg(windows)".build-dependencies]

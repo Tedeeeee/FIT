@@ -764,6 +764,26 @@ mod worktree_service {
         assert!(list.iter().any(|w| w.session_id == "merged1" && !w.exists));
     }
 
+    #[test]
+    fn 자동_정리는_사람이_닫지_않은_세션의_작업_폴더는_합쳐졌어도_남긴다() {
+        let s = setup();
+        let kept = s.manager.create("keep1").unwrap();
+        commit_in(&kept.path, "a.txt");
+        git(&s.repo_path, &["merge", "-q", "--no-edit", &kept.branch]);
+        let closed = s.manager.create("closed1").unwrap();
+        commit_in(&closed.path, "b.txt");
+        git(&s.repo_path, &["merge", "-q", "--no-edit", &closed.branch]);
+        // 터미널은 꺼졌지만 사람이 닫지 않은 세션 (FIT를 다시 켠 뒤 등): 지우면 이어 갈 수 없다
+        s.service
+            .set_in_use(std::sync::Arc::new(|id: &str| id == "keep1"));
+
+        let retired = s.service.auto_cleanup();
+
+        assert_eq!(retired, vec!["closed1".to_string()]);
+        assert!(kept.path.exists());
+        assert!(!closed.path.exists());
+    }
+
     async fn call(app: axum::Router, method: &str, uri: &str) -> (StatusCode, String) {
         let response = app
             .oneshot(

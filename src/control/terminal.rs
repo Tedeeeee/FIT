@@ -460,6 +460,14 @@ impl TerminalRegistry {
         lock(&self.terminals).get(session_id).cloned()
     }
 
+    /// 아직 살아 있는 터미널 수 (완전 종료 때 몇 개가 같이 꺼지는지 알리려고).
+    pub fn alive_count(&self) -> usize {
+        lock(&self.terminals)
+            .values()
+            .filter(|t| t.exit_code().is_none())
+            .count()
+    }
+
     /// 끝난 터미널이면 보관소에서 내린다 (세션을 이어 가기 전에, 화면이 옛 터미널에 붙지 않게). 내렸으면 true.
     pub fn remove_exited(&self, session_id: &str) -> bool {
         let mut terminals = lock(&self.terminals);

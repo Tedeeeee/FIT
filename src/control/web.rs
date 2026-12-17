@@ -147,6 +147,15 @@ pub fn build_app_full(
         }
     });
     let manager = Arc::new(SessionManager::new(adapters, persistence, broadcaster));
+    // 사람이 닫지 않은 세션의 작업 폴더는 자동 정리하지 않는다 (다시 켜도 이어 갈 수 있게, ADR-0013).
+    if let Some(worktrees) = &worktrees {
+        let sessions = Arc::downgrade(&manager);
+        worktrees.set_in_use(Arc::new(move |id: &str| {
+            sessions
+                .upgrade()
+                .is_some_and(|manager| manager.is_open(id))
+        }));
+    }
     let journal = projects
         .as_ref()
         .and_then(|p| p.data_dir())

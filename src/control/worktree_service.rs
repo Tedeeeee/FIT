@@ -65,9 +65,15 @@ pub struct KeepResult {
     pub committed: bool,
 }
 
+/// 세션 ID로 "아직 쓰는 세션인지"를 답한다 (자동 정리에서 뺄 세션).
+pub type InUse = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct WorktreeService {
     projects: Arc<ProjectRegistry>,
     terminals: Arc<TerminalRegistry>,
+    /// 터미널은 꺼졌어도 사람이 닫지 않은 세션 ([ADR-0013](../../docs/adr/0013-tray-and-open-sessions.md)).
+    /// 이 세션의 작업 폴더는 자동 정리하지 않는다 (지우면 이어 갈 수 없다).
+    in_use: std::sync::Mutex<Option<InUse>>,
 }
 
 /// 찾은 작업 폴더와 그 프로젝트·관리자.
@@ -82,7 +88,22 @@ impl WorktreeService {
         Arc::new(Self {
             projects,
             terminals,
+            in_use: std::sync::Mutex::new(None),
         })
+    }
+
+    /// 자동 정리에서 뺄 세션(사람이 닫지 않은 세션)을 알려 줄 함수를 단다.
+    pub fn set_in_use(&self, in_use: InUse) {
+        *self.in_use.lock().unwrap_or_else(|e| e.into_inner()) = Some(in_use);
+    }
+
+    fn is_in_use(&self, session_id: &str) -> bool {
+        let in_use = self
+            .in_use
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        in_use.is_some_and(|in_use| in_use(session_id))
     }
 
     /// 프로젝트 하나(저장소 하나)만 다루는 서비스.
@@ -183,7 +204,7 @@ impl WorktreeService {
         manager.discard(&worktree).map_err(WorktreeError::Failed)
     }
 
-    /// 합쳐졌고 깨끗하고 터미널이 꺼진 작업 폴더를 정리한다. 정리한 세션 ID를 돌려준다.
+    /// 합쳐졌고 깨끗하고 터미널이 꺼졌고 사람이 닫은(열린 세션이 아닌) 작업 폴더를 정리한다. 정리한 세션 ID를 돌려준다.
     pub fn auto_cleanup(&self) -> Vec<String> {
         let mut retired = Vec::new();
         for (_, manager) in self.projects.all() {
@@ -195,7 +216,12 @@ impl WorktreeService {
                 let Ok(status) = manager.status(&worktree) else {
                     continue;
                 };
-                if !status.exists || !status.merged || status.dirty || self.is_running(id) {
+                if !status.exists
+                    || !status.merged
+                    || status.dirty
+                    || self.is_running(id)
+                    || self.is_in_use(id)
+                {
                     continue;
                 }
                 match manager.retire(&worktree) {

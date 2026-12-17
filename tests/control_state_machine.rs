@@ -266,5 +266,6 @@ fn snapshot(id: &str, status: SessionStatus, updated_at: DateTime<Utc>) -> Sessi
         last_activity_at: None,
         usage: None,
         usage_parts: Vec::new(),
+        open: false,
     }
 }

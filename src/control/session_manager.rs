@@ -400,6 +400,11 @@ impl SessionManager {
         list
     }
 
+    /// 사람이 닫지 않은 세션인지 (없는 세션은 false).
+    pub fn is_open(&self, id: &str) -> bool {
+        self.require(id).is_ok_and(|managed| managed.lock().open)
+    }
+
     pub fn get_session(&self, id: &str) -> Result<SessionSnapshot, SessionError> {
         Ok(self.require(id)?.snapshot())
     }
@@ -714,6 +719,8 @@ struct SessionState {
     deferred: Vec<DeferredCall>,
     last_activity_at: Option<Timestamp>,
     usage_parts: Vec<TranscriptUsage>,
+    /// 사람이 닫지 않은 세션 (`SessionSnapshot::open`).
+    open: bool,
 }
 
 /// 세션 하나에 남기는 미룬 명령 수 상한 (같은 명령을 되풀이해도 기록이 끝없이 늘지 않게).
@@ -767,6 +774,7 @@ impl ManagedSession {
                 deferred: Vec::new(),
                 last_activity_at: None,
                 usage_parts: Vec::new(),
+                open: true,
             }),
         }
     }
@@ -777,12 +785,15 @@ impl ManagedSession {
         let mut attention_reason = saved.attention_reason;
         let mut updated_at = saved.updated_at;
         let mut logs = saved.logs;
-        if !status.is_terminal() {
+        // 터미널이 살아 있던 세션(일하는 중·확인 필요, 답을 끝내고 다음 지시를 기다리던 열린 세션)은 FIT와 함께 닫혔다.
+        if !status.is_terminal() || (saved.running && saved.open) {
             let reason =
                 "FIT가 꺼지면서 터미널도 닫혔어요. 이어 가기로 같은 폴더에서 다시 열 수 있어요.";
-            status = SessionStatus::Cancelled;
-            attention_reason = Some(reason.to_string());
             updated_at = Utc::now();
+            if !status.is_terminal() {
+                status = SessionStatus::Cancelled;
+                attention_reason = Some(reason.to_string());
+            }
             logs.push(SessionLogEntry {
                 event_type: "TerminalClosedWithFit".into(),
                 summary: reason.into(),
@@ -822,6 +833,7 @@ impl ManagedSession {
                 deferred: saved.deferred,
                 last_activity_at: saved.last_activity_at,
                 usage_parts: saved.usage_parts,
+                open: saved.open,
             }),
         }
     }
@@ -835,6 +847,8 @@ impl ManagedSession {
         state.attention_reason = None;
         state.final_message = None;
         state.updated_at = Utc::now();
+        // 닫았던 세션도 이어 가면 다시 열린다 (사이드바로 돌아온다).
+        state.open = true;
         let at = state.updated_at;
         state.logs.push(SessionLogEntry {
             event_type: "Resumed".into(),
@@ -904,6 +918,7 @@ impl ManagedSession {
             last_activity_at: state.last_activity_at,
             usage: total_usage(&state.usage_parts),
             usage_parts: state.usage_parts.clone(),
+            open: state.open,
         }
     }
 
@@ -1014,6 +1029,8 @@ impl ManagedSession {
                     state.status = SessionStatus::Unread;
                 }
                 state.final_message = Some(result.message.clone());
+                // 스스로 정상 종료했다 (터미널 CLI는 사람이 `/exit` 등으로 끝냄) → 닫힌 세션.
+                state.open = false;
             }
             other => {
                 state.status = match other {
@@ -1056,8 +1073,22 @@ impl ManagedSession {
         self.snapshot_of(&state)
     }
 
+    /// 사람이 종료(닫기)한다: 돌고 있으면 터미널을 끄고, 어느 쪽이든 닫힌 세션이 된다 (지난 세션으로).
     fn cancel(&self) -> SessionSnapshot {
         let mut state = self.lock();
+        state.open = false;
+        if !self.running.load(Ordering::SeqCst) && state.status.is_terminal() {
+            // 터미널이 이미 꺼진 세션(FIT를 다시 켠 뒤 등)은 닫기만 한다. 상태와 이유는 그대로 둔다.
+            state.updated_at = Utc::now();
+            let at = state.updated_at;
+            state.logs.push(SessionLogEntry {
+                event_type: "Closed".into(),
+                summary: "닫았어요. 바꾼 파일은 그대로 남아요.".into(),
+                is_error: false,
+                timestamp: at,
+            });
+            return self.snapshot_of(&state);
+        }
         self.cancel.store(true, Ordering::SeqCst);
         state.status = state_machine::mark_cancelled(state.status);
         state.updated_at = Utc::now();
