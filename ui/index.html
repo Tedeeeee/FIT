@@ -797,6 +797,9 @@
     .wk-f { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
     .wk-f .grow { flex: 1; }
     .wk-f .dfc { margin-left: auto; align-self: center; }
+    /* 작업 카드 아래 한 줄: 마지막 활동·걸린 시간·쓴 토큰 (경고 색 없이) */
+    .wk-m { color: var(--t3); font-size: 11.5px; }
+    .tok { cursor: default; }
     .btn.sm.ib { padding: 0 6px; }
     /* 작업마다 상태 (5-1): 뺀 작업은 흐리게, 다시 한 작업은 "N번째 시도" */
     .wk.skip { opacity: 0.55; }
@@ -826,6 +829,22 @@
     .mg-row .t { font-weight: 650; }
     .mg-row .say { grid-column: 2; color: var(--t2); font-size: 12.5px; line-height: 1.55; }
     .mg-row .fchips { grid-column: 2; }
+    /* 작업 뒤 복기 (Gate 2): 판단 → 확인할 곳 → 바꾼 파일과 의도(접힘) */
+    .mg-row .rp { grid-column: 2; display: flex; flex-direction: column; gap: 3px; margin-top: 4px; font-size: 12.5px; line-height: 1.55; color: var(--t2); }
+    .rp-h { color: var(--t3); font-size: 11.5px; font-weight: 650; margin-top: 4px; }
+    .rp-l { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 3px; }
+    .rp-l li { word-break: break-word; }
+    .rp-l li b { color: var(--text); font-weight: 600; }
+    .rp-l .rj { color: var(--t3); }
+    .rp-files { margin-top: 4px; }
+    .rp-files summary { list-style: none; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    .rp-files summary::-webkit-details-marker { display: none; }
+    .rp-files summary .svg { width: 11px; height: 11px; color: var(--t3); transition: transform .12s; }
+    .rp-files[open] summary .svg { transform: rotate(90deg); }
+    .rp-fl { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr); gap: 4px 12px; margin: 6px 0 2px 17px; }
+    .rp-fl .fp { font-family: var(--mono); font-size: 11.5px; word-break: break-all; padding-top: 1px; }
+    .rp-fl .fw.none, .rp-warn { color: #E3B341; }
+    .rp-miss { color: var(--t3); }
     .mg-row .btn { grid-column: 3; grid-row: 1 / 4; }
     .flist2 { display: flex; flex-direction: column; gap: 3px; font-family: var(--mono); font-size: 11.5px; color: var(--t2); }
     .flist2 span::before { content: "+ "; color: var(--add); }
@@ -1258,7 +1277,7 @@
       loadFlowDefaults();
       setInterval(loadWorktrees, 10000);
       startFlowPolling();
-      setInterval(() => { renderSidebar(); if (ui.view === 'home') renderMain(); }, 30000);
+      setInterval(() => { renderSidebar(); if (ui.view === 'home' || isFlowView()) renderMain(); }, 30000);
       window.addEventListener('focus', autoRead);
       document.addEventListener('visibilitychange', autoRead);
       connectWebSocket();
@@ -3773,8 +3792,10 @@
     // ---------- 메인: 흐름 화면들 ----------
     function isFlowView() { return ui.view === 'flow'; }
     function sessionsSig(ids) { return (ids || []).map(id => { const s = sessions.get(id); return s ? s.status + s.updatedAt : '-'; }).join(); }
+    // 작업 단계는 1분마다 다시 그린다 ("마지막 활동 N분 전"이 멈춘 작업자에서 멈추지 않게). 고칠 칸이 있는 Gate 화면은 안 건드린다.
     function flowViewKey(f) {
-      return `flow:${f.id}:${f.stage}:${f.updatedAt}:${flowDrafts.get(f.id)?.ver || 0}:${sessionsSig(f.sessions)}`;
+      const tick = f.stage === 'WORKING' ? Math.floor(Date.now() / 60000) : '';
+      return `flow:${f.id}:${f.stage}:${f.updatedAt}:${flowDrafts.get(f.id)?.ver || 0}:${sessionsSig(f.sessions)}:${tick}`;
     }
     function renderFlowMain() {
       closeTerminalView();
@@ -3824,7 +3845,12 @@
       const sub = el('div', 'sub');
       sub.append(el('span', 'proj', projectById(f.projectId)?.name || f.projectId), '·',
         el('span', 'mono', `${f.baseBranch || '커밋'} @ ${f.baseCommit.slice(0, 7)}`), '·',
-        el('span', null, `${agoText(f.createdAt)} 시작`), '·', el('span', null, `세션 ${(f.sessions || []).length}개`));
+        el('span', null, `${agoText(f.createdAt)} 시작`), '·');
+      // 끝난 흐름은 걸린 시간 (시작 → 마지막으로 바뀐 때). 도는 중이면 "N분 전 시작"이 곧 걸린 시간이라 안 붙인다.
+      if (isFinished(f)) sub.append(el('span', null, `${durText(f.createdAt, f.updatedAt)} 걸림`), '·');
+      sub.append(el('span', null, `세션 ${(f.sessions || []).length}개`));
+      const tok = tokenText(f.usage, '리더·검토 담당까지 이 오케스트레이션의 모든 세션');
+      if (tok) sub.append('·', tok);
       ttlb.append(h1, sub);
       const acts = el('div', 'acts');
       if (!isFinished(f)) acts.appendChild(button('btn ghost line', '종료', () => cancelFlow(f), 'stop'));
@@ -4115,6 +4141,43 @@
       return box;
     }
 
+    // ----- 걸린 시간 · 쓴 토큰 -----
+    // 걸린 시간: from → to (to를 안 주면 지금). "1분 안" · "12분" · "1시간 5분".
+    function durText(from, to) {
+      const min = Math.floor(Math.max(0, (to ? new Date(to) : Date.now()) - new Date(from)) / 60000);
+      if (min < 1) return '1분 안';
+      if (min < 60) return `${min}분`;
+      return `${Math.floor(min / 60)}시간${min % 60 ? ` ${min % 60}분` : ''}`;
+    }
+    const fmtTok = (n) => n < 1000 ? String(n)
+      : n < 1e6 ? `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0).replace(/\.0$/, '')}k`
+        : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0).replace(/\.0$/, '')}M`;
+    // 쓴 토큰 "입력 102k · 출력 156". 입력엔 캐시 읽기·만들기가 들어 있다 (캐시 읽기가 대부분이라 출력과 나눠 보인다).
+    // 무엇을 더했는지는 마우스를 올리면. 센 적이 없으면 null.
+    function tokenText(u, whose) {
+      if (!u) return null;
+      const n = (x) => (x || 0).toLocaleString('ko-KR');
+      const input = (u.input || 0) + (u.cacheRead || 0) + (u.cacheCreation || 0);
+      const sp = el('span', 'tok', `입력 ${fmtTok(input)} · 출력 ${fmtTok(u.output || 0)}`);
+      sp.title = `쓴 토큰${whose ? ` (${whose})` : ''}\n입력 ${n(input)} = 새 입력 ${n(u.input)} + 캐시 읽기 ${n(u.cacheRead)} + 캐시 만들기 ${n(u.cacheCreation)}\n출력 ${n(u.output)}`;
+      return sp;
+    }
+    // 작업 카드 아래 한 줄: 돌고 있으면 "마지막 활동 N분 전 · M분째", 끝났으면 "M분 걸림", 그리고 쓴 토큰(지난 시도 포함).
+    // 경고 색은 일부러 안 쓴다 (오래 걸림의 기준이 아직 없다).
+    function taskMeta(t, s) {
+      const parts = [];
+      if (s && taskState(t) !== 'WAITING') {
+        const last = s.lastActivityAt || s.createdAt;
+        const live = taskState(t) === 'RUNNING' && (s.status === 'WORKING' || s.status === 'NEEDS_REVIEW');
+        parts.push(live ? `마지막 활동 ${agoText(last)} · ${durText(s.createdAt)}째` : `${durText(s.createdAt, last)} 걸림`);
+      }
+      const tok = tokenText(t.usage, t.attempts?.length ? '지난 시도 포함' : null);
+      if (!parts.length && !tok) return null;
+      const line = el('div', 'wk-m', parts.join(' · '));
+      if (tok) line.append(parts.length ? ' · ' : '', tok);
+      return line;
+    }
+
     // 작업 카드에 보일 상태. 합침·실패·충돌·뺌·기다림은 작업 상태(state)로, 일하는 중(RUNNING)은 그 세션 상태로 나눈다.
     // f를 주면 기다리는 작업에 "<앞 작업 제목> 끝나면 시작해요"를 적는다 (멈춘 앞 작업은 "(멈춤)").
     function taskView(t, f) {
@@ -4164,6 +4227,8 @@
       r.appendChild(el('span', `chip ${v.chip}`, v.label));
       h.appendChild(r);
       card.append(h, el('div', `say${v.sayCls ? ` ${v.sayCls}` : ''}`, v.say));
+      const meta = taskMeta(t, s);
+      if (meta) card.appendChild(meta);
       // 멈춘 작업에 리더 조언 (작업 단계에서만). 정하는 건 사람이고, 아래 다시 하기·빼고 계속은 그대로 쓸 수 있다.
       if (isStopped(t) && f.stage === 'WORKING' && t.advice) card.appendChild(adviceBox(f, t, i));
       const files = t.changedFiles?.length ? t.changedFiles : t.task.files || [];
@@ -4244,8 +4309,7 @@
       if (a.note) {
         const note = el('div', 'an', a.note);
         note.title = '누르면 펼치거나 접어요';
-        note.onclick = () => note.classList.toggle('open');
-        box.appendChild(note);
+        box.appendChild(keepOpen(note, `adv:${f.id}:${t.task.id}:${a.at}`));
       }
       // 따를 동작이 있는 제안만 단추 (기다리기는 글만)
       if (a.action === 'RETRY') {
@@ -4389,7 +4453,10 @@
         }
         row.append(s ? agentBadge(s) : choiceIcon(t.agent), tt, diffBtn);
         if (t.summary) row.appendChild(el('div', 'say', t.summary));
-        if (t.changedFiles?.length) {
+        // 복기가 있으면 바꾼 파일은 복기 안에서 의도와 같이 보인다
+        const rep = reportBlock(f, t);
+        if (rep) row.appendChild(rep);
+        if ((!rep || t.report.missing) && t.changedFiles?.length) {
           const chips = el('div', 'fchips');
           t.changedFiles.forEach(p => chips.appendChild(el('span', 'fchip add', p)));
           row.appendChild(chips);
@@ -4400,6 +4467,57 @@
       return card;
     }
     const keptTasks = (f) => f.tasks.filter(t => taskState(t) !== 'SKIPPED').length;
+
+    // 작업 뒤 복기 (ADR-0010): 작업자가 끝낼 때 남긴 판단·확인할 곳·파일마다 의도. 합칠 때 붙고, 다시 하면 지워진다.
+    // 판단을 맨 위에, 파일과 의도는 접어 둔다. 의도를 안 적은 파일(FIT가 맞춰 봄)은 접어도 보이게.
+    function reportBlock(f, t) {
+      const r = t.report;
+      if (!r) return null;
+      const box = el('div', 'rp');
+      if (r.missing) {
+        box.appendChild(el('div', 'rp-miss', `복기 없음 — ${r.missing}`));
+        return box;
+      }
+      const list = (title, items, fill) => {
+        if (!items?.length) return;
+        const ul = el('ul', 'rp-l');
+        items.forEach(x => { const li = el('li'); fill(li, x); ul.appendChild(li); });
+        box.append(el('div', 'rp-h', title), ul);
+      };
+      list('판단', r.decisions, (li, d) => {
+        li.appendChild(el('b', null, d.choice));
+        if (d.rejected) li.appendChild(el('span', 'rj', ` (버림: ${d.rejected})`));
+        if (d.why) li.append(` — ${d.why}`);
+      });
+      list('확인할 곳', r.checks, (li, c) => li.append(c));
+      const why = new Map((r.intents || []).map(x => [x.file, x.why]));
+      const files = [...new Set([...(t.changedFiles || []), ...why.keys()])];
+      if (files.length) {
+        const det = el('details', 'rp-files');
+        const sum = el('summary');
+        sum.append(icon('right'), `바꾼 파일 ${files.length}개와 의도`);
+        const grid = el('div', 'rp-fl');
+        files.forEach(p => grid.append(el('span', 'fp', p), why.has(p) ? el('span', 'fw', why.get(p)) : el('span', 'fw none', '의도를 안 적었어요')));
+        det.append(sum, grid);
+        box.appendChild(keepOpen(det, `rp:${f.id}:${t.task.id}`));
+      }
+      if (r.unexplained?.length) box.appendChild(el('div', 'rp-warn', `의도를 안 적은 파일: ${r.unexplained.join(', ')}`));
+      return box;
+    }
+
+    // 펼친 칸은 화면을 다시 그려도 펼친 채로 둔다 (세션 소식·흐름 새로 읽기마다 다시 그린다).
+    // <details>면 open을, 아니면 'open' 클래스를 지킨다.
+    const opened = new Set();
+    function keepOpen(node, key) {
+      if (node.tagName === 'DETAILS') {
+        node.open = opened.has(key);
+        node.addEventListener('toggle', () => { if (node.open) opened.add(key); else opened.delete(key); });
+      } else {
+        node.classList.toggle('open', opened.has(key));
+        node.addEventListener('click', () => { if (node.classList.toggle('open')) opened.add(key); else opened.delete(key); });
+      }
+      return node;
+    }
 
     // 미룬 명령 (5-3): 오케스트레이션 작업자·검토 담당이 사람 확인 대신 실행하지 않고 건너뛴 명령·질문.
     // 보기만 한다 (다시 실행하는 API는 없다). 줄을 누르면 명령 전체와 이유가 펼쳐진다.
@@ -4420,7 +4538,7 @@
         at.title = new Date(d.at).toLocaleString('ko-KR');
         sum.append(icon('right'), el('span', 'who', d.role), el('span', 'tool', DEFER_TOOL[d.tool] || d.tool), el('span', `cmd${ask ? '' : ' mono'}`, d.detail), at);
         row.append(sum, el('div', 'why', d.reason));
-        card.appendChild(row);
+        card.appendChild(keepOpen(row, `df:${d.sessionId}:${d.at}:${d.detail}`));
       });
       box.append(h, card);
       return box;
