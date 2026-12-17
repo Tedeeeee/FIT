@@ -18,6 +18,8 @@
 //!   사람 차례(Gate 1·2)는 그대로 이어서 정할 수 있다. AI가 돌던 단계는 FIT가 꺼질 때 세션도 꺼졌으므로
 //!   검토 중이었으면 검토 없이 사람 차례로 넘기고, 계획 중이었으면 흐름을 종료한다. 작업 중이던 흐름은 살려 두고
 //!   합친 작업은 그대로, 꺼진 작업자의 작업만 멈춘 작업으로 둔다 (사람이 다시 하거나 뺀다).
+//! - 단계·작업 상태를 바꿀 때마다 흐름 사건([`FlowEvent`])을 기록에 남기고, 참여 세션의 핵심 기록과 합쳐
+//!   시간순 통합 타임라인으로 내준다 ([`FlowManager::timeline`]).
 
 use std::collections::HashMap;
 use std::fs;
@@ -54,6 +56,14 @@ const REPORT_TEXT_MAX: usize = 300;
 const ADVICE_NOTE_MAX: usize = 600;
 /// 계획을 세우는 세션의 역할 이름. 나중에 진행 관리(Supervisor)까지 맡을 자리라 "리더"라고 부른다.
 const LEADER: &str = "리더";
+/// 계획 검토 담당의 역할 이름
+const PLAN_REVIEW: &str = "계획 검토";
+/// 결과 검토 담당의 역할 이름
+const RESULT_REVIEW: &str = "결과 검토";
+/// 흐름 사건에서 사람이 한 일(시작·Gate 결정·다시 하기·빼기·종료)의 주체
+const HUMAN: &str = "사람";
+/// 흐름 사건에서 FIT가 스스로 한 일의 주체
+const FIT: &str = "FIT";
 /// 계획 파일을 못 읽었을 때 리더에게 다시 쓰라고 하는 횟수.
 const PLAN_RETRIES: u32 = 2;
 /// 다시 시킨 뒤 새 턴이 시작되길 기다리는 시간.
@@ -150,6 +160,21 @@ pub enum FlowStage {
 impl FlowStage {
     pub fn is_finished(self) -> bool {
         matches!(self, Self::Merged | Self::Discarded | Self::Cancelled)
+    }
+
+    /// 흐름 사건 글에 쓰는 단계 이름 (화면의 단계 이름과 같다).
+    fn label(self) -> &'static str {
+        match self {
+            Self::Planning => "계획 세우는 중",
+            Self::PlanReview => "계획 검토 중",
+            Self::Gate1 => "계획 승인 차례",
+            Self::Working | Self::Merging => "작업 중",
+            Self::ResultReview => "결과 검토 중",
+            Self::Gate2 => "합칠지 결정 차례",
+            Self::Merged => "합쳐짐",
+            Self::Discarded => "버림",
+            Self::Cancelled => "종료됨",
+        }
     }
 }
 
@@ -382,8 +407,55 @@ pub struct FlowSnapshot {
     /// 이 흐름의 모든 세션(리더·계획 검토·작업자·지난 시도·결과 검토)이 쓴 토큰. 센 적이 없으면 None.
     #[serde(default)]
     pub usage: Option<TokenUsage>,
+    /// FIT가 남긴 흐름 사건 (오래된 것부터). 이 기록을 남기기 전에 시작한 흐름은 비어 있다.
+    /// 화면은 세션 기록과 합친 [`FlowManager::timeline`]을 쓰면 된다.
+    #[serde(default)]
+    pub events: Vec<FlowEvent>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl FlowSnapshot {
+    /// 흐름 사건을 남긴다. 바로 앞 사건과 같으면 (같은 일을 한 번 더 본 것) 남기지 않는다.
+    fn record(&mut self, event: FlowEvent) {
+        let same = |last: &FlowEvent| {
+            (
+                last.kind,
+                &last.role,
+                &last.task_id,
+                &last.session_id,
+                &last.summary,
+                last.is_error,
+            ) == (
+                event.kind,
+                &event.role,
+                &event.task_id,
+                &event.session_id,
+                &event.summary,
+                event.is_error,
+            )
+        };
+        if !self.events.last().is_some_and(same) {
+            self.events.push(event);
+        }
+    }
+
+    /// 세션이 이 흐름에서 맡은 역할: (작업 ID, 담당 이름). 지난 시도의 세션은 그 작업으로,
+    /// 다시 짠 계획의 이전 검토 세션처럼 이제 가리키는 곳이 없는 세션은 계획 검토로 본다.
+    fn role_of(&self, session: &str) -> (Option<String>, String) {
+        let mine = |id: Option<&String>| id.map(String::as_str) == Some(session);
+        if mine(self.planner_session.as_ref()) {
+            return (None, LEADER.to_string());
+        }
+        let task = self.tasks.iter().find(|t| {
+            mine(t.session_id.as_ref()) || t.attempts.iter().any(|a| mine(a.session_id.as_ref()))
+        });
+        match task {
+            Some(task) => (Some(task.task.id.clone()), task.task.role.clone()),
+            None if mine(self.result_review_session.as_ref()) => (None, RESULT_REVIEW.to_string()),
+            None => (None, PLAN_REVIEW.to_string()),
+        }
+    }
 }
 
 /// 흐름에서 미룬 명령 하나: 누가(작업·담당) 무엇을 왜 하려 했는지.
@@ -398,6 +470,152 @@ pub struct FlowDeferred {
     #[serde(flatten)]
     pub call: DeferredCall,
 }
+
+/// 흐름 사건의 종류 (통합 타임라인, 6-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FlowEventKind {
+    /// 사람이 흐름을 시작했다
+    FlowStarted,
+    /// 리더가 계획을 다 짰다
+    PlanReady,
+    /// 리더의 계획 파일을 읽지 못했다
+    PlanInvalid,
+    /// 계획 검토가 끝났다 (받지 못했으면 오류)
+    PlanReviewed,
+    /// 사람이 계획을 승인했다 (Gate 1)
+    Gate1Approved,
+    /// 사람이 계획을 다시 짜게 했다 (Gate 1)
+    Gate1Revised,
+    /// 작업자가 일을 시작했다
+    TaskStarted,
+    /// 복기를 안 남긴 작업자에게 한 번 더 물었다
+    ReportAsked,
+    /// 작업자의 복기를 읽었다 (없으면 그 이유)
+    TaskReported,
+    /// 작업 결과를 오케스트레이션 워크트리에 합쳤다
+    TaskMerged,
+    /// 합치다 충돌이 났다
+    TaskConflict,
+    /// 작업이 실패했다
+    TaskFailed,
+    /// 멈춘 작업을 두고 리더에게 조언을 물었다
+    AdviceAsked,
+    /// 리더 조언을 받았다
+    AdviceReady,
+    /// 리더 조언을 받지 못했다
+    AdviceUnavailable,
+    /// 사람이 작업을 다시 시켰다
+    TaskRetried,
+    /// 사람이 작업을 뺐다
+    TaskSkipped,
+    /// 모든 작업이 합쳐지거나 빠졌다
+    WorkFinished,
+    /// 결과 검토가 끝났다 (받지 못했으면 오류)
+    ResultReviewed,
+    /// 사람이 기준 브랜치에 합쳤다 (Gate 2)
+    Gate2Merged,
+    /// 기준 브랜치에 합치다 충돌이 나서 되돌렸다 (Gate 2)
+    Gate2Conflict,
+    /// 사람이 결과를 버렸다 (Gate 2)
+    Gate2Discarded,
+    /// 사람이 흐름을 종료했다
+    FlowCancelled,
+    /// FIT를 다시 켜서 흐름을 이어 받았다
+    FitRestarted,
+}
+
+/// 흐름에서 일어난 일 하나. FIT가 단계·작업 상태를 바꿀 때 남긴다 (통합 타임라인, [`FlowManager::timeline`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowEvent {
+    pub at: Timestamp,
+    pub kind: FlowEventKind,
+    /// 누가: "사람", "FIT", "리더", "계획 검토", 작업의 `role`, "결과 검토"
+    pub role: String,
+    /// 작업에 관한 일이면 그 작업 ID
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// 그 일을 한(또는 그 일로 띄운) 세션
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub summary: String,
+    #[serde(default)]
+    pub is_error: bool,
+}
+
+impl FlowEvent {
+    fn new(kind: FlowEventKind, role: &str, summary: impl Into<String>) -> Self {
+        Self {
+            at: Utc::now(),
+            kind,
+            role: role.to_string(),
+            task_id: None,
+            session_id: None,
+            summary: summary.into(),
+            is_error: false,
+        }
+    }
+
+    fn error(mut self) -> Self {
+        self.is_error = true;
+        self
+    }
+
+    /// 주체를 바꾼다 (작업에 관한 일이지만 사람이나 FIT가 한 일).
+    fn by(mut self, role: &str) -> Self {
+        self.role = role.to_string();
+        self
+    }
+
+    fn session(mut self, session: Option<&String>) -> Self {
+        self.session_id = session.cloned();
+        self
+    }
+
+    /// 작업에 관한 일: 작업 ID와 그 작업의 지금 세션을 붙인다.
+    fn task(mut self, task: &FlowTask) -> Self {
+        self.task_id = Some(task.task.id.clone());
+        self.session_id = task.session_id.clone();
+        self
+    }
+}
+
+/// 통합 타임라인 한 줄이 어디서 왔는지.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TimelineSource {
+    /// FIT가 남긴 흐름 사건 ([`FlowEvent`])
+    Flow,
+    /// 흐름에 참여한 세션의 기록 (세션 `logs`에서 핵심만)
+    Session,
+}
+
+/// 오케스트레이션 통합 타임라인 한 줄 (`GET /api/flows/{id}/timeline`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineEntry {
+    pub at: Timestamp,
+    pub source: TimelineSource,
+    /// 흐름 사건이면 [`FlowEventKind`] 이름(`TASK_MERGED` 등), 세션 기록이면 그 `eventType`(`ToolDeferred` 등)
+    pub kind: String,
+    /// 누가: "사람", "FIT", "리더", "계획 검토", 작업의 `role`, "결과 검토"
+    pub role: String,
+    pub task_id: Option<String>,
+    pub session_id: Option<String>,
+    pub summary: String,
+    pub is_error: bool,
+}
+
+/// 통합 타임라인에 넣는 세션 기록 (나머지는 세션 기록 칸에서 본다). `ToolExecuted`는 잘 안 된 것(`isError`)만 넣는다.
+pub const TIMELINE_SESSION_EVENTS: &[&str] = &[
+    "ToolBlocked",
+    "ToolDeferred",
+    "NeedsUserInput",
+    "TurnCompleted",
+    "TurnFailed",
+    "AdapterError",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlowError {
@@ -550,6 +768,62 @@ impl FlowManager {
         Ok(lock(&self.flow(id)?.state).snapshot.clone())
     }
 
+    /// 오케스트레이션 통합 타임라인: FIT가 남긴 흐름 사건과, 흐름에 참여한 세션(리더·계획 검토·작업자·지난 시도·결과 검토)
+    /// 기록 중 핵심([`TIMELINE_SESSION_EVENTS`], 잘 안 된 도구 실행)을 시간순으로 합친다. 세션 기록에는 그 세션의 역할을 붙인다.
+    /// 흐름 사건을 남기기 전에 시작한 옛 흐름은 시작 시각으로 "흐름 시작"만 만들어 넣는다. 목록에서 지운 세션은 빠진다.
+    pub fn timeline(&self, id: &str) -> Result<Vec<TimelineEntry>, FlowError> {
+        let flow = self.get(id)?;
+        let events = if flow.events.is_empty() {
+            vec![started_event(&flow)]
+        } else {
+            flow.events.clone()
+        };
+        let mut entries: Vec<TimelineEntry> = events
+            .into_iter()
+            .map(|event| TimelineEntry {
+                at: event.at,
+                source: TimelineSource::Flow,
+                kind: serde_json::to_value(event.kind)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default(),
+                role: event.role,
+                task_id: event.task_id,
+                session_id: event.session_id,
+                summary: event.summary,
+                is_error: event.is_error,
+            })
+            .collect();
+        for session in &flow.sessions {
+            let Ok(snapshot) = self.sessions.get_session(session) else {
+                continue;
+            };
+            let (task_id, role) = flow.role_of(session);
+            entries.extend(
+                snapshot
+                    .logs
+                    .into_iter()
+                    .filter(|log| {
+                        TIMELINE_SESSION_EVENTS.contains(&log.event_type.as_str())
+                            || (log.event_type == "ToolExecuted" && log.is_error)
+                    })
+                    .map(|log| TimelineEntry {
+                        at: log.timestamp,
+                        source: TimelineSource::Session,
+                        kind: log.event_type,
+                        role: role.clone(),
+                        task_id: task_id.clone(),
+                        session_id: Some(session.clone()),
+                        summary: log.summary,
+                        is_error: log.is_error,
+                    }),
+            );
+        }
+        // 같은 시각이면 들어간 순서(흐름 사건 먼저, 세션은 띄운 순서)를 지킨다.
+        entries.sort_by_key(|entry| entry.at);
+        Ok(entries)
+    }
+
     /// 합친 결과 전체 변경: 흐름 기준 커밋 → 오케스트레이션 워크트리(`fit/flow-…`). Gate 2에서 사람이 볼 것.
     /// 워크트리 폴더가 있으면 커밋 안 한 것(사람이 직접 고친 것)까지, 없으면 브랜치에 커밋된 것만 본다.
     pub fn diff(&self, id: &str) -> Result<WorktreeDiff, FlowError> {
@@ -640,9 +914,11 @@ impl FlowManager {
             sessions: Vec::new(),
             deferred: Vec::new(),
             usage: None,
+            events: Vec::new(),
             created_at: now,
             updated_at: now,
         };
+        snapshot.record(started_event(&snapshot));
         let planner = match self.spawn_session(
             &snapshot,
             &request.planner,
@@ -747,16 +1023,45 @@ impl FlowManager {
             | FlowStage::Discarded
             | FlowStage::Cancelled => {}
         }
+        if snapshot.stage != before {
+            let event = FlowEvent::new(
+                FlowEventKind::FitRestarted,
+                FIT,
+                format!(
+                    "FIT를 다시 켬 · {} → {}",
+                    before.label(),
+                    snapshot.stage.label()
+                ),
+            );
+            snapshot.record(if snapshot.stage == FlowStage::Cancelled {
+                event.error()
+            } else {
+                event
+            });
+        } else if snapshot.stage == FlowStage::Working {
+            snapshot.record(FlowEvent::new(
+                FlowEventKind::FitRestarted,
+                FIT,
+                "FIT를 다시 켬 · 작업 중이던 흐름을 이어 감 (FIT와 함께 꺼진 작업자는 멈춘 작업이 돼요)",
+            ));
+        }
         // 리더에게 묻던 조언은 리더 터미널이 FIT와 함께 꺼져 받을 수 없다.
-        for task in &mut snapshot.tasks {
-            if task
+        let reason = "FIT가 꺼져서 리더 조언을 받지 못했어요";
+        for i in 0..snapshot.tasks.len() {
+            if snapshot.tasks[i]
                 .advice
                 .as_ref()
                 .is_some_and(|a| a.state == AdviceState::Asking)
             {
-                task.advice = Some(TaskAdvice::unavailable(
-                    "FIT가 꺼져서 리더 조언을 받지 못했어요",
-                ));
+                snapshot.tasks[i].advice = Some(TaskAdvice::unavailable(reason));
+                let event = task_event(
+                    snapshot,
+                    i,
+                    FlowEventKind::AdviceUnavailable,
+                    &format!("리더 조언 못 받음 · {reason}"),
+                );
+                let leader = snapshot.planner_session.clone();
+                snapshot.record(event.by(FIT).session(leader.as_ref()));
             }
         }
         // 작업 단계를 지난 옛 기록은 작업마다 상태가 없다 (예전엔 모두 합쳐야 다음 단계로 갔다).
@@ -902,6 +1207,32 @@ impl FlowManager {
                     }
                 }
                 state.snapshot.tasks = flow_tasks;
+                let waiting = state
+                    .snapshot
+                    .tasks
+                    .iter()
+                    .filter(|t| t.state == TaskState::Waiting)
+                    .count();
+                let mut approved = format!("계획 승인 · 작업 {}개", state.snapshot.tasks.len());
+                if waiting > 0 {
+                    approved.push_str(&format!(
+                        " (먼저 끝나야 할 작업을 기다리는 작업 {waiting}개)"
+                    ));
+                }
+                state.snapshot.record(FlowEvent::new(
+                    FlowEventKind::Gate1Approved,
+                    HUMAN,
+                    approved,
+                ));
+                for i in 0..state.snapshot.tasks.len() {
+                    if state.snapshot.tasks[i].state == TaskState::Running {
+                        let what =
+                            format!("시작 · {}", agent_label(&state.snapshot.tasks[i].agent));
+                        let event =
+                            task_event(&state.snapshot, i, FlowEventKind::TaskStarted, &what);
+                        state.snapshot.record(event);
+                    }
+                }
                 if let Some(last) = state.snapshot.tasks.last() {
                     let worker = last.agent.clone();
                     self.remember(|d| d.worker = Some(worker));
@@ -927,6 +1258,14 @@ impl FlowManager {
                 }
                 state.snapshot.plan_review = None;
                 state.plan_retries = 0;
+                state.snapshot.record(
+                    FlowEvent::new(
+                        FlowEventKind::Gate1Revised,
+                        HUMAN,
+                        format!("계획 다시 짜게 함 · {}", one_line(&feedback, 140)),
+                    )
+                    .session(Some(&planner)),
+                );
                 state.snapshot.stage = FlowStage::Planning;
                 state.snapshot.attention = None;
             }
@@ -977,6 +1316,15 @@ impl FlowManager {
                 let message = merge_message(&state.snapshot);
                 match manager.merge_into_base(&base, &branch, &message) {
                     Ok(MergeOutcome::Merged) => {
+                        let merged = format!(
+                            "{base}에 합침 · 파일 {}개",
+                            state.snapshot.integration_files.len()
+                        );
+                        state.snapshot.record(FlowEvent::new(
+                            FlowEventKind::Gate2Merged,
+                            HUMAN,
+                            merged,
+                        ));
                         state.snapshot.stage = FlowStage::Merged;
                         // 합친 결과는 기준 브랜치에 들어갔으니 폴더는 치운다 (브랜치는 남긴다).
                         if let Some(integration) = &integration {
@@ -984,6 +1332,17 @@ impl FlowManager {
                         }
                     }
                     Ok(MergeOutcome::Conflict(files)) => {
+                        // 흐름은 Gate 2에 그대로 둔다. 사람이 고친 뒤 다시 합치거나 버린다.
+                        state.snapshot.record(
+                            FlowEvent::new(
+                                FlowEventKind::Gate2Conflict,
+                                HUMAN,
+                                format!("{base}에 합치다 충돌 (되돌려 둠) · {}", files.join(", ")),
+                            )
+                            .error(),
+                        );
+                        state.snapshot.updated_at = Utc::now();
+                        self.persist(&mut state);
                         return Err(FlowError::Conflict(format!(
                             "{base}에 합치다 충돌이 났습니다 (되돌려 둠): {}",
                             files.join(", ")
@@ -992,7 +1351,14 @@ impl FlowManager {
                     Err(e) => return Err(FlowError::Conflict(e)),
                 }
             }
-            Gate2Decision::Discard => state.snapshot.stage = FlowStage::Discarded,
+            Gate2Decision::Discard => {
+                state.snapshot.record(FlowEvent::new(
+                    FlowEventKind::Gate2Discarded,
+                    HUMAN,
+                    "결과를 버림",
+                ));
+                state.snapshot.stage = FlowStage::Discarded;
+            }
         }
         state.snapshot.attention = None;
         state.snapshot.updated_at = Utc::now();
@@ -1008,6 +1374,10 @@ impl FlowManager {
         if state.snapshot.stage.is_finished() {
             return Ok(state.snapshot.clone());
         }
+        let summary = format!("흐름 종료 · {}에서", state.snapshot.stage.label());
+        state
+            .snapshot
+            .record(FlowEvent::new(FlowEventKind::FlowCancelled, HUMAN, summary));
         state.snapshot.stage = FlowStage::Cancelled;
         state.snapshot.attention = None;
         state.snapshot.updated_at = Utc::now();
@@ -1081,6 +1451,13 @@ impl FlowManager {
         };
 
         let mut task = old.task.clone();
+        let mut how = String::new();
+        if advice.is_some() {
+            how.push_str(" · 리더 조언대로");
+        }
+        if change.detail.is_some() {
+            how.push_str(" · 할 일 고침");
+        }
         if let Some(detail) = change.detail {
             task.detail = detail.trim().to_string();
         }
@@ -1122,6 +1499,12 @@ impl FlowManager {
         target.problem = None;
         target.advice = None;
         target.report = None;
+        let what = format!(
+            "다시 시킴 · {}{how}",
+            agent_label(&state.snapshot.tasks[i].agent)
+        );
+        let event = task_event(&state.snapshot, i, FlowEventKind::TaskRetried, &what).by(HUMAN);
+        state.snapshot.record(event);
         self.collect_deferred(&mut state.snapshot);
         state.snapshot.attention = stopped_problems(&state.snapshot);
         state.snapshot.updated_at = Utc::now();
@@ -1142,10 +1525,14 @@ impl FlowManager {
             .map(|t| t.task.clone())
             .collect();
         let skipped_id = plan[i].id.clone();
+        let mut along = Vec::new();
         for j in std::iter::once(i).chain(descendants(&plan, i)) {
             let task = &mut state.snapshot.tasks[j];
             if task.state.is_settled() {
                 continue;
+            }
+            if j != i {
+                along.push(format!("작업 {}", j + 1));
             }
             if let Some(session) = &task.session_id
                 && task.state == TaskState::Running
@@ -1160,6 +1547,12 @@ impl FlowManager {
                 ));
             }
         }
+        let mut what = "뺌".to_string();
+        if !along.is_empty() {
+            what.push_str(&format!(" · 같이 뺀 작업: {}", along.join(", ")));
+        }
+        let event = task_event(&state.snapshot, i, FlowEventKind::TaskSkipped, &what).by(HUMAN);
+        state.snapshot.record(event);
         self.collect_deferred(&mut state.snapshot);
         state.snapshot.attention = stopped_problems(&state.snapshot);
         state.snapshot.updated_at = Utc::now();
@@ -1215,10 +1608,28 @@ impl FlowManager {
                 match self.turn_result(state, &session) {
                     Turn::Running(_) => {}
                     Turn::Done(snapshot) => {
-                        state.snapshot.plan_review = Some(final_text(&snapshot));
+                        let review = final_text(&snapshot);
+                        state.snapshot.record(
+                            FlowEvent::new(
+                                FlowEventKind::PlanReviewed,
+                                PLAN_REVIEW,
+                                format!("계획 검토 끝 · {}", one_line(&review, 140)),
+                            )
+                            .session(Some(&session)),
+                        );
+                        state.snapshot.plan_review = Some(review);
                         state.snapshot.stage = FlowStage::Gate1;
                     }
                     Turn::Broken(reason) => {
+                        state.snapshot.record(
+                            FlowEvent::new(
+                                FlowEventKind::PlanReviewed,
+                                PLAN_REVIEW,
+                                format!("계획 검토를 받지 못함 · {reason}"),
+                            )
+                            .session(Some(&session))
+                            .error(),
+                        );
                         state.snapshot.plan_review =
                             Some(format!("(계획 검토를 받지 못했습니다: {reason})"));
                         state.snapshot.stage = FlowStage::Gate1;
@@ -1240,10 +1651,28 @@ impl FlowManager {
                 match self.turn_result(state, &session) {
                     Turn::Running(_) => {}
                     Turn::Done(snapshot) => {
-                        state.snapshot.result_review = Some(final_text(&snapshot));
+                        let review = final_text(&snapshot);
+                        state.snapshot.record(
+                            FlowEvent::new(
+                                FlowEventKind::ResultReviewed,
+                                RESULT_REVIEW,
+                                format!("결과 검토 끝 · {}", one_line(&review, 140)),
+                            )
+                            .session(Some(&session)),
+                        );
+                        state.snapshot.result_review = Some(review);
                         state.snapshot.stage = FlowStage::Gate2;
                     }
                     Turn::Broken(reason) => {
+                        state.snapshot.record(
+                            FlowEvent::new(
+                                FlowEventKind::ResultReviewed,
+                                RESULT_REVIEW,
+                                format!("결과 검토를 받지 못함 · {reason}"),
+                            )
+                            .session(Some(&session))
+                            .error(),
+                        );
                         state.snapshot.result_review =
                             Some(format!("(결과 검토를 받지 못했습니다: {reason})"));
                         state.snapshot.stage = FlowStage::Gate2;
@@ -1279,6 +1708,14 @@ impl FlowManager {
             }
             Turn::Done(_) => match self.read_plan(&state.snapshot, &session) {
                 Ok(plan) => {
+                    state.snapshot.record(
+                        FlowEvent::new(
+                            FlowEventKind::PlanReady,
+                            LEADER,
+                            format!("계획 완료 · 작업 {}개", plan.tasks.len()),
+                        )
+                        .session(Some(&session)),
+                    );
                     state.snapshot.plan = Some(plan);
                     state.snapshot.attention = None;
                     match state.snapshot.plan_reviewer.clone() {
@@ -1287,7 +1724,7 @@ impl FlowManager {
                             match self.spawn_session(
                                 &state.snapshot,
                                 &reviewer,
-                                "계획 검토",
+                                PLAN_REVIEW,
                                 prompt,
                                 None,
                                 true,
@@ -1298,6 +1735,17 @@ impl FlowManager {
                                     state.snapshot.stage = FlowStage::PlanReview;
                                 }
                                 Err(e) => {
+                                    state.snapshot.record(
+                                        FlowEvent::new(
+                                            FlowEventKind::PlanReviewed,
+                                            PLAN_REVIEW,
+                                            format!(
+                                                "계획 검토 세션을 띄우지 못함 · {}",
+                                                e.message()
+                                            ),
+                                        )
+                                        .error(),
+                                    );
                                     state.snapshot.plan_review = Some(format!(
                                         "(계획 검토 세션을 띄우지 못했습니다: {})",
                                         e.message()
@@ -1311,6 +1759,18 @@ impl FlowManager {
                 }
                 Err(problem) if state.plan_retries < PLAN_RETRIES => {
                     state.plan_retries += 1;
+                    state.snapshot.record(
+                        FlowEvent::new(
+                            FlowEventKind::PlanInvalid,
+                            LEADER,
+                            format!(
+                                "계획 파일을 읽지 못해 다시 쓰게 함 ({}/{PLAN_RETRIES}) · {problem}",
+                                state.plan_retries
+                            ),
+                        )
+                        .session(Some(&session))
+                        .error(),
+                    );
                     let message = format!(
                         "{PLAN_FILE} 파일을 읽지 못했습니다 ({problem}). 안내한 JSON 모양 그대로 이 폴더의 {PLAN_FILE}에 다시 저장하세요."
                     );
@@ -1322,6 +1782,15 @@ impl FlowManager {
                     }
                 }
                 Err(problem) => {
+                    state.snapshot.record(
+                        FlowEvent::new(
+                            FlowEventKind::PlanInvalid,
+                            LEADER,
+                            format!("계획 파일을 읽지 못함 · {problem} (사람 차례)"),
+                        )
+                        .session(Some(&session))
+                        .error(),
+                    );
                     state.snapshot.attention = Some(format!(
                         "계획 파일을 읽지 못했어요: {problem}. 리더 터미널에서 {PLAN_FILE}을 저장하게 해 주세요."
                     ));
@@ -1387,6 +1856,30 @@ impl FlowManager {
                         Ok(()) => (TaskState::Merged, None),
                         Err((stopped, problem)) => (stopped, Some(problem)),
                     };
+                    let event = match (&problem, next) {
+                        (None, _) => {
+                            let what = format!(
+                                "합침 · 파일 {}개",
+                                state.snapshot.tasks[i].changed_files.len()
+                            );
+                            task_event(&state.snapshot, i, FlowEventKind::TaskMerged, &what)
+                        }
+                        (Some(problem), TaskState::Conflict) => task_event(
+                            &state.snapshot,
+                            i,
+                            FlowEventKind::TaskConflict,
+                            &format!("충돌 · {problem}"),
+                        )
+                        .error(),
+                        (Some(problem), _) => task_event(
+                            &state.snapshot,
+                            i,
+                            FlowEventKind::TaskFailed,
+                            &format!("합치지 못함 · {problem}"),
+                        )
+                        .error(),
+                    };
+                    state.snapshot.record(event);
                     state.snapshot.tasks[i].state = next;
                     state.snapshot.tasks[i].problem = problem;
                 }
@@ -1395,6 +1888,14 @@ impl FlowManager {
                     if let Ok(snapshot) = self.sessions.get_session(&session) {
                         state.snapshot.tasks[i].status = Some(snapshot.status);
                     }
+                    let event = task_event(
+                        &state.snapshot,
+                        i,
+                        FlowEventKind::TaskFailed,
+                        &format!("멈춤 · {reason}"),
+                    )
+                    .error();
+                    state.snapshot.record(event);
                     state.snapshot.tasks[i].state = TaskState::Failed;
                     state.snapshot.tasks[i].problem = Some(reason);
                 }
@@ -1456,6 +1957,11 @@ impl FlowManager {
         let unavailable = |state: &mut FlowState, reason: &str| {
             for &i in &stopped {
                 state.snapshot.tasks[i].advice = Some(TaskAdvice::unavailable(reason));
+                let what = format!("리더 조언 못 받음 · {reason}");
+                let event = task_event(&state.snapshot, i, FlowEventKind::AdviceUnavailable, &what)
+                    .by(FIT)
+                    .session(Some(&leader));
+                state.snapshot.record(event);
             }
         };
         match self.sessions.get_session(&leader).map(|s| s.status) {
@@ -1494,6 +2000,16 @@ impl FlowManager {
                         .iter()
                         .map(|&i| state.snapshot.tasks[i].task.id.clone())
                         .collect(),
+                );
+                let names: Vec<String> =
+                    stopped.iter().map(|i| format!("작업 {}", i + 1)).collect();
+                state.snapshot.record(
+                    FlowEvent::new(
+                        FlowEventKind::AdviceAsked,
+                        FIT,
+                        format!("멈춘 작업을 리더에게 물음 · {}", names.join(", ")),
+                    )
+                    .session(Some(&leader)),
                 );
             }
             Err(e) => unavailable(state, &format!("리더에게 묻지 못했어요: {}", e.message())),
@@ -1555,18 +2071,26 @@ impl FlowManager {
                     .map_err(|e| e.message().to_string())
                 });
             let task = &mut state.snapshot.tasks[i];
-            match started {
+            let event = match started {
                 Ok(session) => {
                     task.session_id = Some(session.clone());
                     task.status = Some(SessionStatus::Working);
                     task.state = TaskState::Running;
                     state.snapshot.sessions.push(session);
+                    let what = format!(
+                        "시작 · {} (먼저 끝나야 할 작업이 합쳐짐)",
+                        agent_label(&state.snapshot.tasks[i].agent)
+                    );
+                    task_event(&state.snapshot, i, FlowEventKind::TaskStarted, &what)
                 }
                 Err(problem) => {
                     task.state = TaskState::Failed;
                     task.problem = Some(format!("작업을 시작하지 못했어요: {problem}"));
+                    let what = format!("시작하지 못함 · {problem}");
+                    task_event(&state.snapshot, i, FlowEventKind::TaskFailed, &what).error()
                 }
-            }
+            };
+            state.snapshot.record(event);
         }
     }
 
@@ -1579,18 +2103,23 @@ impl FlowManager {
                 .changed_between(&state.snapshot.base_commit, branch)
                 .unwrap_or_default();
         }
-        let merged = state
+        let count = |s: TaskState| state.snapshot.tasks.iter().filter(|t| t.state == s).count();
+        let (merged, skipped) = (count(TaskState::Merged), count(TaskState::Skipped));
+        let mut finished = format!("작업 끝 · 합침 {merged}개");
+        if skipped > 0 {
+            finished.push_str(&format!(" · 뺌 {skipped}개"));
+        }
+        state
             .snapshot
-            .tasks
-            .iter()
-            .any(|t| t.state == TaskState::Merged);
+            .record(FlowEvent::new(FlowEventKind::WorkFinished, FIT, finished));
+        let merged = merged > 0;
         match state.snapshot.result_reviewer.clone().filter(|_| merged) {
             Some(reviewer) => {
                 let prompt = result_review_prompt(&state.snapshot);
                 match self.spawn_session(
                     &state.snapshot,
                     &reviewer,
-                    "결과 검토",
+                    RESULT_REVIEW,
                     prompt,
                     branch.as_deref(),
                     true,
@@ -1601,6 +2130,14 @@ impl FlowManager {
                         state.snapshot.stage = FlowStage::ResultReview;
                     }
                     Err(e) => {
+                        state.snapshot.record(
+                            FlowEvent::new(
+                                FlowEventKind::ResultReviewed,
+                                RESULT_REVIEW,
+                                format!("결과 검토 세션을 띄우지 못함 · {}", e.message()),
+                            )
+                            .error(),
+                        );
                         state.snapshot.result_review = Some(format!(
                             "(결과 검토 세션을 띄우지 못했습니다: {})",
                             e.message()
@@ -1630,6 +2167,17 @@ impl FlowManager {
         match self.ask_again(state, session, &report_reminder()) {
             Ok(()) => {
                 state.report_asked.insert(session.to_string(), None);
+                let mine = |t: &FlowTask| t.session_id.as_deref() == Some(session);
+                if let Some(i) = state.snapshot.tasks.iter().position(mine) {
+                    let event = task_event(
+                        &state.snapshot,
+                        i,
+                        FlowEventKind::ReportAsked,
+                        "복기를 한 번 더 물음",
+                    )
+                    .by(FIT);
+                    state.snapshot.record(event);
+                }
                 true
             }
             Err(e) => {
@@ -1703,6 +2251,13 @@ impl FlowManager {
             report.unexplained =
                 unexplained_files(&report.intents, &state.snapshot.tasks[i].changed_files);
         }
+        let event = task_event(
+            &state.snapshot,
+            i,
+            FlowEventKind::TaskReported,
+            &report_line(&report),
+        );
+        state.snapshot.record(event);
         state.snapshot.tasks[i].report = Some(report);
         let outcome = manager.merge_into(
             &integration,
@@ -1767,18 +2322,7 @@ impl FlowManager {
             if snapshot.deferred.is_empty() {
                 continue;
             }
-            let mine = |id: Option<&String>| id.map(String::as_str) == Some(session.as_str());
-            let task = flow.tasks.iter().find(|t| {
-                mine(t.session_id.as_ref())
-                    || t.attempts.iter().any(|a| mine(a.session_id.as_ref()))
-            });
-            let (task_id, role) = match task {
-                Some(task) => (Some(task.task.id.clone()), task.task.role.clone()),
-                None if mine(flow.result_review_session.as_ref()) => {
-                    (None, "결과 검토".to_string())
-                }
-                None => (None, "계획 검토".to_string()),
-            };
+            let (task_id, role) = flow.role_of(&session);
             for call in snapshot.deferred {
                 if !flow
                     .deferred
@@ -2238,7 +2782,9 @@ fn apply_advice(
     asked: &[String],
     outcome: Result<Vec<LeaderAdvice>, String>,
 ) {
-    for task in &mut flow.tasks {
+    let leader = flow.planner_session.clone();
+    for i in 0..flow.tasks.len() {
+        let task = &mut flow.tasks[i];
         let asking = task
             .advice
             .as_ref()
@@ -2246,7 +2792,7 @@ fn apply_advice(
         if !asking || !asked.contains(&task.task.id) {
             continue;
         }
-        task.advice = Some(match &outcome {
+        let advice = match &outcome {
             Ok(list) => match list.iter().find(|a| a.task_id == task.task.id) {
                 Some(advice) => TaskAdvice {
                     state: AdviceState::Ready,
@@ -2257,6 +2803,24 @@ fn apply_advice(
                 None => TaskAdvice::unavailable("리더가 이 작업에 대한 조언을 남기지 않았어요"),
             },
             Err(reason) => TaskAdvice::unavailable(reason),
+        };
+        let event = match advice.action {
+            Some(action) => {
+                let mut what = format!("리더 조언 · {}", advice_action_label(action));
+                if !advice.note.trim().is_empty() {
+                    what.push_str(&format!(" — {}", one_line(&advice.note, 140)));
+                }
+                task_event(flow, i, FlowEventKind::AdviceReady, &what).by(LEADER)
+            }
+            None => {
+                let what = format!("리더 조언 못 받음 · {}", advice.note);
+                task_event(flow, i, FlowEventKind::AdviceUnavailable, &what).by(FIT)
+            }
+        };
+        flow.tasks[i].advice = Some(advice);
+        flow.record(FlowEvent {
+            session_id: leader.clone(),
+            ..event
         });
     }
 }
@@ -2489,6 +3053,59 @@ fn decision_text(d: &ReportDecision) -> String {
 /// 화면·알림에서 작업을 부르는 이름: `작업 N (제목)`.
 fn task_label(flow: &FlowSnapshot, i: usize) -> String {
     format!("작업 {} ({})", i + 1, flow.tasks[i].task.title)
+}
+
+/// 흐름 사건 글에 쓰는 AI 이름: `어댑터` 또는 `어댑터 모델`.
+fn agent_label(agent: &AgentChoice) -> String {
+    match &agent.model {
+        Some(model) => format!("{} {model}", agent.adapter_id),
+        None => agent.adapter_id.clone(),
+    }
+}
+
+/// 작업 `i`에 관한 흐름 사건 (담당은 그 작업의 `role`, 글은 `작업 N …`).
+fn task_event(flow: &FlowSnapshot, i: usize, kind: FlowEventKind, what: &str) -> FlowEvent {
+    let task = &flow.tasks[i];
+    FlowEvent::new(kind, &task.task.role, format!("작업 {} {what}", i + 1)).task(task)
+}
+
+/// 복기 한 줄: 받았으면 개수, 못 받았으면 그 이유.
+fn report_line(report: &TaskReport) -> String {
+    if let Some(missing) = &report.missing {
+        return format!("복기 없음 · {missing}");
+    }
+    let mut line = format!(
+        "복기 · 판단 {} · 의도 {} · 확인할 곳 {}",
+        report.decisions.len(),
+        report.intents.len(),
+        report.checks.len()
+    );
+    if !report.unexplained.is_empty() {
+        line.push_str(&format!(
+            " · 의도 안 적은 파일 {}",
+            report.unexplained.len()
+        ));
+    }
+    line
+}
+
+/// 흐름 시작 사건. 이 기록이 없던 옛 흐름은 타임라인에서 시작 시각으로 만들어 넣는다.
+fn started_event(flow: &FlowSnapshot) -> FlowEvent {
+    let mut event = FlowEvent::new(
+        FlowEventKind::FlowStarted,
+        HUMAN,
+        format!("흐름 시작 · {}", one_line(&flow.goal, 100)),
+    );
+    event.at = flow.created_at;
+    event
+}
+
+fn advice_action_label(action: AdviceAction) -> &'static str {
+    match action {
+        AdviceAction::Retry => "다시 하기",
+        AdviceAction::Skip => "빼기",
+        AdviceAction::Wait => "기다리기",
+    }
 }
 
 /// 멈춘 작업(실패·충돌)마다 한 줄. 없으면 None.

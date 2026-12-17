@@ -24,7 +24,7 @@ use super::adapter::AgentAdapter;
 use super::diff_store::DiffStore;
 use super::flow::{
     FlowError, FlowManager, FlowSnapshot, Gate1Decision, Gate2Decision, NewFlow, RetryTask,
-    RoleDefaults,
+    RoleDefaults, TimelineEntry,
 };
 use super::hooks::{HookError, HookRegistry, TOKEN_HEADER};
 use super::journal::{JournalView, ProjectJournal};
@@ -241,6 +241,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/flows/defaults", get(flow_defaults))
         .route("/api/flows/{id}", get(get_flow))
         .route("/api/flows/{id}/diff", get(flow_diff))
+        .route("/api/flows/{id}/timeline", get(flow_timeline))
         .route("/api/flows/{id}/gate1", post(flow_gate1))
         .route("/api/flows/{id}/gate2", post(flow_gate2))
         .route("/api/flows/{id}/cancel", post(cancel_flow))
@@ -403,6 +404,14 @@ async fn get_flow(
     Path(id): Path<String>,
 ) -> ApiResult<FlowSnapshot> {
     Ok(Json(flows_of(&state)?.get(&id)?))
+}
+
+/// 오케스트레이션 통합 타임라인: 흐름 사건과 참여 세션의 핵심 기록을 시간순으로.
+async fn flow_timeline(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<TimelineEntry>> {
+    Ok(Json(flows_of(&state)?.timeline(&id)?))
 }
 
 /// 합친 결과 전체 변경 (git을 부르므로 블로킹 스레드에서).

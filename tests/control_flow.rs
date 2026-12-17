@@ -13,7 +13,7 @@ use fit::control::flow::{
     ADVICE_FILE, AdviceAction, AdviceState, AgentChoice, ApprovedTask, FlowError, FlowManager,
     FlowSnapshot, FlowStage, FlowTask, Gate1Decision, Gate2Decision, LeaderAdvice, NewFlow,
     PLAN_FILE, PlanTask, REPORT_FILE, ReportDecision, ReportIntent, RetryTask, TaskState,
-    assign_ids, parse_advice, parse_plan, parse_report,
+    TimelineEntry, TimelineSource, assign_ids, parse_advice, parse_plan, parse_report,
 };
 use fit::control::projects::ProjectRegistry;
 use fit::control::session_manager::{SessionManager, noop_broadcaster};
@@ -1972,7 +1972,7 @@ mod api {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn api로_흐름을_시작하고_두_gate를_결정한다() {
+    async fn api로_흐름을_시작하고_두_gate를_결정하고_통합_타임라인을_본다() {
         let fx = Fixture::new();
         let terminals = TerminalRegistry::new();
         let app = build_app_full(
@@ -2106,7 +2106,36 @@ mod api {
         let (status, defaults) = call(app.clone(), "GET", "/api/flows/defaults", None, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(defaults["planner"]["adapterId"], "planner-ai");
-        let (status, _) = call(app, "GET", "/api/flows/flow-없음", None, None).await;
+
+        let (status, timeline) = call(
+            app.clone(),
+            "GET",
+            &format!("/api/flows/{id}/timeline"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{timeline}");
+        let timeline = timeline.as_array().unwrap();
+        let first = &timeline[0];
+        assert_eq!(first["source"], "FLOW");
+        assert_eq!(first["kind"], "FLOW_STARTED");
+        assert_eq!(first["role"], "사람");
+        assert!(
+            first["at"].is_string() && first["isError"] == false,
+            "{first}"
+        );
+        let merged = timeline
+            .iter()
+            .find(|e| e["kind"] == "TASK_MERGED")
+            .expect("작업을 합친 일이 보인다");
+        assert_eq!(merged["taskId"], "t1", "{merged}");
+        assert!(merged["sessionId"].is_string(), "{merged}");
+        assert_eq!(timeline.last().unwrap()["kind"], "GATE2_MERGED");
+
+        let (status, _) = call(app.clone(), "GET", "/api/flows/flow-없음", None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(app, "GET", "/api/flows/flow-없음/timeline", None, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
@@ -2521,4 +2550,287 @@ fn 복기_파일은_여러_모양을_읽고_개수와_길이를_줄인다() {
 
     assert!(parse_report("복기 없음").is_err());
     assert!(parse_report(r#"{"decisions": ["#).is_err());
+}
+
+// ---- 통합 타임라인 ----
+
+/// `expected`가 `kinds` 안에 이 순서대로 (사이에 다른 것이 끼어도) 들어 있는지.
+fn in_order(kinds: &[&str], expected: &[&str]) -> bool {
+    let mut rest = kinds.iter();
+    expected.iter().all(|want| rest.any(|kind| kind == want))
+}
+
+/// 도구를 한 번 돌린 기록을 남긴다 (`ok`가 아니면 실패). 가짜 AI는 턴 끝 기록(`TurnCompleted`)을 남기지 않아서
+/// 세션 기록이 타임라인에 들어가는지는 이걸로 본다.
+fn ran_tool(run: &AdapterRun, output: &str, ok: bool) {
+    run.listener.on_event(&AgentEvent::ToolExecuted {
+        session_id: run.session_id.clone(),
+        tool_call_id: "call-1".into(),
+        tool_name: "Bash".into(),
+        output: output.into(),
+        is_error: !ok,
+        duration_ms: 0,
+        call_key: None,
+        test: None,
+        timestamp: chrono::Utc::now(),
+    });
+}
+
+/// 계획을 쓰기 전에 도구 하나가 실패하는 리더.
+fn stumbling_planner(fx: &Fixture) -> Arc<dyn AgentAdapter> {
+    fx.agent("planner-ai", |run, wt| {
+        ran_tool(run, "실패 · Exit code 1 · ls docs", false);
+        ran_tool(run, "ls", true);
+        write(&wt.path, PLAN_FILE, PLAN);
+        Ok("두 작업으로 나눴어요".into())
+    })
+}
+
+fn flow_kinds(timeline: &[TimelineEntry]) -> Vec<&str> {
+    timeline
+        .iter()
+        .filter(|e| e.source == TimelineSource::Flow)
+        .map(|e| e.kind.as_str())
+        .collect()
+}
+
+#[test]
+fn 통합_타임라인은_리더부터_gate2까지_역할마다의_핵심_사건을_시간순_하나로_합친다() {
+    let fx = Fixture::new();
+    // 두 작업 모두 README를 고쳐 뒤에 끝난 작업이 충돌한다. 목록 작업은 미룬 명령도 남긴다.
+    let clash = fx.agent("clash-ai", |run, wt| {
+        if run.prompt.contains("고칠 파일: src/list.txt") {
+            defer(run, "Bash", "npm install left-pad");
+        }
+        ran_tool(run, "실패 · Exit code 1 · git status", false);
+        write(&wt.path, "README.md", &format!("{}\n", run.session_id));
+        Ok("README 고침".into())
+    });
+    let plan_reviewer = fx.agent("review-ai", |run, _wt| {
+        ran_tool(run, "실패 · Exit code 1 · cat 없음.md", false);
+        Ok("계획 좋아요".into())
+    });
+    let result_reviewer = fx.agent("result-ai", |run, _wt| {
+        ran_tool(run, "테스트 실패 · cargo test", false);
+        Ok("결과 좋아요".into())
+    });
+    let (flows, _) = fx.flows(vec![
+        stumbling_planner(&fx),
+        plan_reviewer,
+        clash,
+        result_reviewer,
+    ]);
+    let id = flows
+        .start(new_flow(Some("review-ai"), Some("result-ai")))
+        .unwrap()
+        .id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    flows
+        .decide_gate1(&id, approve(&gate1, &["clash-ai", "clash-ai"]))
+        .unwrap();
+    // 충돌한 작업에 리더 조언(받지 못함 포함)까지 붙은 뒤에 다시 시킨다.
+    let stuck = wait_for(&flows, &id, |s| {
+        s.tasks.iter().all(|t| {
+            t.state == TaskState::Merged
+                || (t.state == TaskState::Conflict
+                    && t.advice
+                        .as_ref()
+                        .is_some_and(|a| a.state != AdviceState::Asking))
+        })
+    });
+    let conflicted = stuck
+        .tasks
+        .iter()
+        .find(|t| t.state == TaskState::Conflict)
+        .expect("하나는 충돌")
+        .clone();
+    let retried = flows
+        .retry_task(&id, &conflicted.task.id, RetryTask::default())
+        .unwrap();
+    let new_session = task(&retried, &conflicted.task.id).session_id.clone();
+    wait_for(&flows, &id, |s| s.stage == FlowStage::Gate2);
+    flows.decide_gate2(&id, Gate2Decision::Merge).unwrap();
+
+    let timeline = flows.timeline(&id).unwrap();
+    assert!(
+        timeline.windows(2).all(|w| w[0].at <= w[1].at),
+        "시간순이다: {timeline:#?}"
+    );
+    let kinds = flow_kinds(&timeline);
+    assert!(
+        in_order(
+            &kinds,
+            &[
+                "FLOW_STARTED",
+                "PLAN_READY",
+                "PLAN_REVIEWED",
+                "GATE1_APPROVED",
+                "TASK_STARTED",
+                "TASK_STARTED",
+                "TASK_REPORTED",
+                "TASK_MERGED",
+                "TASK_REPORTED",
+                "TASK_CONFLICT",
+                "TASK_RETRIED",
+                "TASK_MERGED",
+                "WORK_FINISHED",
+                "RESULT_REVIEWED",
+                "GATE2_MERGED",
+            ]
+        ),
+        "{kinds:?}"
+    );
+    let find = |kind: &str| timeline.iter().find(|e| e.kind == kind).unwrap();
+
+    // 누가 했는지: 사람의 결정, 리더·검토 담당, 작업은 그 작업의 담당 이름과 ID.
+    assert_eq!(find("GATE1_APPROVED").role, "사람");
+    assert_eq!(find("PLAN_READY").role, "리더");
+    assert_eq!(find("PLAN_REVIEWED").role, "계획 검토");
+    assert!(find("PLAN_REVIEWED").summary.contains("계획 좋아요"));
+    assert_eq!(find("RESULT_REVIEWED").role, "결과 검토");
+    let conflict = find("TASK_CONFLICT");
+    assert_eq!(conflict.role, conflicted.task.role);
+    assert_eq!(
+        conflict.task_id.as_deref(),
+        Some(conflicted.task.id.as_str())
+    );
+    assert_eq!(conflict.session_id, conflicted.session_id);
+    assert!(
+        conflict.is_error && conflict.summary.contains("README.md"),
+        "{conflict:?}"
+    );
+    let retry = find("TASK_RETRIED");
+    assert_eq!(retry.role, "사람");
+    assert_eq!(
+        retry.session_id, new_session,
+        "다시 시켜 띄운 세션을 가리킨다"
+    );
+    assert!(find("TASK_REPORTED").summary.contains("복기 없음"));
+    assert!(
+        timeline
+            .iter()
+            .any(|e| e.kind == "ADVICE_UNAVAILABLE" || e.kind == "ADVICE_READY"),
+        "멈춘 작업의 리더 조언도 보인다: {kinds:?}"
+    );
+
+    // 참여 세션의 핵심 기록: 미룬 명령은 그 작업 이름으로, 지난 시도의 기록도 그 작업으로 붙는다.
+    let deferred = timeline
+        .iter()
+        .find(|e| e.source == TimelineSource::Session && e.kind == "ToolDeferred")
+        .expect("미룬 명령이 보인다");
+    let list_task = retried
+        .tasks
+        .iter()
+        .find(|t| t.task.files.contains(&"src/list.txt".to_string()))
+        .unwrap();
+    assert_eq!(
+        deferred.task_id.as_deref(),
+        Some(list_task.task.id.as_str())
+    );
+    assert_eq!(deferred.role, list_task.task.role);
+    assert!(
+        deferred.summary.contains("npm install left-pad"),
+        "{deferred:?}"
+    );
+    let deferred_at = timeline
+        .iter()
+        .position(|e| e.kind == "ToolDeferred")
+        .unwrap();
+    let approved_at = timeline
+        .iter()
+        .position(|e| e.kind == "GATE1_APPROVED")
+        .unwrap();
+    assert!(
+        approved_at < deferred_at,
+        "흐름 사건과 세션 기록이 시간순으로 섞인다"
+    );
+    let old_attempt: Vec<&TimelineEntry> = timeline
+        .iter()
+        .filter(|e| e.source == TimelineSource::Session && e.session_id == conflicted.session_id)
+        .collect();
+    assert!(!old_attempt.is_empty());
+    assert!(
+        old_attempt
+            .iter()
+            .all(|e| e.task_id.as_deref() == Some(conflicted.task.id.as_str())),
+        "{old_attempt:#?}"
+    );
+    for role in ["리더", "계획 검토", "결과 검토"] {
+        assert!(
+            timeline.iter().any(|e| e.source == TimelineSource::Session
+                && e.kind == "ToolExecuted"
+                && e.is_error
+                && e.role == role),
+            "{role}의 도구 실패가 보인다: {timeline:#?}"
+        );
+    }
+    assert!(
+        !timeline
+            .iter()
+            .any(|e| e.kind == "ToolExecuted" && !e.is_error),
+        "잘 된 도구 실행 같은 자잘한 기록은 넣지 않는다"
+    );
+}
+
+#[test]
+fn 흐름_사건은_기록에_남아_다시_켜도_이어지고_옛_흐름은_시작_시각으로_시작한다() {
+    let fx = Fixture::new();
+    let dir = fx.store.with_file_name("flows");
+    let (flows, sessions) = fx.flows(vec![stumbling_planner(&fx)]);
+    flows.restore(dir.clone());
+    let id = flows.start(new_flow(None, None)).unwrap().id;
+    let gate1 = wait_for(&flows, &id, |s| s.stage == FlowStage::Gate1);
+    let kinds: Vec<_> = gate1.events.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds.len(), 2, "{kinds:?}");
+
+    // 다시 켜도 남긴 사건이 그대로이고, 사람 차례라 "다시 켬"은 남기지 않는다.
+    let second = restarted(&fx, &sessions);
+    second.restore(dir.clone());
+    assert_eq!(second.get(&id).unwrap().events, gate1.events);
+    let cancelled = second.cancel(&id).unwrap();
+    let last = cancelled.events.last().unwrap();
+    assert_eq!(last.role, "사람");
+    assert_eq!(last.summary, "흐름 종료 · 계획 승인 차례에서");
+    assert_eq!(
+        flow_kinds(&second.timeline(&id).unwrap()),
+        vec!["FLOW_STARTED", "PLAN_READY", "FLOW_CANCELLED"]
+    );
+
+    // AI가 돌던 단계에서 꺼졌으면 다시 켤 때 그 일을 남긴다.
+    let mut planning = cancelled.clone();
+    planning.id = "flow-planning".into();
+    planning.stage = FlowStage::Planning;
+    fs::write(
+        dir.join("flow-planning.json"),
+        serde_json::to_string(&planning).unwrap(),
+    )
+    .unwrap();
+    // 흐름 사건을 남기기 전의 옛 기록
+    let mut legacy = serde_json::to_value({
+        let mut flow = cancelled.clone();
+        flow.id = "flow-legacy".into();
+        flow
+    })
+    .unwrap();
+    legacy.as_object_mut().unwrap().remove("events");
+    fs::write(dir.join("flow-legacy.json"), legacy.to_string()).unwrap();
+
+    let third = restarted(&fx, &sessions);
+    assert_eq!(third.restore(dir), 3);
+    let restarted_event = third.get("flow-planning").unwrap().events.pop().unwrap();
+    assert_eq!(
+        restarted_event.summary,
+        "FIT를 다시 켬 · 계획 세우는 중 → 종료됨"
+    );
+    assert!(restarted_event.is_error);
+
+    let old = third.timeline("flow-legacy").unwrap();
+    assert_eq!(flow_kinds(&old), vec!["FLOW_STARTED"]);
+    assert_eq!(old[0].at, cancelled.created_at, "시작 시각으로 만든다");
+    assert!(old[0].summary.contains("상품 목록과 장바구니 만들기"));
+    assert!(
+        old.iter()
+            .any(|e| e.source == TimelineSource::Session && e.role == "리더"),
+        "세션 기록은 옛 흐름에도 들어간다"
+    );
 }
