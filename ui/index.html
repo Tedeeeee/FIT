@@ -256,6 +256,8 @@
     .row.unread .t { font-weight: 700; color: var(--text); }
     .row.acc .t { color: var(--acc); font-weight: 600; }
     .row.fail .t { color: var(--fail); font-weight: 600; }
+    /* 쉬는 중(열린 세션인데 터미널이 꺼짐): 제목을 흐리게 */
+    .row.rest .t { color: var(--t2); }
     /* 오케스트레이션 줄: 브랜치 줄 자리에 두 줄(목표 / fit/flow-… · 오케스트레이션). 아래 역할 줄은 br-body로 들여 쓴다 */
     .row.flow { height: auto; min-height: 34px; padding: 3px 6px; margin-top: 2px; }
     .row.flow .ai.fl { width: 18px; height: 18px; border-radius: 5px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-2); }
@@ -1061,7 +1063,7 @@
     <div id="winControls" class="tb-win" hidden>
       <button type="button" data-win="minimize" aria-label="최소화"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg></button>
       <button type="button" data-win="maximize" aria-label="최대화"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1"/></svg></button>
-      <button type="button" data-win="close" class="close" aria-label="닫기"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+      <button type="button" data-win="close" class="close" aria-label="트레이로 숨기기" title="트레이로 숨기기 (완전 종료는 트레이 메뉴)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
   </header>
 
@@ -1124,7 +1126,7 @@
     const EVENT_LABEL = {
       TurnStarted: '턴 시작', TurnRetried: '다시 시도', ToolRequested: '도구 요청', ToolBlocked: '도구 막힘',
       ToolExecuted: '도구 실행', NeedsUserInput: '확인 필요', TurnCompleted: '끝남', TurnFailed: '실패',
-      AdapterError: '실행 오류', CancelRequested: '종료', TerminalClosedWithFit: '터미널 닫힘', Resumed: '이어 감', SharedOriginal: '같은 폴더 주의',
+      AdapterError: '실행 오류', CancelRequested: '종료', Closed: '닫음', TerminalClosedWithFit: '터미널 닫힘', Resumed: '이어 감', SharedOriginal: '같은 폴더 주의',
       MemoryProposed: '메모 제안', ToolDeferred: '미룬 명령', PermissionModeChanged: '권한 모드'
     };
 
@@ -1353,11 +1355,14 @@
       if (s.status === 'FAILED') return { label: '실패', cls: 'fail' };
       if (s.status === 'WORKING') return { label: '작업 중', cls: 'work' };
       if (terminalAlive(s)) return { label: '답 완료', cls: 'idle' };
+      // 사람이 닫지 않았는데 터미널이 꺼진 세션 (FIT를 다시 켠 뒤 등): 열면 이어 가기로 같은 대화를 다시 연다
+      if (s.open) return { label: '쉬는 중', cls: 'rest' };
       return { label: '꺼짐', cls: 'off' };
     }
-    // 사이드바: 지금 돌고 있는 세션만 (작업 중 · 내 차례 · 터미널이 살아 있음)
-    function isRunning(s) {
-      return s.status === 'WORKING' || s.status === 'NEEDS_REVIEW' || terminalAlive(s);
+    // 사이드바에 남는 세션: 작업 중 · 내 차례 · 터미널이 살아 있음 · 사람이 닫지 않음(open, ADR-0013).
+    // 닫은 세션(종료·닫기, CLI가 스스로 정상 종료)은 홈의 "지난 일"로 간다.
+    function isOpen(s) {
+      return s.status === 'WORKING' || s.status === 'NEEDS_REVIEW' || terminalAlive(s) || Boolean(s.open);
     }
     // 한 줄 설명: 사이드바 줄에 마우스를 올리면 상태 뒤에 붙는 말
     function sessionLine(s) {
@@ -1366,7 +1371,10 @@
         case 'FAILED': return { text: s.attentionReason || '실패했어요', cls: 'fail' };
         case 'WORKING': return { text: lastLog(s) || '일하는 중', cls: '' };
         // 답을 끝냈어도 터미널이 살아 있으면 CLI가 다음 지시를 기다린다.
-        default: return { text: terminalAlive(s) ? '다음 지시 기다림' : worktreeText(worktreeOf(s)), cls: '' };
+        default:
+          if (terminalAlive(s)) return { text: '다음 지시 기다림', cls: '' };
+          if (s.open) return { text: canResume(s) ? '터미널 꺼짐 · 열어서 이어 가기' : '터미널 꺼짐', cls: '' };
+          return { text: worktreeText(worktreeOf(s)), cls: '' };
       }
     }
     // 같은 폴더(원본 또는 이름 붙인 워크트리)에서 다른 세션도 돌고 있으면 꼬리표 (같은 파일을 고치면 서로 덮어쓸 수 있다).
@@ -1384,7 +1392,7 @@
       for (let i = (s.logs?.length || 0) - 1; i >= 0; i--) {
         const type = s.logs[i].eventType;
         if (type === 'TerminalClosedWithFit') return true;
-        if (type === 'Resumed' || type === 'CancelRequested') return false;
+        if (type === 'Resumed' || type === 'CancelRequested' || type === 'Closed') return false;
       }
       return false;
     }
@@ -1917,7 +1925,9 @@
         w && !w.running && { label: '버리기', icon: 'trash', danger: true, run: () => worktreeAction(s.id, 'discard') },
         live || terminalAlive(s)
           ? { label: '종료', icon: 'stop', danger: true, run: () => cancelSession(s.id) }
-          : { label: '목록에서 빼기', icon: 'archive', run: () => removeSession(s.id) }
+          : s.open
+            ? { label: '닫기', icon: 'x', run: () => closeSession(s.id) }
+            : { label: '목록에서 빼기', icon: 'archive', run: () => removeSession(s.id) }
       ], `s:${s.id}`);
     }
 
@@ -2214,13 +2224,13 @@
     async function cancelSession(id) {
       const s = sessions.get(id);
       const finished = s.status !== 'WORKING' && s.status !== 'NEEDS_REVIEW';
-      // 종료 = 터미널(그 안의 CLI)을 끈다. 세션 줄·결과·작업 폴더는 남고, 터미널 세션은 나중에 이어 가기로 다시 연다.
+      // 종료 = 터미널(그 안의 CLI)을 끄고 세션을 닫는다(지난 일로). 결과·작업 폴더는 남고, 터미널 세션은 나중에 이어 가기로 다시 연다.
       const ok = await confirmDialog({
         title: '세션을 종료할까요?',
         body: finished
-          ? `${adapterName(s)}가 터미널에서 다음 말을 기다리고 있어요. 종료하면 터미널이 닫히고, 결과와 바꾼 파일은 그대로 남아요.\n나중에 이어 가기로 다시 열 수 있어요.`
+          ? `${adapterName(s)}가 터미널에서 다음 말을 기다리고 있어요. 종료하면 터미널이 닫히고 지난 일로 옮겨요. 결과와 바꾼 파일은 그대로 남아요.\n나중에 이어 가기로 다시 열 수 있어요.`
           : isTerminalSession(s)
-            ? '터미널과 그 안의 CLI를 끝내요. 지금까지 바꾼 파일은 그대로 남아요.\n나중에 이어 가기로 다시 열 수 있어요.'
+            ? '터미널과 그 안의 CLI를 끝내고 지난 일로 옮겨요. 지금까지 바꾼 파일은 그대로 남아요.\n나중에 이어 가기로 다시 열 수 있어요.'
             : '진행 중인 작업을 끝내요. 이 세션은 다시 이어서 할 수 없어요.',
         okLabel: '종료'
       });
@@ -2228,6 +2238,13 @@
       await sessionAction(id, 'cancel');
       // 터미널이 꺼지면 작업 폴더가 "실행 중"에서 풀리므로 바로 다시 읽는다.
       loadWorktrees();
+    }
+
+    // 닫기: 터미널이 이미 꺼진 열린 세션을 지난 일로 옮긴다 (같은 cancel API, 상태·이유는 그대로, 기록에 "닫음").
+    // 끌 것이 없어 묻지 않는다. 지난 일에서 열어 이어 가면 다시 열린다.
+    async function closeSession(id) {
+      await sessionAction(id, 'cancel');
+      if (!sessions.get(id)?.open) toast('닫았어요. 지난 일에서 다시 열 수 있어요.');
     }
 
     // 끝난 터미널 세션을 같은 작업 폴더에서 이어 간다 (claude --continue · codex resume --last).
@@ -2402,7 +2419,7 @@
         projects.list.forEach(p => list.appendChild(projectNode(p, all.filter(s => s.projectId === p.id))));
         if (!projects.list.length) list.appendChild(el('div', 's-empty', '프로젝트가 없어요. 위의 +로 일할 폴더(저장소)를 추가해 주세요.'));
       }
-      const others = all.filter(s => (!s.projectId || !projectById(s.projectId)) && isRunning(s));
+      const others = all.filter(s => (!s.projectId || !projectById(s.projectId)) && isOpen(s));
       if (others.length) {
         list.appendChild(el('div', 'sec', projects.list.length ? '기타 세션' : '세션'));
         appendSessions(list, others, '__other');
@@ -2466,12 +2483,12 @@
       return node;
     }
 
-    // 세션 줄들: 지금 돌고 있는 것만 (isRunning). 끝난 세션·오케스트레이션은 홈의 "지난 세션"에서 본다.
+    // 세션 줄들: 열려 있는 것만 (isOpen). 닫은 세션·끝난 오케스트레이션은 홈의 "지난 일"에서 본다.
     // 프로젝트 안: 브랜치마다 묶고 그 아래에 세션 — 원본 브랜치(main 등) · 워크트리(fit/<세션ID>) 순, 맨 아래 오케스트레이션.
     // 오케스트레이션은 워크트리(fit/flow-…) 하나 = 흐름 줄 하나, 그 아래에 흐름이 띄운 세션을 역할별로 단다.
     function appendSessions(box, items, key) {
       const owned = flowSessionIds();
-      const active = items.filter(s => !owned.has(s.id) && isRunning(s));
+      const active = items.filter(s => !owned.has(s.id) && isOpen(s));
       if (key === '__other') {
         active.forEach(s => box.appendChild(sideRow(s)));
       } else {
@@ -2657,7 +2674,8 @@
     // role: 오케스트레이션 아래 역할 줄이면 제목 대신 역할 이름(리더·○○ 담당…)과 오른쪽에 상태. 누르면 그 세션(터미널)으로 바로 간다.
     function sideRow(s, role) {
       const cls = `row${s.id === ui.selectedId && ui.view === 'session' ? ' sel' : ''}`
-        + `${s.status === 'UNREAD' ? ' unread' : ''}${s.status === 'NEEDS_REVIEW' ? ' acc' : ''}${s.status === 'FAILED' ? ' fail' : ''}`;
+        + `${s.status === 'UNREAD' ? ' unread' : ''}${s.status === 'NEEDS_REVIEW' ? ' acc' : ''}${s.status === 'FAILED' ? ' fail' : ''}`
+        + `${sessionState(s).cls === 'rest' ? ' rest' : ''}`;
       const row = button(cls, null, () => openSession(s.id));
       row.oncontextmenu = (e) => sessionMenu(e, row, s);
       if (popOpen?.key === `s:${s.id}`) { row.classList.add('ctx-on'); popOpen.anchor = row; }
@@ -2771,8 +2789,8 @@
         .sort((a, b) => b.sessionId.localeCompare(a.sessionId));
       return {
         sp, all, orphans,
-        running: all.filter(isRunning),
-        past: all.filter(s => !isRunning(s)),
+        open: all.filter(isOpen),
+        past: all.filter(s => !isOpen(s)),
         activeFlows: scopedFlows.filter(f => !isFinished(f)),
         pastFlows: scopedFlows.filter(isFinished),
         gates: gateFlows().filter(inScope),
@@ -2809,7 +2827,7 @@
       top.append(icon('folders'), el('h1', null, sp ? sp.name : 'FIT'));
       const acts = el('div', 'acts');
       const allBtn = button('btn ghost line', '전체 보기', () => go('all'), 'list');
-      allBtn.title = '돌고 있는 것 · 지난 일 · 프로젝트 기록 · 메모 · 워크트리를 한곳에서 봐요';
+      allBtn.title = '열려 있는 것 · 지난 일 · 프로젝트 기록 · 메모 · 워크트리를 한곳에서 봐요';
       acts.appendChild(allBtn);
       if (sp) {
         const find = button('btn ghost line', '찾기', openSearch, 'search');
@@ -2825,8 +2843,8 @@
         part(el('span', 'mono', sp.path));
         if (isGitProject(sp) && sp.branch) part(el('span', 'mono', sp.branch));
       }
-      const working = d.running.filter(s => s.status === 'WORKING').length + d.activeFlows.filter(f => !isGate(f)).length;
-      const waiting = d.running.filter(s => !['WORKING', 'NEEDS_REVIEW', 'FAILED'].includes(s.status)).length;
+      const working = d.open.filter(s => s.status === 'WORKING').length + d.activeFlows.filter(f => !isGate(f)).length;
+      const waiting = d.open.filter(s => terminalAlive(s) && !['WORKING', 'NEEDS_REVIEW', 'FAILED'].includes(s.status)).length;
       const unread = d.all.filter(s => s.status === 'UNREAD').length;
       if (!cards.length) part(el('span', null, '내 차례 없음'));
       if (working) part(button('lk work', `일하는 중 ${working}`, () => go('all')));
@@ -3001,7 +3019,7 @@
     }
 
     // ---------- 전체 보기 ----------
-    // 홈에서 뺀 것을 한곳에: 지금 돌고 있는 것 · 지난 일(세션 아래에 그 세션의 기록) · 에이전트가 아는 것 · 자주 있었던 일 · 정리할 워크트리 · 찾기.
+    // 홈에서 뺀 것을 한곳에: 열려 있는 것 · 지난 일(세션 아래에 그 세션의 기록) · 에이전트가 아는 것 · 자주 있었던 일 · 정리할 워크트리 · 찾기.
     // 칸은 늘 같은 자리에 있고, 비면 "없어요"라고 쓴다 (사용자: "없으면 없는채로 없다고 나와있으면 좋겠다").
     // topBox: ← 홈, titleBox: 제목 · 숫자 (찾기 칸은 옆에 그대로 둔다), bodyBox: 아래 내용
     function fillAll(topBox, titleBox, bodyBox) {
@@ -3015,17 +3033,19 @@
       const entries = d.journal?.data?.entries || [];
       const recs = recordsBySession(d.journal);
       const items = pastItems(d);
-      // 지금 돌고 있는 것: 내 차례(확인 필요·결정할 흐름) → 실패 → 작업 중 → 다음 지시 기다림
-      const rank = (x) => (x.f ? (isGate(x.f) ? 0 : x.f.attention ? 1 : 2) : ({ NEEDS_REVIEW: 0, FAILED: 1, WORKING: 2 })[x.s.status] ?? 3);
-      const runs = [...d.running.map(s => ({ s, at: s.updatedAt })), ...d.activeFlows.map(f => ({ f, at: f.updatedAt }))]
+      // 열려 있는 것: 내 차례(확인 필요·결정할 흐름) → 실패 → 작업 중 → 다음 지시 기다림 → 쉬는 중(터미널 꺼짐)
+      const rank = (x) => (x.f ? (isGate(x.f) ? 0 : x.f.attention ? 1 : 2)
+        : ({ NEEDS_REVIEW: 0, FAILED: 1, WORKING: 2 })[x.s.status] ?? (terminalAlive(x.s) ? 3 : 4));
+      const runs = [...d.open.map(s => ({ s, at: s.updatedAt })), ...d.activeFlows.map(f => ({ f, at: f.updatedAt }))]
         .sort((a, b) => rank(a) - rank(b) || new Date(b.at) - new Date(a.at));
       titleBox.replaceChildren(el('h1', null, '전체 보기'),
-        el('span', 'sum', [`돌고 있는 것 ${runs.length}`, `지난 일 ${items.length}`, sp ? `기록 ${entries.length}` : null].filter(Boolean).join(' · ')));
+        el('span', 'sum', [`열려 있는 것 ${runs.length}`, `지난 일 ${items.length}`, sp ? `기록 ${entries.length}` : null].filter(Boolean).join(' · ')));
 
       const mode = ui.allMode === 'records' && sp ? 'records' : 'sessions';
       const used = new Set();
       const main = el('div', 'all-main');
-      const rh = el('div', 'sec-h', '지금 돌고 있는 것 ');
+      const rh = el('div', 'sec-h', '열려 있는 것 ');
+      rh.title = '돌고 있거나 사람이 아직 닫지 않은 세션·오케스트레이션 (사이드바와 같아요)';
       rh.appendChild(el('span', 'n', String(runs.length)));
       main.appendChild(rh);
       if (runs.length) {
@@ -3037,7 +3057,7 @@
         main.appendChild(box);
       } else {
         const empty = el('div', 'runs-empty');
-        empty.append(icon('check'), el('span', null, '지금 돌고 있는 세션·오케스트레이션이 없어요'));
+        empty.append(icon('check'), el('span', null, '열려 있는 세션·오케스트레이션이 없어요'));
         main.appendChild(empty);
       }
 
@@ -3493,7 +3513,7 @@
       return row;
     }
 
-    // 전체 보기 "지금 돌고 있는 것"의 세션 한 줄: [에이전트] 제목 … 시간 / 상태 · 한 줄 설명(내 차례·실패·작업 중은 색). 누르면 세션 화면
+    // 전체 보기 "열려 있는 것"의 세션 한 줄: [에이전트] 제목 … 시간 / 상태 · 한 줄 설명(내 차례·실패·작업 중은 색). 누르면 세션 화면
     function sessionMiniRow(s, dim) {
       const row = button(`mrow${dim ? ' dim' : ''}`, null, () => openSession(s.id));
       row.oncontextmenu = (e) => sessionMenu(e, row, s);
@@ -3714,6 +3734,10 @@
       } else if (terminalAlive(s)) {
         // 답을 끝냈어도 CLI는 터미널에서 다음 말을 기다리고 있다.
         acts.appendChild(button('btn ghost line', '종료', () => cancelSession(s.id), 'stop'));
+      } else if (s.open) {
+        const close = button('btn ghost line', '닫기', () => closeSession(s.id), 'x');
+        close.title = '사이드바에서 내려 지난 일로 옮겨요. 바꾼 파일은 그대로 남고, 나중에 이어 갈 수 있어요.';
+        acts.appendChild(close);
       } else {
         const rm = button('btn ghost line', '목록에서 빼기', () => removeSession(s.id), 'archive');
         rm.title = w ? '세션 줄만 지워요. 워크트리와 브랜치는 남아요.' : '세션 줄만 지워요. 바꾼 파일은 그대로예요.';
