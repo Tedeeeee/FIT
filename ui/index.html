@@ -493,6 +493,13 @@
     .s-head .btn.back .svg { width: 18px; height: 18px; }
     /* 내 차례 이유: 배지 옆 얇은 한 줄 (다 보려면 마우스를 올린다) */
     .s-head h1 .why { flex: 1 1 0; min-width: 120px; color: var(--acc); font-size: 12.5px; font-weight: 500; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
+    /* 세션 제목: 누르면 이름 바꾸기 */
+    .s-head h1 .tx.rn { cursor: pointer; border-radius: 5px; padding: 0 4px; margin: 0 -4px; }
+    .s-head h1 .tx.rn:hover { background: var(--hover); }
+    .s-head h1 .tx.rn:focus-visible { outline: 2px solid var(--acc-line); }
+    /* 이름 바꾸기 · 허락 명령 창 */
+    .dialog.perm { width: min(520px, 100%); }
+    .dialog.perm .rb-err code { font-family: var(--mono); font-size: 0.92em; background: var(--fail-bg); border-radius: 4px; padding: 0 4px; }
     /* 변경 사항 옆 칸 머리: 되돌리기 + 닫기 */
     .side-h .rb-open + .btn { margin-left: 0; }
     .btn.tgl .c { font-size: 11px; color: var(--t3); font-weight: 500; }
@@ -1092,6 +1099,8 @@
       alert: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4.5M12 16h.01"/>',
       arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
       back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+      edit: '<path d="M4 20h4L18.5 9.5l-4-4L4 16z"/><path d="M13 7l4 4"/>',
+      shield: '<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
       refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
       right: '<path d="M9 6l6 6-6 6"/>',
       down: '<path d="M6 9l6 6 6-6"/>',
@@ -1823,6 +1832,7 @@
         terminal && (w || isOriginal(s)) && sessionInGit(s) && { label: '변경 사항 보기', icon: 'diff', run: () => openSession(s.id, 'changes') },
         terminal && { label: '기록 보기', icon: 'list', run: () => openSession(s.id, 'log') },
         '-',
+        { label: '이름 바꾸기', icon: 'edit', run: () => openRename(s) },
         canResume(s) && { label: '이어 가기', icon: 'play', run: () => { openSession(s.id); resumeSession(s.id); } },
         '-',
         (w?.exists ? w.path : s.workspacePath) && { label: '폴더 경로 복사', icon: 'folders', run: () => copyText(w?.exists ? w.path : s.workspacePath, '폴더 경로를 복사했어요') },
@@ -1845,9 +1855,107 @@
         '-',
         { label: open ? '접기' : '펼치기', icon: open ? 'right' : 'down', run: toggle },
         { label: '경로 복사', icon: 'folders', run: () => copyText(p.path, '프로젝트 경로를 복사했어요') },
+        { label: `허락 명령${p.allowCommands?.length ? ` ${p.allowCommands.length}` : ''}`, icon: 'shield', run: () => openPermissions(p) },
         '-',
         { label: '목록에서 빼기', icon: 'x', danger: true, run: () => removeProject(p) }
       ], `p:${p.id}`);
+    }
+
+    // 작은 창 하나 (이름 바꾸기·허락 명령): 바깥을 누르거나 Esc면 닫힌다
+    function smallDialog(cls) {
+      const back = el('div', 'scrim');
+      const box = el('div', `dialog ${cls}`);
+      box.setAttribute('role', 'dialog');
+      back.appendChild(box);
+      const close = () => back.remove();
+      back.closeScrim = close;
+      back.onclick = (e) => { if (e.target === back) close(); };
+      document.body.appendChild(back);
+      return { box, close };
+    }
+
+    // ---------- 세션 이름 바꾸기 ----------
+    // 세션 머리 제목을 누르거나 세션 줄 메뉴의 "이름 바꾸기". 서버가 공백을 정리하고 36자까지 받는다 (400이면 서버 문구 그대로).
+    // 그 자리 입력칸 대신 창으로: 세션 화면·사이드바는 세션 소식마다 다시 그려져서 쓰던 글이 날아간다.
+    // API: PATCH /api/sessions/{id} {title} → 세션 (WebSocket으로도 온다)
+    const TITLE_MAX = 36;
+    function openRename(s) {
+      const { box, close } = smallDialog('rename');
+      const input = el('input');
+      input.value = s.title;
+      input.maxLength = TITLE_MAX;
+      input.placeholder = '세션 이름';
+      const cnt = el('span', 'cnt');
+      const sync = () => { cnt.textContent = `${input.value.length}/${TITLE_MAX}`; };
+      input.oninput = sync;
+      const err = el('p', 'rb-err');
+      err.hidden = true;
+      const save = button('btn acc', '바꾸기', async () => {
+        if (input.value.trim() === s.title) { close(); return; }
+        save.disabled = true;
+        err.hidden = true;
+        try {
+          const updated = await postJson(`/api/sessions/${encodeURIComponent(s.id)}`, 'PATCH', { title: input.value });
+          sessions.set(updated.id, updated);
+          close();
+          render();
+          toast('세션 이름을 바꿨어요.');
+        } catch (e) { err.textContent = e.message; err.hidden = false; save.disabled = false; input.focus(); }
+      });
+      input.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); save.click(); } };
+      const k = el('span', 'mk', '이름');
+      k.appendChild(cnt);
+      const field = el('label', 'mf');
+      field.append(k, input);
+      const acts = el('div', 'acts');
+      acts.append(button('btn', '그만두기', close), save);
+      box.append(el('h2', null, '세션 이름 바꾸기'), field, err, acts);
+      sync();
+      input.focus();
+      input.select();
+    }
+
+    // ---------- 프로젝트 허락 명령 (ADR-0011) ----------
+    // 프로젝트 줄 메뉴 "허락 명령". 한 줄에 명령 하나(앞부분만). 명령 앞부분이 단어 단위로 맞으면 안전장치가 묻지 않고 허락한다
+    // (돌고 있는 세션에도 다음 명령부터). 통째로 PUT하고 서버가 정리한 목록을 돌려준다. 400이면 서버 문구 그대로 (셸·이은 명령 등).
+    // API: GET/PUT /api/projects/{id}/permissions {allowCommands}
+    function openPermissions(p) {
+      const url = `/api/projects/${encodeURIComponent(p.id)}/permissions`;
+      const { box, close } = smallDialog('perm');
+      const ta = el('textarea', 'mono');
+      ta.rows = 8;
+      ta.spellcheck = false;
+      ta.placeholder = 'node\nnpm run dev';
+      ta.value = (p.allowCommands || []).join('\n');
+      let touched = false;
+      ta.oninput = () => { touched = true; };
+      const err = el('p', 'rb-err');
+      err.hidden = true;
+      // 서버 문구 그대로 (`bash` 같은 명령 이름은 코드 글꼴로)
+      const fail = (e) => { err.replaceChildren(mdInline(e.message)); err.hidden = false; };
+      // 목록에 실려 온 값이 오래됐을 수 있어 한 번 더 읽는다 (고치기 시작했으면 덮지 않는다)
+      getJson(url).then(r => { p.allowCommands = r.allowCommands || []; if (!touched) ta.value = p.allowCommands.join('\n'); }, fail);
+      const save = button('btn acc', '저장', async () => {
+        save.disabled = true;
+        err.hidden = true;
+        const lines = ta.value.split('\n').map(x => x.trim()).filter(Boolean);
+        try {
+          const r = await postJson(url, 'PUT', { allowCommands: lines });
+          p.allowCommands = r.allowCommands || [];
+          close();
+          toast(p.allowCommands.length ? `허락 명령 ${p.allowCommands.length}개를 저장했어요.` : '허락 명령을 모두 비웠어요.');
+        } catch (e) { fail(e); save.disabled = false; ta.focus(); }
+      });
+      const field = el('label', 'mf');
+      field.append(el('span', 'mk', '한 줄에 명령 하나 (앞부분만, 50개까지)'), ta);
+      const acts = el('div', 'acts');
+      acts.append(button('btn', '그만두기', close), save);
+      box.append(el('h2', null, `허락 명령 · ${p.name}`),
+        el('p', null, '여기 적은 명령은 안전장치가 묻지 않고 허락해요 (예: node, npm run dev).'),
+        field,
+        el('p', 'mem-note', '작업 폴더 밖 수정·비밀 파일·main push는 여기 적어도 그대로 막혀요.'),
+        err, acts);
+      ta.focus();
     }
     window.addEventListener('resize', () => closePopover());
 
@@ -3198,7 +3306,14 @@
       const ttlb = el('div', 'ttlb');
       const h1 = el('h1');
       const state = sessionState(s);
-      h1.append(el('span', 'tx', s.title), el('span', `pill ${state.cls}`, state.label));
+      // 제목을 누르면 이름 바꾸기
+      const ttl = el('span', 'tx rn', s.title);
+      ttl.title = `${s.title}\n누르면 이름을 바꿔요`;
+      ttl.setAttribute('role', 'button');
+      ttl.tabIndex = 0;
+      ttl.onclick = () => openRename(s);
+      ttl.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); openRename(s); } };
+      h1.append(ttl, el('span', `pill ${state.cls}`, state.label));
       // 내 차례인 이유(허락 요청·되풀이해 막힘 등)는 배지 옆 얇은 한 줄로. 길면 마우스를 올려 다 본다.
       // 답은 아래 터미널에서 바로 하니 따로 막대·단추를 두지 않는다.
       if (s.status === 'NEEDS_REVIEW' && s.attentionReason) {
