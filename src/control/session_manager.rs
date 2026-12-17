@@ -22,7 +22,9 @@ use super::model::{
 };
 use super::state_machine;
 use crate::harness::agent_loop::{AgentLoopResult, LoopStatus};
-use crate::harness::event::{AgentEvent, AgentEventListener, Timestamp, TokenUsage, format_args};
+use crate::harness::event::{
+    AgentEvent, AgentEventListener, TOOL_SEP, TOOL_STATUSES, Timestamp, TokenUsage, format_args,
+};
 use crate::util::{abbreviate, catch_panic};
 
 const MAX_TITLE_CHARS: usize = 36;
@@ -209,7 +211,7 @@ impl SessionManager {
                         && other.running.load(Ordering::SeqCst)
                         && other.folder == session.folder
                 })
-                .map(|other| other.title.clone())
+                .map(|other| other.title())
                 .collect();
             if !busy.is_empty() {
                 session.note(
@@ -335,7 +337,7 @@ impl SessionManager {
                 JournalKind::RolledBack,
                 summary,
                 &managed.id,
-                &managed.title,
+                &managed.title(),
             );
         }
         safe_broadcast(&self.broadcaster, &snapshot);
@@ -450,6 +452,31 @@ impl SessionManager {
         Ok(updated)
     }
 
+    /// 세션 이름을 바꾼다. 앞뒤 공백은 떼고, 비었거나 새 세션 제목 상한([`MAX_TITLE_CHARS`])보다 길면 거절한다.
+    /// 일지에 이미 남은 옛 이름과 오케스트레이션 흐름(세션 ID로 잇는다)은 그대로다.
+    pub fn rename_session(&self, id: &str, title: &str) -> Result<SessionSnapshot, SessionError> {
+        let managed = self.require(id)?;
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if title.is_empty() {
+            return Err(SessionError::BadRequest(
+                "세션 이름이 비었어요.".to_string(),
+            ));
+        }
+        if title.chars().count() > MAX_TITLE_CHARS {
+            return Err(SessionError::BadRequest(format!(
+                "세션 이름은 {MAX_TITLE_CHARS}자까지예요."
+            )));
+        }
+        *managed.title.lock().unwrap_or_else(|e| e.into_inner()) = title;
+        let snapshot = {
+            let mut state = managed.lock();
+            state.updated_at = Utc::now();
+            managed.snapshot_of(&state)
+        };
+        safe_broadcast(&self.broadcaster, &snapshot);
+        Ok(snapshot)
+    }
+
     /// `resume`이면 새 작업 폴더를 만들지 않고 세션의 작업 폴더에서 이어 간다. 부르기 전에 `running`을 켜 둔다.
     fn spawn_run(
         &self,
@@ -535,7 +562,7 @@ fn run_adapter(
                 kind,
                 &summary,
                 &listener_session.id,
-                &listener_session.title,
+                &listener_session.title(),
             );
         }
         safe_broadcast(&listener_broadcaster, &snapshot);
@@ -591,7 +618,7 @@ fn run_adapter(
             JournalKind::Failed,
             finished.attention_reason.as_deref().unwrap_or("실패"),
             &managed.id,
-            &managed.title,
+            &managed.title(),
         );
     }
     // 터미널이 꺼진 뒤의 모습(running: false)으로 알린다.
@@ -634,7 +661,8 @@ fn resolve_title(title: Option<&str>, prompt: &str) -> String {
 
 struct ManagedSession {
     id: String,
-    title: String,
+    /// 사람이 이름을 바꿀 수 있다 ([`SessionManager::rename_session`]).
+    title: Mutex<String>,
     adapter_id: String,
     project_id: Option<String>,
     base_ref: Option<String>,
@@ -693,7 +721,7 @@ impl ManagedSession {
         let now = Utc::now();
         Self {
             id,
-            title,
+            title: Mutex::new(title),
             adapter_id,
             project_id,
             base_ref: None,
@@ -747,7 +775,7 @@ impl ManagedSession {
         }
         Self {
             id: saved.id,
-            title: saved.title,
+            title: Mutex::new(saved.title),
             adapter_id: saved.adapter_id,
             project_id: saved.project_id,
             base_ref: None,
@@ -829,7 +857,7 @@ impl ManagedSession {
     fn snapshot_of(&self, state: &SessionState) -> SessionSnapshot {
         SessionSnapshot {
             id: self.id.clone(),
-            title: self.title.clone(),
+            title: self.title(),
             adapter_id: self.adapter_id.clone(),
             project_id: self.project_id.clone(),
             model: self.model.clone(),
@@ -1026,6 +1054,10 @@ impl ManagedSession {
         self.snapshot_of(&state)
     }
 
+    fn title(&self) -> String {
+        self.title.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     fn update_preferences(
         &self,
         autonomy: Option<AutonomyLevel>,
@@ -1043,7 +1075,8 @@ impl ManagedSession {
     }
 }
 
-/// 타임라인 한 줄 요약 (Java 버전과 같은 문구).
+/// 타임라인 한 줄 요약. 화면은 왼쪽에 사건 이름(`도구 실행`, `확인 필요` …)을 따로 붙이니 여기서는 되풀이하지 않는다.
+/// 사이드바·작업 카드는 이 글만 보여 주므로 도구 이름은 남긴다 (`Bash · git status`).
 fn log_entry(event: &AgentEvent) -> SessionLogEntry {
     let (summary, is_error) = match event {
         AgentEvent::TurnStarted { turn_index, .. } => (format!("턴 #{turn_index} 시작"), false),
@@ -1059,26 +1092,17 @@ fn log_entry(event: &AgentEvent) -> SessionLogEntry {
             tool_name,
             arguments,
             ..
-        } => (
-            format!("도구 요청: {tool_name} {}", format_args(arguments)),
-            false,
-        ),
+        } => (tool_line(tool_name, &format_args(arguments), 0), false),
         AgentEvent::ToolBlocked {
             tool_name, reason, ..
-        } => (format!("보안 훅 차단 ({tool_name}): {reason}"), true),
+        } => (format!("{tool_name} 막힘{TOOL_SEP}{reason}"), true),
         AgentEvent::ToolExecuted {
             tool_name,
             duration_ms,
             output,
             is_error,
             ..
-        } => (
-            format!(
-                "도구 실행 ({tool_name}, {duration_ms}ms): {}",
-                abbreviate(output, 140)
-            ),
-            *is_error,
-        ),
+        } => (tool_line(tool_name, output, *duration_ms), *is_error),
         AgentEvent::ToolDeferred {
             tool_name,
             detail,
@@ -1086,9 +1110,9 @@ fn log_entry(event: &AgentEvent) -> SessionLogEntry {
             ..
         } => (
             format!(
-                "미룬 명령 ({tool_name}): {} — {}",
+                "{tool_name}{TOOL_SEP}{} — {}",
                 abbreviate(detail, 140),
-                abbreviate(reason, 140)
+                abbreviate(deferred_reason(reason), 140)
             ),
             false,
         ),
@@ -1096,19 +1120,19 @@ fn log_entry(event: &AgentEvent) -> SessionLogEntry {
             attempt_count,
             reason,
             ..
-        } => (format!("확인 필요 ({attempt_count}회): {reason}"), true),
+        } => match attempt_count {
+            0 | 1 => (reason.clone(), true),
+            n => (format!("{reason} ({n}번째)"), true),
+        },
         AgentEvent::TurnCompleted {
             turn_count,
             final_message,
             ..
         } => (
-            format!(
-                "완료 (총 {turn_count}턴): {}",
-                abbreviate(final_message, 140)
-            ),
+            format!("{turn_count}턴{TOOL_SEP}{}", abbreviate(final_message, 140)),
             false,
         ),
-        AgentEvent::TurnFailed { reason, .. } => (format!("실패: {reason}"), true),
+        AgentEvent::TurnFailed { reason, .. } => (reason.clone(), true),
         // `on_event`가 기록 없이 따로 다룬다 (여기 오지 않는다).
         AgentEvent::TranscriptRead { transcript, .. } => {
             (format!("대화 기록 읽음: {transcript}"), false)
@@ -1120,4 +1144,31 @@ fn log_entry(event: &AgentEvent) -> SessionLogEntry {
         is_error,
         timestamp: event.timestamp(),
     }
+}
+
+/// 도구 한 줄: `도구 · 내용`, 잘 안 됐으면 `도구 실패 · 사유 · 내용`. 실행 시간은 잰 것(0보다 큼)만 뒤에 붙인다
+/// (CLI hook은 시간을 몰라 늘 0).
+fn tool_line(tool: &str, output: &str, duration_ms: u64) -> String {
+    let output = abbreviate(output, 140);
+    let status = TOOL_STATUSES
+        .iter()
+        .filter(|s| output == **s || output.starts_with(&format!("{s}{TOOL_SEP}")))
+        .max_by_key(|s| s.len());
+    let mut line = match status {
+        Some(_) => format!("{tool} {output}"),
+        None if output.is_empty() => tool.to_string(),
+        None => format!("{tool}{TOOL_SEP}{output}"),
+    };
+    if duration_ms > 0 {
+        line.push_str(&format!("{TOOL_SEP}{duration_ms}ms"));
+    }
+    line
+}
+
+/// 미룬 이유에서 기록 줄에 필요 없는 앞머리를 뗀다 (`FIT 안전장치: 사람 확인이 필요한 명령입니다 — `).
+fn deferred_reason(reason: &str) -> &str {
+    let reason = reason.strip_prefix("FIT 안전장치: ").unwrap_or(reason);
+    reason
+        .strip_prefix("사람 확인이 필요한 명령입니다 — ")
+        .unwrap_or(reason)
 }

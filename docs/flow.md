@@ -188,21 +188,32 @@ sequenceDiagram
   |---|---|
   | `UserPromptSubmit` | 작업 중 (턴 #n 시작) |
   | `PostToolUse` | 작업 중 (도구 실행 기록) |
-  | `PostToolUseFailure` | 작업 중 (실패한 도구 기록 "명령 — 실패: Exit code 1", 끊었으면 "— 중단됨") — 도구가 실패하면 `PostToolUse` 대신 이것만 온다 |
+  | `PostToolUseFailure` | 작업 중 (실패한 도구 기록 "실패 · Exit code 1 · 명령", 끊었으면 "중단됨 · 명령") — 도구가 실패하면 `PostToolUse` 대신 이것만 온다 |
   | `PreToolUse`(AskUserQuestion) | 확인 필요 ("질문: …") |
-  | `PermissionRequest` (질문 도구 제외) | 확인 필요 ("승인 대기: 도구 명령") |
+  | `PermissionRequest` (질문 도구 제외) | 확인 필요 ("Bash 허락 대기 · 명령") |
   | `Notification`(MCP 입력 요청) | 확인 필요 |
   | `Stop` | 안 읽음 (마지막 답변을 결과로, 기록에 써질 때까지 최대 3초 대기) |
   | `StopFailure` | 확인 필요 ("응답 중 오류") |
 
   - 승인 요청·질문은 **어떤 도구 호출을 기다리는지**(`waiting_tool`)를 같이 알린다. 확인 필요인 동안 다른 호출이 끝났다는 소식(같이 돌던 Glob, 이름만 같은 다른 Bash 명령 등)은 확인 필요를 덮지 않고, 기다리던 그 호출이 끝나야(사람이 허락 — 성공이든 실패든) `작업 중`으로 돌아간다 (`state_machine::transition_while_waiting`). 뒤따르는 `Notification`(호출 모름)은 기다리는 호출을 지우지 않는다. 기다리는 호출을 모르는 확인 필요(오류 등)는 예전처럼 다음 도구 소식에 `작업 중`.
   - 호출은 **도구 이름 + 입력값**으로 맞춘다(`hooks::tool_call_key`, 입력의 키 순서는 따지지 않음). 허락 요청(`PermissionRequest`)에는 호출 ID(`tool_use_id`)가 없기 때문이다(claude 2.1.348 실제 확인). 같은 입력의 같은 도구를 동시에 두 번 부르면 구분하지 못한다. 선택지 질문(`AskUserQuestion`)은 한 번에 하나뿐이고 답한 뒤 입력이 달라질 수 있어 이름만 맞춘다.
+- **세션 기록 한 줄** (`logs[].summary`, 사용자 결정 4-1, 2026-12-17): 화면이 왼쪽에 사건 이름(`도구 실행`·`확인 필요`·`미룬 명령`·`끝남` …)을 따로 붙이므로 글에서는 되풀이하지 않는다. 사이드바·작업 카드는 이 글만 보여 주므로 도구 이름은 남긴다.
+  - | 사건 | 글 |
+    |---|---|
+    | 도구 실행 | `Read · src/calc.js`, `WebSearch · 검색어`, `Grep · divide (src)`, 입력이 없으면 `TodoWrite` |
+    | 도구 실패·끊음·테스트 실패 | `Bash 실패 · Exit code 1 · 명령`, `Bash 중단됨 · 명령`, `Bash 테스트 실패 · 명령`, `Bash 테스트 결과 모름 · 명령` (사유가 앞이라 긴 명령이 잘려도 남는다) |
+    | 안전장치가 막음 | `Read 막힘 · 비밀 파일(.env)은 …` (`FIT 안전장치: ` 앞머리는 뗌) |
+    | 확인 필요 | `Bash 허락 대기 · 명령`, `질문: …` — 두 번째부터 `(3번째)` |
+    | 미룬 명령 | `Bash · 명령 — 자동 허락 목록에 없는 명령: node calc.js` (미룬 명령 목록 `deferred`의 이유는 원문 그대로) |
+    | 끝남 | `2턴 · 마지막 답 앞부분` |
+  - 경로는 hook의 `cwd`(세션 폴더) 안이면 상대 경로, 밖이면 그대로. 실행 시간은 잰 것만 뒤에 `· 7ms`(CLI hook은 시간을 몰라 늘 0이라 안 붙음). 도구 사건의 `output`이 `실패 · …`처럼 상태(`harness::event::TOOL_STATUSES`)로 시작하면 도구 이름 바로 뒤에 붙인다.
+  - 이미 저장된 옛 기록은 옛 글 그대로다.
 - 턴 도중 사람이 끊으면(Esc, 허락 창에서 거절) claude·agy는 응답 끝 hook을 부르지 않는다. 그래서 턴이 열린 동안(`UserPromptSubmit` ~ `Stop`) hook의 대화 기록 파일(`transcript_path`, agy는 `transcriptPath`)에 새로 붙는 줄을 1초마다 읽고, 끊었다는 줄이 나오면 그 턴을 `안 읽음`으로 끝낸다(결과 글 "답하는 중에 멈췄어요 (Esc)…" / "도구를 쓰려다 멈췄어요 (거절 또는 Esc)…", `HookRegistry::check_interrupts`).
   - claude: 사람 메시지 `[Request interrupted by user]` · `[Request interrupted by user for tool use]`
   - agy: 단계의 `"status": "CANCELED"`, 거절한 도구 단계의 `ERROR`(`user denied permission`)
   - 대화 기록에 안 남는 것: claude에서 답을 쓰기 전(생각하는 중)이나 프롬프트 hook이 도는 중에 Esc — claude가 hook도 기록도 남기지 않고 프롬프트를 입력칸에 되돌린다(1분이 지나도 `idle_prompt` 알림도 안 옴, 실제 확인).
-- **테스트 결과** (세션의 `tests`, 사용자 결정: FIT가 따로 돌리지 않고 **에이전트가 돌린 것을 기록**): 도구 끝 hook의 Bash 명령이 테스트 명령(`guard::test_command` — `cargo test`·`npm test`·`npm run test:*`·`pytest`·`python -m pytest/unittest`·`go test`·`dotnet test`·`mvn test/verify`·`gradle test/check`·`jest`·`vitest`·`mocha`)이면 결과를 도구 이벤트(`ToolExecuted::test`)에 담는다.
-  - 판단 순서: ① 출력(claude `tool_response.stdout/stderr`, agy `result`, 실패면 `error`)에 실패 표시(`FAILED`, 줄 앞 `FAIL`, `1 failed`, `2 failing`, `Failed!`, `BUILD FAILURE`, `could not compile`, `ℹ fail 1`, `not ok 1`)가 보이면 **실패** ② 종료 코드가 테스트 것이면(테스트가 마지막이거나 뒤에 `&&`만) 그대로 ③ 뒤의 `|`·`;`·`||`가 종료 코드를 가리면 출력에 통과 표시(`test result: ok`, `5 passed`, 줄 앞 `ok`, `ℹ pass 1`, `Passed!`, `BUILD SUCCESS` …)가 있을 때만 **통과**, 없으면 **모름**(`passed: null`, 기록 "— 테스트 결과 모름"). 사람이 끊은 테스트(`is_interrupt`)는 안 돌린 것으로 친다.
+- **테스트 결과** (세션의 `tests`, 사용자 결정: FIT가 따로 돌리지 않고 **에이전트가 돌린 것을 기록**): 도구 끝 hook의 Bash 명령이 테스트 명령(`guard::test_command` — `cargo test`·`npm test`·`npm run test:*`·`pytest`·`python -m pytest/unittest`·`go test`·`dotnet test`·`mvn test/verify`·`gradle test/check`·`jest`·`vitest`·`mocha`·`node --test`(스크립트 이름 앞에 `--test`)·`deno test`)이면 결과를 도구 이벤트(`ToolExecuted::test`)에 담는다.
+  - 판단 순서: ① 출력(claude `tool_response.stdout/stderr`, agy `result`, 실패면 `error`)에 실패 표시(`FAILED`, 줄 앞 `FAIL`, `1 failed`, `2 failing`, `Failed!`, `BUILD FAILURE`, `could not compile`, `ℹ fail 1`, `not ok 1`)가 보이면 **실패** ② 종료 코드가 테스트 것이면(테스트가 마지막이거나 뒤에 `&&`만) 그대로 ③ 뒤의 `|`·`;`·`||`가 종료 코드를 가리면 출력에 통과 표시(`test result: ok`, `5 passed`, 줄 앞 `ok`, `ℹ pass 1`, `Passed!`, `BUILD SUCCESS` …)가 있을 때만 **통과**, 없으면 **모름**(`passed: null`, 기록 "테스트 결과 모름 · 명령"). 예: `node --test 2>&1; echo "EXIT=$?"` → 출력의 `ℹ pass 4`로 통과 (2026-12-17 도그푸딩에서 `node --test`를 못 알아봐 "테스트 안 돌림"으로 보였던 것). 사람이 끊은 테스트(`is_interrupt`)는 안 돌린 것으로 친다.
   - 세션 `tests` = `{ last: { command, passed: true|false|null, at } | null, runs, editedAfter }`. 테스트가 오면 `last`를 바꾸고 `editedAfter = false`, 그 뒤 파일 도구(`Write`·`Edit`·`MultiEdit`·`NotebookEdit`·`apply_patch`, agy 파일 도구는 `Write`로 옴)가 성공하면 `editedAfter = true`. 세션 기록 파일에도 남는다.
   - 화면: `last` 없음 + `editedAfter` → "테스트 안 돌림", `last`가 있으면 통과·실패·모름, `editedAfter`면 "테스트 뒤에 또 고침". 파일을 안 고친 세션(질문·답만)은 아무것도 안 보인다.
   - 한계: Bash로 파일을 고친 것(`sed -i`, `cat > f`)은 "또 고침"으로 안 센다. 사람이 터미널에서 직접 돌린 테스트는 모른다.
@@ -237,6 +248,7 @@ sequenceDiagram
 - 터미널 출력도 `%LOCALAPPDATA%\FIT\terminals\<세션ID>.log`에 함께 남긴다(최근 1~2MB, `TerminalRegistry::set_record_dir`). 다시 켠 뒤 그 세션의 `/ws/terminals/{id}`를 열면 남겨 둔 화면을 보내고 바로 `{"type":"exit","code":null,"saved":true}`를 보낸다(입력은 받지 않음). 이어 가기로 새 터미널을 띄우면 새로 쓴다. 목록에서 빼면 지우고, 켤 때 목록에 없는 세션의 파일(터미널 출력·고정한 바뀐 것)은 지운다.
 - 이어 가기 (`POST /api/sessions/{id}/resume`): 실행이 끝났고 작업 폴더가 남아 있을 때만. 끝난 옛 터미널을 보관소에서 내린 뒤 같은 작업 폴더에서 `claude --continue [--model]` / `codex resume --last [-m]`(+ hook 옵션)을 띄운다. 작업 폴더가 세션마다 따로라 그 폴더의 가장 최근 대화가 곧 이 세션의 대화다. 기록은 이어 붙인다(`Resumed`).
 - 목록에서 빼기 (`DELETE /api/sessions/{id}`): 실행이 끝난 세션만. 저장 파일을 지우고 `/ws/sessions`로 `{"removedId": …}`를 알린다. 작업 폴더·브랜치는 남는다.
+- 이름 바꾸기 (`PATCH /api/sessions/{id}` `{"title": "…"}`, 사용자 결정 5-1, 2026-12-17): 앞뒤 공백을 떼고 줄바꿈·겹친 공백은 한 칸으로. 비었으면 400, 36자(맡긴 일로 지은 새 세션 제목 상한 `MAX_TITLE_CHARS`)를 넘으면 400, 없는 세션 404, 다른 출처 403. 돌고 있는 세션도 된다. 바뀐 세션 스냅샷을 돌려주고 `/ws/sessions`로 알리며 저장한다. 오케스트레이션 세션(`[리더] …`)도 바꿀 수 있다(흐름은 세션 ID로 잇는다). 프로젝트 기록에 이미 남은 옛 이름은 그대로.
 
 **지시 되돌리기** (`control::rollback`, [ADR-0005](adr/0005-turn-rollback.md), claude·agy·codex 공통)
 - 지점 남기기: 프롬프트 hook(`UserPromptSubmit`, agy는 첫 모델 호출 전 `PreInvocation`을 이 이름으로 바꿔 받음)이 오면, FIT가 hook에 응답하기 **전에** 세션 폴더(`workspacePath`)를 git tree로 찍는다. CLI는 hook이 끝나야 일을 시작하므로 일하기 전 모습이다.
@@ -256,7 +268,7 @@ sequenceDiagram
 **프로젝트 기록** (`control::journal`, [ADR-0006](adr/0006-learning-journal.md), "배우기" — 사용자 결정: 기록하고 화면에만, 에이전트에게는 안 넣음)
 - 프로젝트가 있는 세션에서 다음 일이 있으면 그 프로젝트 기록에 한 줄씩 남긴다(`<FIT 데이터>\journal\<프로젝트ID>.json`, 최근 200개):
   - `BLOCKED` 안전장치가 막음 → 막은 이유
-  - `STOPPED` 사람이 멈춘 턴 → "Esc로 멈췄어요" / "답하는 중에 멈췄어요 (Esc)" / "도구를 쓰려다 멈췄어요 (거절 또는 Esc)", 허락 창에서 멈췄으면 뒤에 "— 승인 대기: …"(무엇을 거절했는지)
+  - `STOPPED` 사람이 멈춘 턴 → "Esc로 멈췄어요" / "답하는 중에 멈췄어요 (Esc)" / "도구를 쓰려다 멈췄어요 (거절 또는 Esc)", 허락 창에서 멈췄으면 뒤에 "— Bash 허락 대기 · …"(무엇을 거절했는지)
   - `FAILED` 세션이 실패로 끝남 → 실패 이유
   - `ROLLED_BACK` 사람이 지시를 되돌림 → "1번째 지시(\"…\") 전으로 되돌림 — 파일 N개 …"
 - `GET /api/projects/{id}/journal` → `{ entries: [{ at, kind, summary, sessionId, sessionTitle }] (최근 것부터), often: [{ kind, summary, count, lastAt }] }`. `often`은 같은 종류·같은 글이 2번 이상인 것, 많은 순 5개. 없는 프로젝트는 404. 프로젝트를 목록에서 빼면 기록도 지운다.
@@ -271,7 +283,8 @@ sequenceDiagram
 **안전장치** (`control::guard`, `fit.exe guard [--codex] [--no-wait] <작업 폴더> <hook 주소> <토큰>`)
 - claude 설정의 PreToolUse hook(도구: `Write|Edit|MultiEdit|NotebookEdit|Read|Bash|Glob|Grep`)으로 실행된다. FIT 서버를 거치지 않고 규칙 코드가 바로 판단한다 (LLM 판단 아님).
 - 규칙: ① 작업 폴더 밖 파일 수정 금지(`~/.claude`·세션 임시 폴더·시스템 임시 폴더 허용, 읽기는 허용) ② 비밀 파일(`.env`·`.env.*`(`.env.example` 등 제외)·`*.pem`·`*.key`·`id_rsa*`·`id_ed25519*`·`credentials.json`·`.netrc`) 읽기·수정·Bash 명령 금지 ③ `main`/`master`로 직접 push·강제 push 금지.
-- 막을 때: stdout에 `permissionDecision: deny` JSON(이유 포함) → claude는 도구를 실행하지 않고 이유를 읽는다. 동시에 FIT에 `FitGuardBlocked`를 보내 세션 기록에 `차단됨 — 이유`(오류 표시)로 남는다. 통과면 아무것도 쓰지 않는다.
+- 막을 때: stdout에 `permissionDecision: deny` JSON(이유 포함) → claude는 도구를 실행하지 않고 이유를 읽는다. 동시에 FIT에 `FitGuardBlocked`를 보내 세션 기록에 `막힘 · 이유`(오류 표시)로 남는다.
+- 자동 허락한 Bash 명령은 `permissionDecision: allow`(`ALLOW_REASON`)로 답한다(사용자 결정 3-1, 2026-12-17) — claude 자기 권한 모드(`default` 등)가 다시 묻지 않게, 그리고 사람을 기다리지 않는 세션에서 그 물음이 미룬 명령이 되지 않게. Bash가 아닌 도구(파일 도구)는 지금처럼 아무것도 쓰지 않아 claude 설정대로다. codex(`--codex`)는 이번 범위 밖이라 자동 허락이어도 아무것도 쓰지 않는다. agy는 원래 허락(`allow`)으로 답하고 있었다.
 - **되풀이 막힘** (`HookRegistry::deliver`, [ADR-0006](adr/0006-learning-journal.md)): 한 지시(프롬프트 하나) 안에서 안전장치가 **3번** 막으면(`REPEATED_BLOCK_LIMIT`, 규칙은 달라도 셈) `확인 필요`로 올린다 — "이번 지시에서 안전장치가 3번 막았어요 — 막힌 일을 되풀이하는 것 같아요. 터미널에서 방향을 알려 주세요 (마지막: 이유)". 4번째부터는 막을 때마다 이유를 새로 바꾼다. 에이전트에게는 아무것도 넣지 않는다(사람이 방향을 잡는다).
   - 기다리는 것을 `fit:repeated-block`(`REPEATED_BLOCK_WAIT`)으로 두어, 에이전트가 계속 다른 도구를 써도 `작업 중`으로 덮이지 않는다. 사람이 다음 지시를 보내면(`작업 중`, 수를 0부터 다시 셈) 또는 턴이 끝나면(`안 읽음`) 풀린다.
   - 한계: 이 `확인 필요` 동안 생각 중에 Esc를 누르면(claude가 아무것도 안 남기는 경우) 다음 지시를 보낼 때까지 `확인 필요`로 남는다 — Esc 키로 턴을 끝내는 건 `작업 중`일 때만이라서.
@@ -281,11 +294,21 @@ sequenceDiagram
   - 실제 확인(2026-12-16): claude haiku `echo hi > ~/…` → `차단됨`, agy `Set-Content -Path ~/… -Value hi` → `차단됨`, 둘 다 파일 안 생김.
 - 자동 허락에서 파일을 만들지 않는 내보내기는 먼저 지우고 본다 (`strip_harmless_redirects`, 사용자 결정 1-1, 2026-12-16): `2>&1`·`>&2`·`>&-` 같은 출력 잇기와 `/dev/null`로 버리기(`>`·`>>`·`2>`·`&>`, 따옴표로 감싸도 같음). `nul`·`$null`·`/dev/null.txt`처럼 다른 것은 그대로 내보내기다(사람 확인이거나, 폴더 밖이면 막음).
 - `cd`·`Set-Location`·`pushd`는 `..` 없는 상대 경로이거나, **작업 폴더 안**으로 가는 절대 경로(`cd "<작업 폴더>\src"`, Git Bash `/c/…`도)면 자동 허락이다 (`classify_command_in`, 1-1). 작업 폴더 밖 `cd`는 사람 확인.
+- **자동 허락 목록 보강** (사용자 결정 1-1, 2026-12-17, fit-sandbox 도그푸딩에서 실제로 묻던 것): 테스트 `node --test`·`deno test`, 알려진 도구(`node`·`npm`·`python`·`go`·`java`·`git` …)의 버전 확인(`-v`·`-V`·`--version`·`-version`·`version` 하나만 — `npm version patch`는 아님), `find`(`-delete`·`-exec`·`-execdir`·`-ok`·`-okdir`·`-fprint*`·`-fls`가 없을 때), `mkdir`(만드는 곳이 모두 작업 폴더 안일 때 — `cd`와 같은 기준), 읽기 `file`·`du`·`realpath`·`basename`·`dirname`·`jq`·`printf`, 셸 문법에 쓰는 `true`·`false`·`test`·`[`·`read`.
+  - 셸 문법(`for … in …; do …; done`, `while`·`until`·`if … then … else … fi`)은 낱말을 떼고 안의 명령만 본다(`without_shell_keyword`) — 안의 명령이 모두 자동 허락이어야 한다. 목록에 `$(…)`가 있으면 앞 단계에서 이미 사람 확인.
+  - 그대로 사람 확인: `node 파일.js`·`node -e`·`python -c`(코드 실행), `rm`·`mv`·`cp`, 설치, `>` 내보내기, `$(…)`.
+  - 사람 확인 이유는 걸린 토막을 알려 준다: "자동 허락 목록에 없는 명령: node calc.js". 도그푸딩에서 "echo가 걸린다"고 보였던 건 같은 줄의 `(node -v; npm -v)` 때문이었다.
+- **프로젝트에서 허락한 명령** ([ADR-0011](adr/0011-project-allow-commands.md), 사용자 결정 2-1, 2026-12-17): 프로젝트마다 사람이 적은 명령 앞부분(`node`, `npm run dev`, `python scripts/check.py`)을 자동 허락한다. 명령 토막의 앞 단어부터 차례로 같으면 맞는다(첫 단어는 프로그램 이름으로 — `node` = `node.exe` = `C:/tools/node/node`). 단일 세션·작업자·검토 담당 모두(작업자는 미룬 명령으로 빠지지 않는다), ACP 어댑터도.
+  - 저장: `<FIT 데이터>\projects.json`의 프로젝트 항목 `allowCommands` (저장소 안이 아니라 에이전트가 스스로 늘릴 수 없다 — 규칙 ①이 FIT 데이터 폴더 쓰기를 막는다). 안전장치(`fit guard`·`agy-hook`)가 **명령마다** 작업 폴더로 프로젝트를 찾아(`projects::allowed_commands` → `project_of_folder`) 읽으므로 돌고 있는 세션에도 다음 명령부터 바로 적용된다. 손으로 고친 파일의 잘못된 줄은 쓰지 않는다.
+  - 받는 모양(`guard::check_allow_rule`): 명령 하나의 앞부분만 — `;` `|` `&` `<` `>` `$` 백틱 괄호는 400. 셸·대신 돌리는 프로그램(`bash`·`sh`·`cmd`·`powershell`·`pwsh`·`sudo`·`env`·`xargs`·`eval`·`exec`·`time`·`nohup` …)으로 시작하면 400(그 안에서 무엇이든 돌게 되니까). 50개·한 줄 200자까지, 공백 정리·겹침 빼기.
+  - 먼저 보는 것: 규칙 ①~③(폴더 밖 쓰기·비밀 파일·main push는 허락 명령이어도 막음), `>` 내보내기·`$(…)` 끼워 넣기(사람 확인). 이은 명령은 토막마다 자동 허락이어야 한다(`node a.js && rm -rf x`는 사람 확인).
+  - API: `GET /api/projects/{id}/permissions` → `{ allowCommands: [...] }`, `PUT` 같은 모양으로 통째로 바꿈(정리한 목록을 돌려줌, 잘못이면 400과 이유, 없는 프로젝트 404, 다른 출처 403). `/api/projects` 목록의 프로젝트에도 `allowCommands`가 실린다.
+  - 한계: 허락한 프로그램이 실행하는 스크립트 안은 안 본다(`node x.js`가 FIT 데이터 폴더를 고쳐도 모름 — 그런 프로그램을 허락하는 건 사람의 선택). 세션별 허락·권한 모드는 없다.
 - **사람을 기다리지 않는 세션** (`--no-wait`, 오케스트레이션 작업자·검토 담당, [ADR-0009](adr/0009-orchestration-dag.md) 결정 4, 5-3): 사람 확인이 필요한 명령을 `ask` 대신 `deny`로 돌려보낸다 — "{이유} — 오케스트레이션 작업자는 사람을 기다리지 않아서 FIT가 실행하지 않았어요. 이 명령 없이 할 수 있는 방법으로 계속하고, 꼭 필요하면 마지막 답에 그 명령과 이유를 적으세요 (사람이 합치기 전에 봐요)." (`no_wait_reply`).
   - claude는 선택지 질문(`AskUserQuestion`)도 안전장치가 받아 "가장 그럴듯한 쪽으로 정해서 계속하고, 무엇을 정했는지 마지막 답에 적으세요"로 거절하고(`NO_WAIT_QUESTION`), claude 스스로의 허락 요청(`PermissionRequest`)도 `{"decision":{"behavior":"deny","message":…}}`로 거절한다. 이때 `PermissionRequest`는 `fit hook`으로 가지 않아 `확인 필요`가 되지 않는다.
   - codex는 사람 확인 명령만 같은 안내로 거절한다(codex 스스로의 허락 요청은 그대로 `확인 필요`). agy는 환경값 `FIT_NO_WAIT=1`(6-4절).
-  - 돌려보낸 것은 FIT에 `FitGuardDeferred`로 알린다 → `ToolDeferred` 이벤트 → 세션 `deferred[{tool, detail, reason, at}]`(50개까지, 명령은 줄을 ` ⏎ `로 이어 400자까지, 질문은 질문 글) + 기록 "미룬 명령 (Bash): 명령 — 이유"(오류 아님). 상태는 `작업 중` 그대로, 되풀이 막힘으로 세지 않는다. 막는 규칙 ①~③은 똑같이 막는다(`차단됨`).
-  - 한계: claude는 안전장치가 통과시킨 도구도 claude 자체 허락 모드에 따라 다시 물을 수 있다. 작업자에서는 그 물음도 거절되므로 허락 모드가 `default`면 파일 쓰기까지 미룬 명령이 될 수 있다(`auto`면 대부분 묻지 않는다). FIT가 대신 허락하지는 않는다.
+  - 돌려보낸 것은 FIT에 `FitGuardDeferred`로 알린다 → `ToolDeferred` 이벤트 → 세션 `deferred[{tool, detail, reason, at}]`(50개까지, 명령은 줄을 ` ⏎ `로 이어 400자까지, 질문은 질문 글) + 기록 "Bash · 명령 — 이유"(오류 아님). 상태는 `작업 중` 그대로, 되풀이 막힘으로 세지 않는다. 막는 규칙 ①~③은 똑같이 막는다(`막힘`).
+  - 한계: 자동 허락한 Bash 명령은 claude에 허락으로 답하지만(3-1), 파일 도구는 claude 자체 허락 모드에 따라 다시 물을 수 있다. 작업자에서는 그 물음도 거절되므로 허락 모드가 `default`면 파일 쓰기가 미룬 명령이 될 수 있다(`auto`면 대부분 묻지 않는다).
 - 자동 허락(사람 확인 없이 통과)에는 읽기·테스트·빌드 말고 `fit memory read|search|propose`(6-7절)도 있다. 명령의 실행 파일이 **지금 도는 `fit.exe`와 같은 경로**일 때만이다 — 에이전트가 만든 `fit.bat`나 PATH의 다른 `fit`은 사람 확인. PowerShell의 `& "…\fit.exe" memory read …`도 같다.
 - 한계: 경로는 글자로만 푼다 — 모르는 변수(`$OUT`)·스크립트(`python x.py`)·다운로드(`curl -o`)가 쓰는 파일은 못 본다(그런 명령은 자동 허락이 아니라 사람 확인으로 간다). 입력이 깨졌으면 막지 않는다.
 - hook이 꺼지는 때: FIT 서버 주소는 서버가 요청을 받기 **전에** 정해져(`main.rs prepare` → `set_base_url`) 주소를 모르는 채 세션이 시작될 틈은 없다. 세션의 CLI는 FIT와 함께 꺼지고(`KILL_ON_JOB_CLOSE`) 실행 중인 `fit.exe`는 잠겨 덮어쓸 수 없어, "FIT를 다시 빌드하는 동안 hook이 실패"하는 때도 없다.
@@ -405,7 +428,7 @@ agy hook (모두 `fit.exe agy-hook <작업 폴더> <주소> <토큰>`, stdin = a
    initialize → session/new {cwd: worktree} → session/set_config_option (model, thought_level)
    session/prompt ─▶ (에이전트) session/update: 답 조각·도구 사용 ─▶ 세션 기록
                   └▶ (에이전트) session/request_permission ─▶ FIT 안전장치가 답
-                        명령: guard::classify_command → 자동 허락 / 막음 / 사람 확인(확인 필요로 멈춤 → /permission)
+                        명령: guard::classify_command_in(작업 폴더, 프로젝트 허락 명령) → 자동 허락 / 막음 / 사람 확인(확인 필요로 멈춤 → /permission)
                         파일: 작업 폴더 밖·비밀 파일이면 막음
    응답 stopReason=end_turn ─▶ TurnCompleted(안 읽음). 프로세스는 살아 있음 → /message로 다음 턴
 취소 ─▶ session/cancel + 프로세스(하위 포함) 종료
@@ -533,13 +556,13 @@ src/
     worktree.rs           세션별 Git Worktree (6-1절)
     worktree_service.rs   작업 폴더 목록·남기기·버리기·자동 정리 (6-1절)
     hooks.rs              CLI hook으로 터미널 세션 상태 읽기, 대화 기록에서 토큰·마지막 활동 세기 (6-2절)
-    guard.rs              안전장치: 도구 쓰기 직전 규칙 검사, 자동 허락·막음·사람 확인 나누기, 기다리지 않는 세션의 돌려보내기 글 (6-2절)
+    guard.rs              안전장치: 도구 쓰기 직전 규칙 검사, 자동 허락·막음·사람 확인 나누기, 프로젝트 허락 명령 검사·맞추기, 기다리지 않는 세션의 돌려보내기 글 (6-2절)
     rollback.rs           지시 되돌리기: 지시마다 폴더 모습을 git tree로 찍고 파일만 되돌림 (6-2절)
     journal.rs            프로젝트 기록: 막힘·멈춤·실패·되돌리기를 프로젝트마다 모음 (6-2절)
     memory.rs             기억 카드(마크다운 파일)·에이전트 제안·세션 시작 때 넣는 글·`fit memory` 명령 (6-7절)
     search.rs             통합 검색: SQLite FTS5 trigram + BM25, 메모리 색인을 원본과 맞춤 (6-7절)
     flow.rs               멀티 에이전트 흐름: 계획→검토→Gate 1→작업자(앞 작업 기다리기, 끝나는 대로 합치기, 멈춘 작업만 다시·빼기, 사람을 기다리지 않고 미룬 명령 모으기, 멈추면 리더 조언, 작업 뒤 복기)→검토→Gate 2 (6-3절)
-    projects.rs           프로젝트(세션을 띄울 저장소) 목록 (6-1절)
+    projects.rs           프로젝트(세션을 띄울 저장소) 목록, 프로젝트별 허락 명령 저장·찾기 (6-1절, 6-2절)
     terminal.rs           PTY 터미널 · 터미널 보관소 (6-2절)
     adapter/terminal.rs   터미널 세션 어댑터 (claude-terminal)
 ui/index.html             웹 관제실 화면 (바이너리에 내장)

@@ -671,3 +671,24 @@ async fn 서버는_켤_때_저장된_세션을_불러오고_이어_가기와_목
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+#[test]
+fn 바꾼_세션_이름은_저장되어_다시_켜도_남는다() {
+    let dir = TempDir::new().unwrap();
+    let store = SessionStore::new(dir.path().join("sessions"));
+    let manager = manager_with_store(RecordingAdapter::new(false), &store);
+    let started = start(&manager, "rec");
+    wait_finished(&manager, &started.id);
+    let renamed = manager.rename_session(&started.id, "곱하기 작업").unwrap();
+    assert_eq!(renamed.title, "곱하기 작업");
+    wait_saved(&dir.path().join("sessions"), &started.id, |s| {
+        s.title == "곱하기 작업"
+    });
+
+    let again = SessionStore::new(dir.path().join("sessions"));
+    let manager2 = manager_with_store(RecordingAdapter::new(false), &again);
+    assert_eq!(
+        manager2.get_session(&started.id).unwrap().title,
+        "곱하기 작업"
+    );
+}

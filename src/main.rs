@@ -199,11 +199,12 @@ fn run_agy_hook(args: &[String]) {
             serde_json::json!({ "decision": decision, "reason": reason })
         );
     };
-    match fit::control::guard::decide(&claude, std::path::Path::new(&worktree)) {
+    let worktree_path = std::path::Path::new(&worktree);
+    match fit::control::guard::decide(&claude, worktree_path, &project_allow_rules(worktree_path)) {
         // agy 터미널 sandbox는 localhost를 막아 `fit memory propose`가 FIT에 닿지 못한다
         // (`BypassSandbox`는 agy가 사람에게 따로 물어서 쓰지 않는다). sandbox 밖인 이 hook이 제안을 대신 보내고,
         // 명령은 그 결과만 보여 주는 `fit memory propose --reply …`로 바꾼다 (agy hook의 `overwrite`).
-        GuardDecision::Pass => match claude["tool_input"]["command"]
+        GuardDecision::Pass | GuardDecision::Allow => match claude["tool_input"]["command"]
             .as_str()
             .and_then(|c| fit::control::guard::fit_memory_propose_args(c).map(|a| (c, a)))
             .filter(|(_, args)| args.first().map(String::as_str) != Some("--reply"))
@@ -243,6 +244,14 @@ fn run_agy_hook(args: &[String]) {
             forward(&claude);
         }
     }
+}
+
+/// 작업 폴더가 속한 프로젝트에서 사람이 허락한 명령 (`<FIT 데이터>\projects.json`, ADR-0011).
+/// hook은 명령마다 새로 읽어서, 사람이 목록을 바꾸면 돌고 있는 세션에도 바로 적용된다.
+fn project_allow_rules(worktree: &std::path::Path) -> Vec<String> {
+    fit::control::config::fit_data_dir()
+        .map(|data| fit::control::projects::allowed_commands(&data, worktree))
+        .unwrap_or_default()
 }
 
 /// `fit memory …`: 프로젝트 기억 카드 읽기·제안 ([`fit::control::memory::memory_command`]).
@@ -286,7 +295,7 @@ fn fit_exe_path() -> PathBuf {
 /// - `--no-wait`(사람을 기다리지 않는 세션): 사람 확인 명령·선택지 질문·claude의 허락 요청을 돌려보내고
 ///   FIT에 "미룬 명령"으로 알린다 (되풀이 막힘으로 세지 않는다).
 fn run_guard(args: &[String]) {
-    use fit::control::guard::{GuardDecision, NO_WAIT_QUESTION, no_wait_reply};
+    use fit::control::guard::{ALLOW_REASON, GuardDecision, NO_WAIT_QUESTION, no_wait_reply};
     use fit::control::hooks::{GUARD_BLOCKED_EVENT, GUARD_DEFERRED_EVENT, NO_WAIT_FLAG};
     use std::io::Read;
     // codex는 PreToolUse의 "ask"를 받지 않아, 사람 확인이 필요하면 거절하고 사람에게 물어보라고 한다.
@@ -345,9 +354,28 @@ fn run_guard(args: &[String]) {
         );
         return;
     }
-    let (kind, reason) = match fit::control::guard::decide(&payload, std::path::Path::new(worktree))
-    {
+    let worktree = std::path::Path::new(worktree);
+    let (kind, reason) = match fit::control::guard::decide(
+        &payload,
+        worktree,
+        &project_allow_rules(worktree),
+    ) {
         GuardDecision::Pass => return,
+        // codex는 이번 범위 밖: 자기 승인 정책대로 둔다.
+        GuardDecision::Allow if codex => return,
+        // 자동 허락 명령은 claude에도 허락으로 답한다 (claude 자기 권한 모드가 다시 묻거나,
+        // 사람을 기다리지 않는 세션에서 그 물음이 미룬 명령이 되지 않게).
+        GuardDecision::Allow => {
+            let decision = serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "allow",
+                    "permissionDecisionReason": ALLOW_REASON,
+                }
+            });
+            println!("{decision}");
+            return;
+        }
         GuardDecision::Block(reason) => ("deny", reason),
         GuardDecision::Ask(reason) if no_wait => {
             let decision = serde_json::json!({

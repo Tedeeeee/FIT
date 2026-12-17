@@ -84,7 +84,7 @@ fn 승인_요청과_입력_요청은_확인_필요가_된다() {
             waiting_tool,
             ..
         }) => {
-            assert_eq!(reason, "승인 대기: Bash npm install");
+            assert_eq!(reason, "Bash 허락 대기 · npm install");
             assert_eq!(
                 waiting_tool,
                 Some(tool_call_key(
@@ -163,7 +163,7 @@ fn 도구가_실패하면_실패_이유를_담은_오류_도구_이벤트가_된
             ..
         }) => {
             assert_eq!(tool_call_id, "toolu_1");
-            assert_eq!(output, "false — 실패: Exit code 1");
+            assert_eq!(output, "실패 · Exit code 1 · false", "실패 사유를 앞에");
             assert!(is_error);
             assert_eq!(
                 call_key,
@@ -182,9 +182,61 @@ fn 도구가_실패하면_실패_이유를_담은_오류_도구_이벤트가_된
         json!({ "tool_name": "Bash", "tool_input": { "command": "sleep 60" }, "error": "", "is_interrupt": true }),
     );
     match map_hook("s1", &interrupted, 1) {
-        Some(AgentEvent::ToolExecuted { output, .. }) => assert_eq!(output, "sleep 60 — 중단됨"),
+        Some(AgentEvent::ToolExecuted { output, .. }) => assert_eq!(output, "중단됨 · sleep 60"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn 도구_한_줄은_세션_폴더_기준_상대_경로와_검색어를_보인다() {
+    let root = std::env::temp_dir().join("fit-brief").join("sess-1");
+    let cwd = root.to_string_lossy().to_string();
+    let inside = root
+        .join("src")
+        .join("calc.js")
+        .to_string_lossy()
+        .to_string();
+    let outside = std::env::temp_dir()
+        .join("fit-brief")
+        .join("note.md")
+        .to_string_lossy()
+        .to_string();
+    let output = |tool: &str, input: Value| {
+        let payload = hook(
+            "PostToolUse",
+            json!({ "tool_name": tool, "tool_input": input, "cwd": cwd }),
+        );
+        match map_hook("s1", &payload, 1) {
+            Some(AgentEvent::ToolExecuted { output, .. }) => output,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        output("Read", json!({ "file_path": inside })),
+        "src/calc.js"
+    );
+    assert_eq!(
+        output("Write", json!({ "file_path": outside })),
+        outside,
+        "세션 폴더 밖은 그대로"
+    );
+    assert_eq!(
+        output("WebSearch", json!({ "query": "청년 지원 정책 2026" })),
+        "청년 지원 정책 2026"
+    );
+    assert_eq!(
+        output("Glob", json!({ "pattern": "**/*.js", "path": cwd })),
+        "**/*.js",
+        "세션 폴더에서 찾으면 패턴만"
+    );
+    assert_eq!(
+        output(
+            "Grep",
+            json!({ "pattern": "divide", "path": root.join("src").to_string_lossy() })
+        ),
+        "divide (src)"
+    );
+    assert_eq!(output("TodoWrite", json!({ "todos": [] })), "");
 }
 
 fn test_of(payload: &Value) -> (Option<TestRun>, bool, String) {
@@ -241,7 +293,7 @@ fn 테스트_명령이_끝나면_통과_실패를_도구_이벤트에_담는다(
     let (test, is_error, output) = test_of(&piped);
     assert_eq!(test.unwrap().passed, Some(false));
     assert!(is_error);
-    assert_eq!(output, "cargo test 2>&1 | tail -5 — 테스트 실패");
+    assert_eq!(output, "테스트 실패 · cargo test 2>&1 | tail -5");
 
     // 종료 코드가 가려졌는데 잘린 출력에 실패도 통과도 안 보이면 모름
     let cut = bash(
@@ -252,7 +304,7 @@ fn 테스트_명령이_끝나면_통과_실패를_도구_이벤트에_담는다(
     let (test, is_error, output) = test_of(&cut);
     assert_eq!(test.unwrap().passed, None);
     assert!(!is_error);
-    assert_eq!(output, "npm test 2>&1 | tail -3 — 테스트 결과 모름");
+    assert_eq!(output, "테스트 결과 모름 · npm test 2>&1 | tail -3");
     let cut_pass = bash(
         "PostToolUse",
         "npm test 2>&1 | tail -3",
@@ -823,7 +875,7 @@ fn 한_지시에서_안전장치가_세_번_막으면_확인_필요로_올리고
     let twice = wait_until(&manager, &id, |s| {
         s.logs
             .iter()
-            .filter(|l| l.summary.contains("차단됨"))
+            .filter(|l| l.summary.starts_with("Bash 막힘 · "))
             .count()
             == 2
     });
@@ -856,7 +908,7 @@ fn 한_지시에서_안전장치가_세_번_막으면_확인_필요로_올리고
     let fresh = wait_until(&manager, &id, |s| {
         s.logs
             .iter()
-            .filter(|l| l.summary.contains("차단됨"))
+            .filter(|l| l.summary.starts_with("Bash 막힘 · "))
             .count()
             == 5
     });
@@ -899,10 +951,10 @@ fn 미룬_명령은_세션에_모이고_기록에_남지만_막힘으로_세지_
     let logged: Vec<_> = snapshot
         .logs
         .iter()
-        .filter(|l| l.summary.starts_with("미룬 명령 (Bash): "))
+        .filter(|l| l.summary.starts_with("Bash · "))
         .collect();
     assert_eq!(logged.len(), 4, "{:?}", snapshot.logs);
-    assert!(logged.iter().all(|l| !l.summary.contains("차단됨")));
+    assert!(logged.iter().all(|l| !l.summary.contains("막힘")));
 
     manager.cancel_session(&id).unwrap();
 }

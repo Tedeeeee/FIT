@@ -1036,9 +1036,10 @@ fn 작업자와_검토_담당은_사람을_기다리지_않고_돌려보낸_명�
     let session = sessions.get_session(&by_worker.session_id).unwrap();
     assert_eq!(session.deferred.len(), 1);
     assert!(
-        session.logs.iter().any(|l| l
-            .summary
-            .starts_with("미룬 명령 (Bash): npm install left-pad")),
+        session
+            .logs
+            .iter()
+            .any(|l| l.summary.starts_with("Bash · npm install left-pad")),
         "{:?}",
         session.logs
     );

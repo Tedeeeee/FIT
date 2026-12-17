@@ -700,7 +700,8 @@ fn 목록에_없는_모델이나_모델_선택을_지원하지_않는_어댑터�
 }
 
 #[test]
-fn 제목을_비우면_프롬프트를_한_줄로_접어_36자까지_쓰고_타임라인_요약은_정해진_문구로_남는다() {
+fn 제목을_비우면_프롬프트를_한_줄로_접어_36자까지_쓰고_타임라인_요약은_사건_이름을_되풀이하지_않는다()
+ {
     let ok = StubAdapter::arc("ok", |run| {
         let mut args = ToolArgs::new();
         args.insert("path".into(), json!("a.txt"));
@@ -742,6 +743,29 @@ fn 제목을_비우면_프롬프트를_한_줄로_접어_36자까지_쓰고_타�
                 output: long_output,
                 is_error: false,
                 duration_ms: 7,
+                call_key: None,
+                test: None,
+                timestamp: now,
+            },
+            // CLI hook에서 온 실패: 시간을 몰라 0ms, 실패 사유가 앞에 온다.
+            AgentEvent::ToolExecuted {
+                session_id: id.clone(),
+                tool_call_id: "tc3".into(),
+                tool_name: "Bash".into(),
+                output: "실패 · Exit code 1 · for f in a b; do cat \"$f\"; done".into(),
+                is_error: true,
+                duration_ms: 0,
+                call_key: None,
+                test: None,
+                timestamp: now,
+            },
+            AgentEvent::ToolExecuted {
+                session_id: id.clone(),
+                tool_call_id: "tc4".into(),
+                tool_name: "WebSearch".into(),
+                output: String::new(),
+                is_error: false,
+                duration_ms: 0,
                 call_key: None,
                 test: None,
                 timestamp: now,
@@ -791,7 +815,7 @@ fn 제목을_비우면_프롬프트를_한_줄로_접어_36자까지_쓰고_타�
         .iter()
         .map(|l| (l.event_type.as_str(), l.summary.as_str(), l.is_error))
         .collect();
-    let abbreviated = format!("도구 실행 (list_files, 7ms): {}...", "가".repeat(140));
+    let abbreviated = format!("list_files · {}... · 7ms", "가".repeat(140));
     assert_eq!(
         summaries,
         [
@@ -803,14 +827,20 @@ fn 제목을_비우면_프롬프트를_한_줄로_접어_36자까지_쓰고_타�
             ),
             (
                 "ToolRequested",
-                "도구 요청: read_file {path=a.txt, maxChars=10}",
+                "read_file · {path=a.txt, maxChars=10}",
                 false
             ),
-            ("ToolBlocked", "보안 훅 차단 (read_file): 민감 파일", true),
+            ("ToolBlocked", "read_file 막힘 · 민감 파일", true),
             ("ToolExecuted", abbreviated.as_str(), false),
-            ("NeedsUserInput", "확인 필요 (3회): 승인 필요", true),
-            ("TurnFailed", "실패: 오류", true),
-            ("TurnCompleted", "완료 (총 2턴): 끝 났음", false),
+            (
+                "ToolExecuted",
+                "Bash 실패 · Exit code 1 · for f in a b; do cat \"$f\"; done",
+                true
+            ),
+            ("ToolExecuted", "WebSearch", false),
+            ("NeedsUserInput", "승인 필요 (3번째)", true),
+            ("TurnFailed", "오류", true),
+            ("TurnCompleted", "2턴 · 끝 났음", false),
         ]
     );
     assert_eq!(done.final_message.as_deref(), Some("끝 났음"));

@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 use super::guard;
 use super::model::SessionStatus;
-use crate::harness::event::{AgentEvent, AgentEventListener, TestRun, TokenUsage};
+use crate::harness::event::{AgentEvent, AgentEventListener, TOOL_SEP, TestRun, TokenUsage};
 
 /// FIT 서버에 hook을 보낼 때 쓰는 헤더 이름.
 pub const TOKEN_HEADER: &str = "x-fit-hook-token";
@@ -955,7 +955,7 @@ pub const GUARD_BLOCKED_EVENT: &str = "FitGuardBlocked";
 /// 막은 것이 아니라서 되풀이 막힘([`REPEATED_BLOCK_LIMIT`])으로 세지 않는다.
 pub const GUARD_DEFERRED_EVENT: &str = "FitGuardDeferred";
 /// 안전장치가 막은 도구 기록(`ToolExecuted::output`)의 머리글. 뒤에 막은 이유가 붙는다.
-pub const BLOCKED_PREFIX: &str = "차단됨 — ";
+pub const BLOCKED_PREFIX: &str = "막힘 · ";
 /// 한 지시(프롬프트 하나) 안에서 안전장치가 이만큼 막으면 `확인 필요`로 올린다.
 pub const REPEATED_BLOCK_LIMIT: u32 = 3;
 /// 되풀이해서 막혀 올린 `확인 필요`가 기다리는 것. 어떤 도구 호출과도 맞지 않아, 에이전트가 계속 다른 도구를 써도
@@ -966,12 +966,23 @@ fn guard_reason(payload: &Value) -> &str {
     payload["fit_reason"].as_str().unwrap_or("안전장치 규칙")
 }
 
+/// 막은 이유에서 앞머리(`FIT 안전장치: `)를 뗀 글 — 기록 줄은 이미 "막힘"이라고 말한다.
+fn blocked_reason(payload: &Value) -> &str {
+    let reason = guard_reason(payload);
+    reason.strip_prefix(GUARD_PREFIX).unwrap_or(reason)
+}
+
+/// 안전장치가 에이전트에게 돌려주는 글의 앞머리.
+const GUARD_PREFIX: &str = "FIT 안전장치: ";
+
 /// hook JSON → 하네스 이벤트. 상태와 상관없는 hook이면 None.
 pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEvent> {
     let session_id = session_id.to_string();
     let timestamp = Utc::now();
     let tool = payload["tool_name"].as_str().unwrap_or("도구");
     let input = &payload["tool_input"];
+    // 파일 경로는 세션 폴더(`cwd`) 기준으로 줄여 보인다.
+    let brief = tool_brief(input, payload["cwd"].as_str());
     // 어떤 도구를 기다리는지 모르는 요청 (알림·오류)
     let needs = |reason: String| AgentEvent::NeedsUserInput {
         session_id: session_id.clone(),
@@ -1022,7 +1033,7 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
             test_output_passed(&output).then_some(true)
         };
         Some(TestRun {
-            command: tool_brief(input),
+            command: brief.clone(),
             passed,
         })
     };
@@ -1037,7 +1048,7 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
             question_text(input).unwrap_or("에이전트가 선택지를 물어봤어요")
         ))),
         GUARD_BLOCKED_EVENT => Some(executed(
-            format!("{BLOCKED_PREFIX}{}", guard_reason(payload)),
+            format!("{BLOCKED_PREFIX}{}", blocked_reason(payload)),
             true,
             None,
         )),
@@ -1052,9 +1063,9 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
         "PostToolUse" => {
             let test = test_run(true);
             let output = match test.as_ref().map(|t| t.passed) {
-                Some(Some(false)) => format!("{} — 테스트 실패", tool_brief(input)),
-                Some(None) => format!("{} — 테스트 결과 모름", tool_brief(input)),
-                _ => tool_brief(input),
+                Some(Some(false)) => with_status("테스트 실패", &brief),
+                Some(None) => with_status("테스트 결과 모름", &brief),
+                _ => brief.clone(),
             };
             let failed = test.as_ref().is_some_and(|t| t.passed == Some(false));
             Some(executed(output, failed, test))
@@ -1063,18 +1074,18 @@ pub fn map_hook(session_id: &str, payload: &Value, turn: u32) -> Option<AgentEve
         "PostToolUseFailure" => {
             let interrupted = payload["is_interrupt"].as_bool() == Some(true);
             let test = test_run(false).filter(|_| !interrupted);
-            Some(executed(failure_brief(input, payload), true, test))
+            Some(executed(failure_brief(&brief, payload), true, test))
         }
         // 선택지 질문은 PreToolUse에서 질문 내용으로 이미 알렸다.
         "PermissionRequest" if tool == "AskUserQuestion" => None,
-        "PermissionRequest" => Some(needs_for_tool(format!(
-            "승인 대기: {tool} {}",
-            tool_brief(input)
+        "PermissionRequest" => Some(needs_for_tool(with_status(
+            &format!("{tool} {APPROVAL_WAIT}"),
+            &brief,
         ))),
         "Notification" => match payload["notification_type"].as_str().unwrap_or_default() {
-            "permission_prompt" => Some(needs(format!(
-                "승인 대기: {}",
-                payload["message"].as_str().unwrap_or("권한 요청")
+            "permission_prompt" => Some(needs(with_status(
+                APPROVAL_WAIT,
+                payload["message"].as_str().unwrap_or("권한 요청"),
             ))),
             "elicitation_dialog" | "elicitation_url_dialog" => Some(needs(format!(
                 "입력 요청: {}",
@@ -1124,28 +1135,70 @@ fn deferred_detail(tool: &str, input: &Value) -> String {
                 .join(" ⏎ "),
             DEFERRED_DETAIL_LIMIT,
         ),
-        None => tool_brief(input),
+        None => tool_brief(input, None),
     }
 }
 
 /// 미룬 명령 글 길이 상한.
 const DEFERRED_DETAIL_LIMIT: usize = 400;
 
-/// 도구 입력에서 사람이 알아볼 한 줄 (명령, 파일 경로, 검색어 등).
-fn tool_brief(input: &Value) -> String {
-    [
-        "command",
-        "file_path",
-        "path",
-        "pattern",
-        "url",
-        "description",
-        "prompt",
-    ]
-    .iter()
-    .find_map(|key| input[*key].as_str())
-    .map(|text| abbreviate(text.lines().next().unwrap_or_default(), 160))
-    .unwrap_or_default()
+/// 허락을 기다리는 확인 필요의 이름 (`Bash 허락 대기 · 명령`).
+pub const APPROVAL_WAIT: &str = "허락 대기";
+
+/// `상태 · 내용` (내용이 없으면 상태만).
+fn with_status(status: &str, text: &str) -> String {
+    if text.is_empty() {
+        status.to_string()
+    } else {
+        format!("{status}{TOOL_SEP}{text}")
+    }
+}
+
+/// 도구 입력에서 사람이 알아볼 한 줄 (명령, 파일 경로, 검색 패턴·검색어 등).
+/// - 경로는 `cwd`(세션 폴더) 안이면 그 기준 상대 경로로 줄인다. 밖이면 그대로.
+/// - 검색(Glob·Grep)은 패턴을 먼저 보이고, 찾은 폴더가 세션 폴더가 아니면 괄호로 붙인다.
+fn tool_brief(input: &Value, cwd: Option<&str>) -> String {
+    let field = |key: &str| input[key].as_str().filter(|t| !t.trim().is_empty());
+    let path = |key: &str| field(key).map(|p| relative_path(p, cwd));
+    let text = if let Some(command) = field("command") {
+        command.to_string()
+    } else if let Some(file) = path("file_path").or_else(|| path("notebook_path")) {
+        file
+    } else if let Some(pattern) = field("pattern") {
+        match path("path").filter(|p| p != ".") {
+            Some(folder) => format!("{pattern} ({folder})"),
+            None => pattern.to_string(),
+        }
+    } else {
+        ["query", "url", "skill", "description", "prompt"]
+            .iter()
+            .find_map(|key| field(key).map(str::to_string))
+            .or_else(|| path("path"))
+            .unwrap_or_default()
+    };
+    abbreviate(text.lines().next().unwrap_or_default(), 160)
+}
+
+/// `cwd` 안의 절대 경로를 상대 경로로 (`/` 구분). 세션 폴더 자체는 `.`. 밖이거나 `cwd`를 모르면 그대로.
+fn relative_path(path: &str, cwd: Option<&str>) -> String {
+    let Some(cwd) = cwd.filter(|c| !c.trim().is_empty()) else {
+        return path.to_string();
+    };
+    let target = Path::new(path);
+    if !target.is_absolute() || !guard::is_within(target, Path::new(cwd)) {
+        return path.to_string();
+    }
+    let root = guard::resolve(Path::new(cwd), ".");
+    let rest: Vec<String> = guard::resolve(&root, path)
+        .components()
+        .skip(root.components().count())
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    if rest.is_empty() {
+        ".".to_string()
+    } else {
+        rest.join("/")
+    }
 }
 
 /// 도구 결과 글 (claude `tool_response`의 `stdout`·`stderr`, agy는 `result` 글 그대로).
@@ -1188,21 +1241,18 @@ pub fn test_output_passed(output: &str) -> bool {
     PASS.is_match(output)
 }
 
-/// 실패한 도구 한 줄: 무엇을 하다가(`tool_brief`) 왜 실패했는지(오류 첫 줄, 예: `Exit code 1`).
-fn failure_brief(input: &Value, payload: &Value) -> String {
-    let what = if payload["is_interrupt"].as_bool() == Some(true) {
-        "중단됨".to_string()
-    } else {
-        let error = payload["error"]
-            .as_str()
-            .and_then(|e| e.lines().find(|line| !line.trim().is_empty()))
-            .unwrap_or("오류");
-        format!("실패: {}", abbreviate(error, 160))
-    };
-    match tool_brief(input) {
-        brief if brief.is_empty() => what,
-        brief => format!("{brief} — {what}"),
+/// 실패한 도구 한 줄: 왜 실패했는지(오류 첫 줄, 예: `Exit code 1`)를 앞에, 무엇을 하다가(`brief`)를 뒤에.
+/// 명령이 길어 줄여도 실패 사유는 남는다.
+fn failure_brief(brief: &str, payload: &Value) -> String {
+    if payload["is_interrupt"].as_bool() == Some(true) {
+        return with_status("중단됨", brief);
     }
+    let error = payload["error"]
+        .as_str()
+        .and_then(|e| e.lines().find(|line| !line.trim().is_empty()))
+        .map(|line| abbreviate(line.trim(), 160))
+        .unwrap_or_else(|| "오류".to_string());
+    with_status("실패", &with_status(&error, brief))
 }
 
 /// 도구 호출 하나를 가리키는 키: 도구 이름 + 입력값 해시.

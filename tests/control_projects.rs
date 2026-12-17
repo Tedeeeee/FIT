@@ -225,6 +225,91 @@ fn 없는_프로젝트는_뺄_수도_찾을_수도_없다() {
     ));
 }
 
+// ---- 프로젝트에서 허락한 명령 (ADR-0011) ----
+
+#[test]
+fn 프로젝트에서_허락한_명령은_저장되어_다시_켜도_남고_잘못되면_통째로_거절한다() {
+    let fx = Fixture::new();
+    let registry = fx.registry();
+    let saved = registry
+        .set_allow_commands(
+            "fit",
+            &[
+                "  node  ".into(),
+                "npm run dev".into(),
+                "node".into(),
+                "".into(),
+            ],
+        )
+        .unwrap();
+    assert_eq!(saved, vec!["node", "npm run dev"]);
+
+    let reloaded = fx.registry();
+    assert_eq!(
+        reloaded.list()[0].allow_commands,
+        vec!["node", "npm run dev"]
+    );
+    assert!(matches!(
+        reloaded.set_allow_commands("fit", &["node".into(), "node; rm -rf x".into()]),
+        Err(ProjectError::BadRequest(_))
+    ));
+    assert!(matches!(
+        reloaded.set_allow_commands("fit", &["bash".into()]),
+        Err(ProjectError::BadRequest(_))
+    ));
+    assert_eq!(
+        fx.registry().list()[0].allow_commands,
+        vec!["node", "npm run dev"],
+        "거절하면 그대로"
+    );
+    assert!(matches!(
+        reloaded.set_allow_commands("ghost", &[]),
+        Err(ProjectError::NotFound(_))
+    ));
+    // 비우면 파일에서도 빠진다.
+    reloaded.set_allow_commands("fit", &[]).unwrap();
+    let text = fs::read_to_string(&fx.store).unwrap();
+    assert!(!text.contains("allowCommands"), "{text}");
+}
+
+#[test]
+fn 안전장치는_작업_폴더나_저장소_폴더로_프로젝트의_허락_명령을_찾는다() {
+    use fit::control::projects::allowed_commands;
+    let fx = Fixture::new();
+    let shop = make_repo(&fx.root.join("code"), "shop");
+    let registry = fx.registry();
+    registry.add(&shop).unwrap();
+    registry
+        .set_allow_commands("shop", &["node".into()])
+        .unwrap();
+    let data = fx.store.parent().unwrap();
+
+    assert_eq!(
+        allowed_commands(data, &fx.worktrees.join("shop").join("sess-1")),
+        vec!["node"],
+        "세션 작업 폴더"
+    );
+    assert_eq!(
+        allowed_commands(data, &shop.join("src")),
+        vec!["node"],
+        "원본 폴더 세션"
+    );
+    assert!(
+        allowed_commands(data, &fx.fit_repo).is_empty(),
+        "다른 프로젝트"
+    );
+    assert!(allowed_commands(data, &fx.root.join("elsewhere")).is_empty());
+
+    // 사람이 파일을 손으로 고쳐 잘못된 줄을 넣어도 그 줄은 쓰지 않는다.
+    let mut stored: Value = serde_json::from_str(&fs::read_to_string(&fx.store).unwrap()).unwrap();
+    stored["projects"][1]["allowCommands"] = json!(["node", "sh -c", "npm run dev && rm -rf x"]);
+    fs::write(&fx.store, stored.to_string()).unwrap();
+    assert_eq!(
+        allowed_commands(data, &fx.worktrees.join("shop").join("sess-1")),
+        vec!["node"]
+    );
+}
+
 // ---- 프로젝트별 세션 · 작업 폴더 ----
 
 fn terminal_adapter(
@@ -467,4 +552,62 @@ async fn 프로젝트_api로_목록을_보고_추가하고_세션을_고른_프�
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn 권한_api로_프로젝트의_허락_명령을_보고_통째로_바꾼다() {
+    let fx = Fixture::new();
+    let registry = fx.registry();
+    let terminals = TerminalRegistry::new();
+    let adapter = terminal_adapter(&registry, terminals.clone());
+    let app = || {
+        build_app_full(
+            vec![adapter.clone()],
+            noop_listener(),
+            terminals.clone(),
+            None,
+            None,
+            Some(registry.clone()),
+        )
+    };
+    let uri = "/api/projects/fit/permissions";
+
+    let (status, body) = call(app(), "GET", uri, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "allowCommands": [] }));
+
+    let (status, body) = call(
+        app(),
+        "PUT",
+        uri,
+        Some(json!({ "allowCommands": ["node", " npm run dev "] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "allowCommands": ["node", "npm run dev"] }));
+    let (_, list) = call(app(), "GET", "/api/projects", None).await;
+    assert_eq!(
+        list["projects"][0]["allowCommands"],
+        json!(["node", "npm run dev"]),
+        "프로젝트 목록에도 실린다"
+    );
+
+    let (status, body) = call(
+        app(),
+        "PUT",
+        uri,
+        Some(json!({ "allowCommands": ["rm -rf build; echo"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("`;`"), "{body}");
+
+    let (status, _) = call(
+        app(),
+        "PUT",
+        "/api/projects/ghost/permissions",
+        Some(json!({ "allowCommands": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

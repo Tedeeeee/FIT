@@ -447,3 +447,72 @@ fn 웹소켓_출처는_origin이_없거나_localhost_127_0_0_1의_http_출처만
         );
     }
 }
+
+#[tokio::test]
+async fn 세션_이름을_바꾸면_목록에도_새_이름이_보이고_빈_이름과_너무_긴_이름은_거절한다() {
+    let app = app();
+    let created = call(
+        &app,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({ "adapterId": "fit-demo", "title": "처음 이름", "prompt": "프로젝트 구조 조회" })),
+    )
+    .await;
+    let id = created.json()["id"].as_str().unwrap().to_string();
+    poll_until_status(&app, &id, "UNREAD").await;
+    let uri = format!("/api/sessions/{id}");
+
+    let renamed = call(
+        &app,
+        Method::PATCH,
+        &uri,
+        Some(json!({ "title": "  계산기\n곱하기 작업  " })),
+    )
+    .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.text);
+    assert_eq!(
+        renamed.json()["title"],
+        "계산기 곱하기 작업",
+        "앞뒤 공백을 떼고 한 줄로"
+    );
+    let listed = call(&app, Method::GET, "/api/sessions", None).await.json();
+    let mine = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(mine["title"], "계산기 곱하기 작업");
+
+    for title in ["   ", &"가".repeat(37)] {
+        let rejected = call(&app, Method::PATCH, &uri, Some(json!({ "title": title }))).await;
+        assert_eq!(rejected.status, StatusCode::BAD_REQUEST, "{title}");
+        assert!(rejected.json()["error"].is_string(), "{}", rejected.text);
+    }
+    let fits = call(
+        &app,
+        Method::PATCH,
+        &uri,
+        Some(json!({ "title": "가".repeat(36) })),
+    )
+    .await;
+    assert_eq!(fits.status, StatusCode::OK, "36자까지는 된다");
+
+    let missing = call(
+        &app,
+        Method::PATCH,
+        "/api/sessions/sess-nonexistent",
+        Some(json!({ "title": "아무개" })),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+    let foreign = Request::builder()
+        .method(Method::PATCH)
+        .uri(&uri)
+        .header(header::ORIGIN, "https://evil.example")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "title": "몰래" }).to_string()))
+        .unwrap();
+    assert_eq!(send(&app, foreign).await.status, StatusCode::FORBIDDEN);
+}

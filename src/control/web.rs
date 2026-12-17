@@ -16,7 +16,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::broadcast;
 
@@ -224,7 +224,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route(
             "/api/sessions/{id}",
-            get(get_session).delete(remove_session),
+            get(get_session)
+                .patch(rename_session)
+                .delete(remove_session),
         )
         .route("/api/sessions/{id}/resume", post(resume_session))
         .route(
@@ -257,6 +259,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/create", post(create_project))
         .route("/api/projects/{id}", axum::routing::delete(remove_project))
         .route("/api/projects/{id}/journal", get(project_journal))
+        .route(
+            "/api/projects/{id}/permissions",
+            get(get_permissions).put(put_permissions),
+        )
         .route(
             "/api/projects/{id}/memory",
             get(list_cards).post(create_card),
@@ -767,6 +773,43 @@ async fn remove_project(
             }
             StatusCode::NO_CONTENT.into_response()
         }
+        Err(e) => e.into_response(),
+    }
+}
+
+/// 프로젝트 권한: 사람이 허락한 명령 (안전장치가 자동 허락, ADR-0011).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Permissions {
+    allow_commands: Vec<String>,
+}
+
+async fn get_permissions(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Permissions> {
+    let (project, _) = projects_of(&state)?.get(Some(&id))?;
+    Ok(Json(Permissions {
+        allow_commands: project.allow_commands,
+    }))
+}
+
+/// 허락 명령 목록을 통째로 바꾼다. 돌고 있는 세션에도 다음 명령부터 바로 적용된다 (안전장치가 명령마다 읽는다).
+async fn put_permissions(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<Permissions>, JsonRejection>,
+) -> Response {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
+    }
+    let result = body.map_err(ApiError::from).and_then(|Json(request)| {
+        let projects = projects_of(&state)?;
+        Ok(projects.set_allow_commands(&id, &request.allow_commands)?)
+    });
+    match result {
+        Ok(allow_commands) => Json(Permissions { allow_commands }).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -1497,6 +1540,30 @@ async fn remove_session(
     state.terminals.remove_record(&id);
     let _ = state.events.send(json!({ "removedId": id }).to_string());
     StatusCode::NO_CONTENT.into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct RenameSession {
+    title: String,
+}
+
+/// 세션 이름 바꾸기 (`PATCH /api/sessions/{id}`, `{"title": "…"}`). 바뀐 세션은 WebSocket으로도 알리고 저장한다.
+async fn rename_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<RenameSession>, JsonRejection>,
+) -> Response {
+    if let Some(forbidden) = reject_origin(&headers) {
+        return forbidden;
+    }
+    let result = body
+        .map_err(ApiError::from)
+        .and_then(|Json(request)| Ok(state.manager.rename_session(&id, &request.title)?));
+    match result {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(e) => e.into_response(),
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

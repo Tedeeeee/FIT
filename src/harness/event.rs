@@ -41,6 +41,7 @@ pub enum AgentEvent {
         session_id: String,
         tool_call_id: String,
         tool_name: String,
+        /// 무엇을 했는지 한 줄. 잘 안 됐으면 `실패 · Exit code 1 · 명령`처럼 [`TOOL_STATUSES`] 중 하나로 시작한다.
         output: String,
         is_error: bool,
         duration_ms: u64,
@@ -116,6 +117,13 @@ impl std::ops::AddAssign for TokenUsage {
         self.cache_creation = self.cache_creation.saturating_add(other.cache_creation);
     }
 }
+
+/// 도구 한 줄([`AgentEvent::ToolExecuted`]의 `output`) 사이를 나누는 표시.
+pub const TOOL_SEP: &str = " · ";
+
+/// 도구가 잘 안 됐을 때 `output` 맨 앞에 오는 상태 (`실패 · …`). 세션 기록은 이걸 도구 이름 바로 뒤에 붙인다
+/// (`Bash 실패 · Exit code 1 · 명령`).
+pub const TOOL_STATUSES: &[&str] = &["실패", "중단됨", "막힘", "테스트 실패", "테스트 결과 모름"];
 
 /// 에이전트가 돌린 테스트 명령 하나의 결과.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -143,7 +143,7 @@ fn agy_도구가_실패하면_실패_hook으로_바꿔_실패_기록이_된다()
             output, is_error, ..
         }) => {
             assert!(is_error);
-            assert_eq!(output, "node --no-such-flag-xyz — 실패: Exit code 1");
+            assert_eq!(output, "실패 · Exit code 1 · node --no-such-flag-xyz");
         }
         other => panic!("{other:?}"),
     }

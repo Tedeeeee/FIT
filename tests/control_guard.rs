@@ -1,5 +1,6 @@
 //! 안전장치(가드레일) 테스트: 작업 폴더 밖 수정, 비밀 파일, 위험한 git push 규칙과 `fit guard` 실행 파일.
 
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -309,11 +310,13 @@ fn 폴더_밖_쓰기_명령은_사람_확인이_아니라_막음이다() {
     let decision = decide(
         &tool("Bash", json!({ "command": "rm -rf ../sess-2" })),
         &worktree(),
+        &[],
     );
     assert!(matches!(decision, GuardDecision::Block(_)), "{decision:?}");
     let decision = decide(
         &tool("Bash", json!({ "command": "rm -rf target" })),
         &worktree(),
+        &[],
     );
     assert!(matches!(decision, GuardDecision::Ask(_)), "{decision:?}");
 }
@@ -336,6 +339,10 @@ fn 테스트를_돌리는_명령을_알아본다() {
         "mvn -q test",
         "./gradlew check",
         "FOO=1 cargo nextest run",
+        "node --test",
+        "node --test calc.test.js",
+        "node --test 2>&1; echo \"EXIT=$?\"; echo \"---\"; git diff --stat",
+        "deno test",
     ] {
         assert!(is_test_command(command), "{command}");
     }
@@ -347,6 +354,9 @@ fn 테스트를_돌리는_명령을_알아본다() {
         "echo cargo test",
         "git log",
         "python script.py",
+        "node calc.js",
+        "node app.js --test",
+        "node -v",
     ] {
         assert!(!is_test_command(command), "{command}");
     }
@@ -444,7 +454,7 @@ fn 막힌_일은_fit_기록에_차단으로_남는다() {
     };
     assert!(is_error);
     assert_eq!(tool_name, "Bash");
-    assert!(output.starts_with("차단됨 — FIT 안전장치"), "{output}");
+    assert_eq!(output, "막힘 · main/master로 직접 push할 수 없습니다.");
 }
 
 // ---- fit guard 실행 파일 ----
@@ -454,12 +464,20 @@ fn run_guard(payload: &Value) -> String {
 }
 
 fn run_guard_with(flags: &[&str], payload: &Value) -> String {
+    run_guard_in(None, flags, payload)
+}
+
+/// `data`: FIT 데이터 폴더를 이 임시 폴더로 (`LOCALAPPDATA=<data>` → `<data>\FIT`). None이면 빈 임시 폴더.
+fn run_guard_in(data: Option<&Path>, flags: &[&str], payload: &Value) -> String {
+    let empty = tempfile::TempDir::new().unwrap();
+    let data = data.unwrap_or(empty.path());
     let worktree = worktree().to_string_lossy().into_owned();
     let mut args = vec!["guard"];
     args.extend_from_slice(flags);
     args.push(&worktree);
     let mut child = Command::new(env!("CARGO_BIN_EXE_fit"))
         .args(&args)
+        .env("LOCALAPPDATA", data)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -476,7 +494,7 @@ fn run_guard_with(flags: &[&str], payload: &Value) -> String {
 }
 
 #[test]
-fn fit_guard는_막을_때만_거절_json을_쓴다() {
+fn fit_guard는_막으면_거절_자동_허락이면_허락을_쓰고_bash가_아닌_도구에는_끼어들지_않는다() {
     let blocked = run_guard(&tool("Bash", json!({ "command": "git push origin main" })));
     let decision: Value = serde_json::from_str(blocked.trim()).unwrap();
     assert_eq!(
@@ -491,9 +509,18 @@ fn fit_guard는_막을_때만_거절_json을_쓴다() {
             .contains("main/master")
     );
 
+    let allowed: Value =
+        serde_json::from_str(run_guard(&tool("Bash", json!({ "command": "cargo test" }))).trim())
+            .unwrap();
+    assert_eq!(allowed["hookSpecificOutput"]["permissionDecision"], "allow");
     assert_eq!(
-        run_guard(&tool("Bash", json!({ "command": "cargo test" }))),
-        ""
+        allowed["hookSpecificOutput"]["permissionDecisionReason"],
+        fit::control::guard::ALLOW_REASON
+    );
+    assert_eq!(
+        run_guard(&tool("Read", json!({ "file_path": inside("src/main.rs") }))),
+        "",
+        "파일 도구는 claude 자기 설정대로"
     );
     assert_eq!(
         run_guard(&json!("깨진 입력")),
@@ -564,7 +591,13 @@ fn 명령은_자동_허락_막음_사람_확인으로_나눈다() {
 #[test]
 fn 작업_폴더_안으로_가는_cd와_파일을_만들지_않는_내보내기는_자동_허락한다() {
     use fit::control::guard::{CommandVerdict, GuardDecision, classify_command, decide};
-    let pass = |command: &str| decide(&tool("Bash", json!({ "command": command })), &worktree());
+    let pass = |command: &str| {
+        decide(
+            &tool("Bash", json!({ "command": command })),
+            &worktree(),
+            &[],
+        )
+    };
     let root = worktree().to_string_lossy().into_owned();
     let mut allowed = vec![
         format!("cd \"{root}\" && git status"),
@@ -582,7 +615,7 @@ fn 작업_폴더_안으로_가는_cd와_파일을_만들지_않는_내보내기�
         allowed.push("cd /c/data/FIT/worktrees/shop/sess-1 && git diff".to_string());
     }
     for command in &allowed {
-        assert_eq!(pass(command), GuardDecision::Pass, "{command}");
+        assert_eq!(pass(command), GuardDecision::Allow, "{command}");
     }
     let asked = [
         format!("cd \"{}\" && ls", outside()),
@@ -615,20 +648,22 @@ fn 사람_확인이_필요한_명령은_claude에는_허락_창을_codex에는_�
     use fit::control::guard::{GuardDecision, decide};
     let remove = tool("Bash", json!({ "command": "rm -rf build" }));
     assert!(matches!(
-        decide(&remove, &worktree()),
+        decide(&remove, &worktree(), &[]),
         GuardDecision::Ask(_)
     ));
     assert_eq!(
         decide(
             &tool("Bash", json!({ "command": "cargo test" })),
-            &worktree()
+            &worktree(),
+            &[]
         ),
-        GuardDecision::Pass
+        GuardDecision::Allow
     );
     assert!(matches!(
         decide(
             &tool("Bash", json!({ "command": "git push origin main" })),
-            &worktree()
+            &worktree(),
+            &[]
         ),
         GuardDecision::Block(_)
     ));
@@ -716,14 +751,12 @@ fn 사람을_기다리지_않는_세션은_사람_확인과_질문과_허락_요
             .contains("기다리지 않아서")
     );
 
-    // 자동 허락은 그대로 통과, 막음은 원래 이유로 막는다.
-    assert_eq!(
-        run_guard_with(
-            &["--no-wait"],
-            &tool("Bash", json!({ "command": "cargo test 2>&1" }))
-        ),
-        ""
+    // 자동 허락은 허락으로 답해 claude가 다시 묻지 않게(묻으면 미룬 명령이 된다), 막음은 원래 이유로 막는다.
+    let test = decision(
+        &["--no-wait"],
+        &tool("Bash", json!({ "command": "cargo test 2>&1" })),
     );
+    assert_eq!(test["hookSpecificOutput"]["permissionDecision"], "allow");
     let push = decision(
         &["--no-wait"],
         &tool("Bash", json!({ "command": "git push origin main" })),
@@ -731,4 +764,190 @@ fn 사람을_기다리지_않는_세션은_사람_확인과_질문과_허락_요
     assert_eq!(push["hookSpecificOutput"]["permissionDecision"], "deny");
     assert!(reason(&push).contains("main/master"));
     assert!(!reason(&push).contains("기다리지 않아서"));
+}
+
+#[test]
+fn 실제로_자주_묻던_읽기와_버전_확인과_셸_반복문은_자동_허락한다() {
+    use fit::control::guard::{CommandVerdict, classify_command_in};
+    let root = worktree();
+    let verdict = |command: &str| classify_command_in(command, Some(&root), &[]);
+    // fit-sandbox에서 사람 확인에 걸렸던 명령들 (echo가 아니라 node·for·find·mkdir 때문이었다)
+    for command in [
+        "echo \"== calc.test.js ==\" && cat calc.test.js && echo && echo \"== tooling ==\" && (node -v; npm -v; ls package.json 2>/dev/null || echo \"no package.json\") ; git log --oneline -3",
+        "node --test 2>&1; echo \"EXIT=$?\"; echo \"---\"; git diff --stat",
+        "for f in calc.js calc.test.js README.md; do echo \"=== $f ===\"; cat \"$f\"; echo; done",
+        "ls -la && find . -path ./.git -prune -o -type f -print | head -100",
+        "mkdir -p \".fit\" && echo ok",
+        "deno test",
+        "python --version && go version && java -version && git --version",
+        "if [ -f package.json ]; then cat package.json; else echo none; fi",
+        "while read line; do echo \"$line\"; done",
+        "du -sh src && file calc.js && realpath . && basename \"$PWD\" && jq . package.json",
+        "printf '%s\\n' a b",
+    ] {
+        assert_eq!(verdict(command), CommandVerdict::Allow, "{command}");
+    }
+    for command in [
+        "node calc.js",
+        "node -e \"require('fs').rmSync('x')\"",
+        "node app.js --test",
+        "npm version patch",
+        "find . -name '*.tmp' -delete",
+        "find . -exec rm {} \\;",
+        "find . -fprint ../list.txt",
+        "mkdir ../sibling",
+        "mkdir",
+        "for f in $(ls); do rm \"$f\"; done",
+        "for f in a b; do rm \"$f\"; done",
+        "if true; then rm -rf build; fi",
+    ] {
+        assert!(
+            matches!(verdict(command), CommandVerdict::Ask(_)),
+            "{command}"
+        );
+    }
+    let CommandVerdict::Ask(why) = verdict("echo hi && node -v && node calc.js") else {
+        panic!("사람 확인이어야 한다");
+    };
+    assert_eq!(
+        why, "자동 허락 목록에 없는 명령: node calc.js",
+        "어느 토막이 걸렸는지 알려 준다"
+    );
+}
+
+#[test]
+fn 프로젝트에서_허락한_명령은_자동_허락하지만_막음과_내보내기_검사가_먼저다() {
+    use fit::control::guard::{CommandVerdict, classify_command_in};
+    let root = worktree();
+    let rules = vec![
+        "node".to_string(),
+        "npm run dev".to_string(),
+        "git".to_string(),
+        "cat".to_string(),
+    ];
+    let verdict = |command: &str| classify_command_in(command, Some(&root), &rules);
+    for command in [
+        "node calc.js",
+        "node.exe calc.js; echo \"EXIT=$?\"",
+        "C:/tools/node/node calc.js",
+        "npm run dev -- --port 3000",
+        "git reset --hard",
+    ] {
+        assert_eq!(verdict(command), CommandVerdict::Allow, "{command}");
+    }
+    for command in [
+        "npm run deploy",
+        "npm run",
+        "nodemon app.js",
+        "node calc.js > out.txt",
+        "node $(echo calc.js)",
+        "node calc.js && rm -rf build",
+    ] {
+        assert!(
+            matches!(verdict(command), CommandVerdict::Ask(_)),
+            "{command}"
+        );
+    }
+    for command in ["git push origin main", "cat .env", "git push --force"] {
+        assert!(
+            matches!(verdict(command), CommandVerdict::Block(_)),
+            "허락 명령이어도 막음이 먼저: {command}"
+        );
+    }
+    // 작업 폴더 밖 쓰기도 허락 명령보다 먼저 막는다 (decide의 규칙 1).
+    use fit::control::guard::{GuardDecision, decide};
+    assert!(matches!(
+        decide(
+            &tool("Bash", json!({ "command": "cat a > ../outside.txt" })),
+            &root,
+            &rules
+        ),
+        GuardDecision::Block(_)
+    ));
+}
+
+#[test]
+fn 허락_명령은_명령_하나의_앞부분만_받고_셸이나_대신_돌리는_프로그램은_받지_않는다() {
+    use fit::control::guard::{ALLOW_RULES_MAX, check_allow_rules};
+    let rules =
+        |list: &[&str]| check_allow_rules(&list.iter().map(|r| r.to_string()).collect::<Vec<_>>());
+    assert_eq!(
+        rules(&[
+            "  node  ",
+            "npm   run dev",
+            "",
+            "node",
+            "python \"scripts/check.py\""
+        ])
+        .unwrap(),
+        vec!["node", "npm run dev", "python \"scripts/check.py\""],
+        "공백 정리, 빈 줄·겹침 빼기"
+    );
+    for bad in [
+        "node; rm -rf x",
+        "node && rm",
+        "npm test | tee log",
+        "node > out",
+        "node $(x)",
+        "node `x`",
+        "bash",
+        "bash -c",
+        "powershell",
+        "sudo npm",
+        "env",
+        "xargs",
+        "C:/Windows/System32/cmd.exe",
+    ] {
+        assert!(rules(&[bad]).is_err(), "{bad}");
+    }
+    let message = rules(&["node", "bash"]).unwrap_err();
+    assert!(message.contains("bash"), "{message}");
+    assert!(rules(&[&"a".repeat(201)]).is_err());
+    let many: Vec<String> = (0..=ALLOW_RULES_MAX).map(|i| format!("tool{i}")).collect();
+    assert!(check_allow_rules(&many).is_err());
+}
+
+#[test]
+fn fit_guard는_프로젝트_파일의_허락_명령을_명령마다_새로_읽어_작업자에게도_적용한다() {
+    let data = tempfile::TempDir::new().unwrap();
+    let store = data.path().join("FIT").join("projects.json");
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let project = worktree().parent().unwrap().to_path_buf();
+    let write = |rules: Value| {
+        fs::write(
+            &store,
+            json!({ "projects": [{ "path": project, "allowCommands": rules }] }).to_string(),
+        )
+        .unwrap();
+    };
+    let run = |command: &str| -> Value {
+        let out = run_guard_in(
+            Some(data.path()),
+            &["--no-wait"],
+            &tool("Bash", json!({ "command": command })),
+        );
+        serde_json::from_str(out.trim()).unwrap()
+    };
+
+    write(json!([]));
+    assert_eq!(
+        run("node calc.js")["hookSpecificOutput"]["permissionDecision"],
+        "deny",
+        "허락 전에는 작업자에게 돌려보낸다"
+    );
+    // 돌고 있는 세션도 다음 명령부터 바로 (hook이 명령마다 파일을 읽는다)
+    write(json!(["node", "bash -c 잘못된 줄은 버린다"]));
+    assert_eq!(
+        run("node calc.js")["hookSpecificOutput"]["permissionDecision"],
+        "allow"
+    );
+    assert_eq!(
+        run("bash -c ls")["hookSpecificOutput"]["permissionDecision"],
+        "deny",
+        "손으로 넣은 잘못된 줄은 쓰지 않는다"
+    );
+    assert_eq!(
+        run("git push origin main")["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
 }

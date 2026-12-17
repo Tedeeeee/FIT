@@ -22,8 +22,9 @@ use chrono::Utc;
 use serde_json::{Map, Value, json};
 
 use super::{AdapterRun, AgentAdapter};
+use crate::control::config;
 use crate::control::guard::{self, CommandVerdict};
-use crate::control::projects::ProjectRegistry;
+use crate::control::projects::{self, ProjectRegistry};
 use crate::control::worktree::WorktreeManager;
 use crate::harness::agent_loop::{AgentLoopResult, LoopStatus};
 use crate::harness::event::AgentEvent;
@@ -598,7 +599,11 @@ impl Conn<'_> {
     /// 허락 요청에 FIT가 답할 내용.
     fn decide(&self, tool: &Value) -> Decision {
         if let Some(command) = command_of(tool) {
-            return match guard::classify_command(&command) {
+            // 이 세션 작업 폴더 안 `cd`·`mkdir`와 프로젝트에서 허락한 명령(ADR-0011)도 자동 허락.
+            let allowed = config::fit_data_dir()
+                .map(|data| projects::allowed_commands(&data, &self.worktree))
+                .unwrap_or_default();
+            return match guard::classify_command_in(&command, Some(&self.worktree), &allowed) {
                 CommandVerdict::Allow => Decision::Allow,
                 CommandVerdict::Ask(why) => Decision::Ask(why),
                 CommandVerdict::Block(reason) => Decision::Block(reason),
