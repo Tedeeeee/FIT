@@ -692,6 +692,16 @@
     .flv { flex: 1; display: flex; flex-direction: column; min-height: 0; }
     .flv .s-head h1 .tx { max-width: 640px; }
     .fl-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 22px 28px; }
+    .fl-top { display: flex; flex-direction: column; flex-shrink: 0; }
+    /* 기록 옆 칸을 열면 위를 선으로 끊는다 (옆 칸은 그 아래에서 시작) */
+    .flv.side-on .fl-top { padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+    /* 흐름 기록 줄: 누르면 그 세션으로, 세션 기록은 흐름 사건보다 흐리게 */
+    .tl-i.go { cursor: pointer; border-radius: 6px; }
+    .tl-i.go:hover { background: var(--hover); }
+    .tl-i.go:focus-visible { outline: 2px solid var(--acc-line); }
+    .tl-i .sm .ev { color: var(--t3); font-weight: 600; font-size: 12px; }
+    .tl-i.ses .sm { color: var(--t2); }
+    .tl-err { color: var(--fail); font-size: 12.5px; margin-bottom: 10px; }
 
     /* 단계 줄: 원 = 에이전트가 하는 단계, 네모 = 사람이 정하는 단계(Gate) */
     .steps { display: flex; align-items: flex-start; margin: 14px 22px 0; padding: 14px 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
@@ -953,6 +963,14 @@
       .roles { grid-template-columns: minmax(0, 1fr); }
     }
 
+    /* 흐름 화면은 기록 옆 칸을 열면 가운데가 좁아진다: 창 너비가 아니라 가운데 너비를 보고 한 줄로 */
+    .flv .s-main { container-type: inline-size; }
+    @container (max-width: 860px) {
+      .g-grid, .g-grid.g1 { grid-template-columns: minmax(0, 1fr); }
+      .g-side { position: static; }
+      .roles { grid-template-columns: minmax(0, 1fr); }
+    }
+
     /* 창을 좁히면 홈은 한 줄로, 변경 사항의 파일 목록은 좁게 */
     @media (max-width: 1100px) {
       .hgrid { grid-template-columns: minmax(0, 1fr); }
@@ -1048,7 +1066,7 @@
     // 세션별 변경 내용(diff). 탭을 열 때 불러오고, 작업 폴더 상태가 바뀌면 버린다.
     const diffCache = new Map();
     const ui = {
-      view: 'home', selectedId: null, panelBySession: new Map(), homePastOpen: readPref('fit.homePastOpen') === '1', projectId: readPref('fit.project'),
+      view: 'home', selectedId: null, panelBySession: new Map(), flowLog: false, homePastOpen: readPref('fit.homePastOpen') === '1', projectId: readPref('fit.project'),
       // 사이드바에서 접어 둔 프로젝트 (이 PC에 기억)
       collapsed: new Set(readJsonPref('fit.collapsed'))
     };
@@ -2536,6 +2554,7 @@
     function renderMain() {
       if (isFlowView()) { renderFlowMain(); return; }
       flowKey = null;
+      syncTimelinePoll(null);
       const main = $('main');
       const s = ui.view === 'session' ? sessions.get(ui.selectedId) : null;
       if (ui.view === 'session' && !s) ui.view = 'home';
@@ -3714,6 +3733,9 @@
     const flowDrafts = new Map();
     // 흐름 화면을 마지막으로 그린 기준. 같으면 다시 그리지 않아 쓰던 글·스크롤이 남는다.
     let flowKey = null;
+    // 흐름 기록 옆 칸: 흐름별로 불러온 통합 타임라인, 마지막으로 그린 기준, 3초마다 다시 읽는 흐름
+    const timelines = new Map();
+    let tlKey = null, tlPoll = null, tlTimer = null;
     // 오케스트레이션 역할 고르기 (맡기기 카드의 오케스트레이션 탭, 화면을 떠났다 와도 남는다)
     const nf = { planner: null, planReviewer: undefined, resultReviewer: undefined, worker: null };
 
@@ -3985,6 +4007,7 @@
       const tick = f.stage === 'WORKING' ? Math.floor(Date.now() / 60000) : '';
       return `flow:${f.id}:${f.stage}:${f.updatedAt}:${flowDrafts.get(f.id)?.ver || 0}:${sessionsSig(f.sessions)}:${tick}`;
     }
+    // 흐름 화면 틀: 위(제목·단계·알림) + 아래(가운데 내용 + 오른쪽 "기록" 옆 칸). 틀은 다른 흐름으로 갈 때만 새로 만든다.
     function renderFlowMain() {
       closeTerminalView();
       bodyKey = null;
@@ -3992,27 +4015,45 @@
       const f = flows.get(ui.flowId);
       // 없어진 흐름이면 홈으로
       if (!f) { go('home'); return; }
-      const key = flowViewKey(f);
-      const cur = main.firstElementChild;
-      if (key === flowKey && cur?.dataset.flowKey === key) return;
-      // 같은 화면을 다시 그릴 때는 보던 스크롤 위치를 지킨다.
-      const screen = `flow:${f.id}`;
-      const scroller = cur?.dataset.flowScreen === screen ? cur.querySelector('.fl-scroll') || (cur.classList.contains('page') ? cur : null) : null;
-      const top = scroller?.scrollTop;
-      flowKey = key;
-      const node = flowPage(f);
-      node.dataset.flowKey = key;
-      node.dataset.flowScreen = screen;
-      main.replaceChildren(node);
-      if (top) (node.querySelector('.fl-scroll') || node).scrollTop = top;
+      let shell = main.firstElementChild;
+      if (!shell || !shell.classList.contains('flv') || shell.dataset.id !== f.id) {
+        shell = el('section', 'flv');
+        shell.dataset.id = f.id;
+        const side = el('aside', 's-side');
+        side.hidden = true;
+        side.append(sideGrip(shell), el('div', 'side-in'));
+        const body = el('div', 's-body');
+        body.append(el('div', 's-main'), side);
+        shell.append(el('div', 'fl-top'), body);
+        const w = Number(readPref('fit.sideW'));
+        if (w >= 320) shell.style.setProperty('--side-w', `${w}px`);
+        main.replaceChildren(shell);
+        flowKey = null;
+        tlKey = null;
+      }
+      const topBox = shell.firstElementChild;
+      const [mainBox, side] = shell.lastElementChild.children;
+      const key = `${flowViewKey(f)}:${ui.flowLog}`;
+      if (key !== flowKey) {
+        // 같은 흐름을 다시 그릴 때는 보던 스크롤 위치를 지킨다.
+        const top = mainBox.querySelector('.fl-scroll')?.scrollTop;
+        flowKey = key;
+        const page = flowPage(f);
+        topBox.replaceChildren(...page.top);
+        mainBox.replaceChildren(...page.body);
+        if (top) mainBox.querySelector('.fl-scroll').scrollTop = top;
+        // 흐름이 바뀌었으면 기록도 바로 다시 읽는다 (흐름 사건이 늘었을 테니)
+        if (ui.flowLog) loadTimeline(f.id);
+      }
+      shell.classList.toggle('side-on', ui.flowLog);
+      renderTimeline(f, side);
     }
 
     // ----- 흐름 하나 -----
     function flowPage(f) {
-      const wrap = el('section', 'flv');
-      wrap.append(flowHead(f), flowSteps(f));
+      const top = [flowHead(f), flowSteps(f)];
       const bar = flowBar(f);
-      if (bar) wrap.appendChild(bar);
+      if (bar) top.push(bar);
       const scroll = el('div', 'fl-scroll');
       let act = null;
       if (f.stage === 'GATE1') { scroll.appendChild(gate1Body(f)); act = gate1Act(f); }
@@ -4020,9 +4061,87 @@
       else if (f.stage === 'WORKING' || f.stage === 'MERGING') scroll.appendChild(workBody(f));
       else if (f.stage === 'PLANNING' || f.stage === 'PLAN_REVIEW') scroll.appendChild(planningBody(f));
       else scroll.appendChild(resultBody(f));
-      wrap.appendChild(scroll);
-      if (act) wrap.appendChild(act);
-      return wrap;
+      return { top, body: act ? [scroll, act] : [scroll] };
+    }
+
+    // ----- 흐름 기록 옆 칸 (통합 타임라인, 도그푸딩 #17) -----
+    // 흐름 머리 "기록"으로 열고 닫는다 (한 번 열면 다른 흐름에서도 열려 있다). 흐름 사건과 참여 세션 기록 중 핵심을 시간순 한 줄로.
+    // 줄을 누르면 그 일을 한 세션으로 간다: 흐름 사건이면 그 세션 터미널, 세션 기록이면 그 세션의 기록 옆 칸.
+    // 세션 기록은 흐름이 안 바뀌어도 늘어서, 열어 둔 동안 3초마다 다시 읽는다 (끝난 흐름은 열 때·흐름이 바뀔 때만).
+    // API: GET /api/flows/{id}/timeline → [{at, source: FLOW|SESSION, kind, role, taskId, sessionId, summary, isError}]
+    function toggleFlowLog() { ui.flowLog = !ui.flowLog; renderMain(); }
+    async function loadTimeline(id) {
+      const prev = timelines.get(id);
+      if (prev?.loading) return;
+      timelines.set(id, { ...prev, loading: true });
+      let next;
+      try {
+        const entries = await getJson(`/api/flows/${encodeURIComponent(id)}/timeline`);
+        next = { entries, sig: JSON.stringify(entries) };
+      } catch (e) {
+        next = { entries: prev?.entries, sig: `${prev?.sig}:${e.message}`, error: e.message };
+      }
+      timelines.set(id, next);
+      if (isFlowView() && ui.flowId === id) renderMain();
+    }
+    function syncTimelinePoll(f) {
+      const want = ui.flowLog && f && !isFinished(f) ? f.id : null;
+      if (want === tlPoll) return;
+      clearInterval(tlTimer);
+      tlPoll = want;
+      tlTimer = want ? setInterval(() => loadTimeline(want), 3000) : null;
+    }
+    function renderTimeline(f, side) {
+      syncTimelinePoll(f);
+      if (ui.flowLog && !timelines.has(f.id)) loadTimeline(f.id);
+      const t = timelines.get(f.id);
+      const k = ui.flowLog ? `${f.id}:${t?.sig ?? '-'}` : null;
+      if (k === tlKey) return;
+      // 맨 아래(최근)를 보고 있었으면 새 줄이 와도 맨 아래에 붙어 있고, 위로 올려 보던 중이면 그 자리를 지킨다.
+      const old = side.querySelector('.logv');
+      const same = !!old && !!tlKey?.startsWith(`${f.id}:`);
+      const stick = !same || old.scrollHeight - old.scrollTop - old.clientHeight < 30;
+      const prevTop = old?.scrollTop;
+      tlKey = k;
+      side.hidden = !ui.flowLog;
+      side.lastElementChild.replaceChildren(...(ui.flowLog ? timelineBody(f, t) : []));
+      const box = ui.flowLog && side.querySelector('.logv');
+      if (box) box.scrollTop = stick ? box.scrollHeight : prevTop;
+    }
+    function timelineBody(f, t) {
+      const head = el('div', 'side-h');
+      const close = button('btn sm ghost', null, toggleFlowLog, 'x');
+      close.title = '옆 칸 닫기';
+      close.setAttribute('aria-label', '옆 칸 닫기');
+      head.append(icon('list'), '기록', close);
+      const wrap = el('div', 'logv');
+      if (t?.error) wrap.appendChild(el('p', 'tl-err', `기록을 불러오지 못했어요: ${t.error}`));
+      const entries = t?.entries;
+      if (!entries) {
+        if (!t?.error) wrap.appendChild(el('div', 'muted', '불러오는 중…'));
+        return [head, wrap];
+      }
+      const tl = el('div', 'tl');
+      if (!entries.length) tl.appendChild(el('div', 'muted', '아직 기록이 없어요.'));
+      const titles = new Map((f.tasks || []).map(x => [x.task.id, x.task.title]));
+      entries.forEach(e => {
+        const ses = e.source === 'SESSION';
+        // 세션 기록 칸과 같은 색: 확인 필요는 주황(오류로 와도), 오류는 빨강, 미룬 명령은 빈 점
+        const cls = `tl-i${e.kind === 'NeedsUserInput' ? ' ask' : e.isError ? ' err' : e.kind === 'ToolDeferred' ? ' defer' : ''}${ses ? ' ses' : ''}`;
+        const target = e.sessionId && sessions.has(e.sessionId) ? e.sessionId : null;
+        const row = target ? clickRow(`${cls} go`, () => openSession(target, ses ? 'log' : undefined)) : el('div', cls);
+        // 흐름 사건은 글이 사건 이름까지 담고 있고, 세션 기록은 세션 기록 칸처럼 사건 이름을 앞에 붙인다
+        const sm = el('span', 'sm');
+        if (ses) sm.append(el('span', 'ev', EVENT_LABEL[e.kind] || e.kind), ' ');
+        sm.append(e.summary);
+        row.append(el('time', null, clock(e.at)), el('span', 'k'), el('span', 'ty', e.role), sm);
+        const task = e.taskId && titles.get(e.taskId);
+        row.title = [new Date(e.at).toLocaleString('ko-KR'), task ? `${e.role} · ${task}` : e.role,
+          target && (ses ? '누르면 그 세션 기록을 열어요' : '누르면 그 세션 터미널을 열어요')].filter(Boolean).join('\n');
+        tl.appendChild(row);
+      });
+      wrap.appendChild(tl);
+      return [head, wrap];
     }
 
     function flowHead(f) {
@@ -4041,7 +4160,10 @@
       if (tok) sub.append('·', tok);
       ttlb.append(h1, sub);
       const acts = el('div', 'acts');
-      if (!isFinished(f)) acts.appendChild(button('btn ghost line', '종료', () => cancelFlow(f), 'stop'));
+      const log = button(`btn ghost line tgl${ui.flowLog ? ' on' : ''}`, '기록', toggleFlowLog, 'list');
+      log.title = '이 오케스트레이션에서 누가 언제 무엇을 했는지';
+      acts.appendChild(log);
+      if (!isFinished(f)) acts.append(el('span', 'vsep'), button('btn ghost line', '종료', () => cancelFlow(f), 'stop'));
       head.append(flowBadge(f, true), ttlb, acts);
       return head;
     }
