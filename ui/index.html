@@ -325,8 +325,9 @@
     .proj-h .tag { font-size: 10.5px; color: var(--t3); border: 1px solid var(--line-2); border-radius: 5px; padding: 0 5px; flex-shrink: 0; }
     .proj-h .cnt { font-size: 11px; color: var(--t3); white-space: nowrap; flex-shrink: 0; }
     .proj-h .cnt.acc { color: #1d1006; background: var(--acc); border-radius: 999px; padding: 0 6px; font-weight: 700; }
-    .proj-h .new { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; color: var(--t3); flex-shrink: 0; opacity: 0; }
-    .proj-h:hover .new, .proj-h:focus-within .new { opacity: 1; }
+    /* +·x 단추는 평소 공간을 차지하지 않게 숨겨 두어, 주황 내 차례 숫자가 줄 오른쪽 끝에 딱 붙게 한다 */
+    .proj-h .new { width: 22px; height: 22px; border-radius: 6px; display: none; place-items: center; color: var(--t3); flex-shrink: 0; }
+    .proj-h:hover .new, .proj-h:focus-within .new { display: grid; }
     .proj-h .new:hover { background: var(--raised); color: var(--text); }
     .proj-h .new .svg { width: 14px; height: 14px; }
     .proj-h .new.rm:hover { background: var(--fail-bg); color: var(--fail); }
@@ -866,6 +867,25 @@
 
     /* Gate 1: 작업 고치기 */
     .tks { display: flex; flex-direction: column; gap: 10px; }
+    /* Gate 1 실행 순서 요약 막대 (병렬/직렬 흐름을 한눈에) */
+    .g1-flow { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; margin: 2px 0 12px; padding: 10px 12px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); }
+    .g1-st { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .g1-st-h { font-size: 11px; font-weight: 650; color: var(--t3); display: flex; align-items: center; gap: 5px; }
+    .g1-st-h .par { font-size: 10.5px; color: var(--work); background: rgba(143, 179, 255, 0.10); border-radius: 4px; padding: 0 5px; }
+    .g1-st-items { display: flex; flex-wrap: wrap; gap: 6px; }
+    .g1-node { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 8px; background: var(--raised); border: 1px solid var(--line-2); font-size: 12px; color: var(--text); max-width: 240px; }
+    .g1-node .tk-no { width: 18px; height: 18px; font-size: 10.5px; }
+    .g1-node .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .g1-arr { align-self: center; color: var(--t3); font-size: 13px; padding: 14px 2px 0; }
+    /* Gate 1 읽기 요약 카드 */
+    .tk.sum { padding: 10px 14px; gap: 6px; }
+    .tk-title { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 650; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tk-desc { padding-left: 30px; color: var(--t2); font-size: 12.5px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .tk-meta { padding-left: 30px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .tk-dep-tag { font-size: 11px; color: var(--t3); background: var(--raised); border: 1px solid var(--line); border-radius: 5px; padding: 1px 7px; }
+    .tk-ed-btn { height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line-2); color: var(--t2); font-size: 11.5px; font-weight: 600; flex-shrink: 0; }
+    .tk-ed-btn:hover { background: var(--hover); color: var(--text); }
+    .tk-ed-btn.on { border-color: var(--acc-line); color: var(--acc); background: var(--acc-bg); }
     .tk { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 11px 14px 13px; display: flex; flex-direction: column; gap: 9px; }
     .tk.warn { border-color: var(--acc-line); }
     .tk-h { display: flex; align-items: center; gap: 8px; }
@@ -4596,20 +4616,66 @@
       return d;
     }
 
+    // Gate 1 작업들을 dependsOn 기준으로 실행 단계(1단계, 2단계…)로 묶는다.
+    function gate1Stages(tasks) {
+      const byId = new Map(tasks.map((t, i) => [t.id, i]));
+      const level = new Map();
+      const calc = (idx, seen) => {
+        if (level.has(idx)) return level.get(idx);
+        if (seen.has(idx)) return 0;
+        seen.add(idx);
+        const deps = (tasks[idx].dependsOn || []).map(id => byId.get(id)).filter(j => j !== undefined && j !== idx);
+        const lv = deps.length ? Math.max(...deps.map(j => calc(j, seen))) + 1 : 0;
+        level.set(idx, lv);
+        return lv;
+      };
+      const stages = [];
+      tasks.forEach((t, i) => {
+        const lv = calc(i, new Set());
+        if (!stages[lv]) stages[lv] = [];
+        stages[lv].push({ t, i });
+      });
+      return stages.filter(Boolean);
+    }
+
     function gate1Body(f) {
       const d = g1Draft(f);
+      if (!d.editing) d.editing = new Set();
       const overlaps = fileOverlaps(d.tasks);
       // 오른쪽 리더 설명에 표가 자주 있어 다른 화면보다 넓게
       const grid = el('div', 'g-grid g1');
       const left = el('div');
-      const h = el('div', 'sec-h', '계획 ');
+      const h = el('div', 'sec-h', '설계 ');
       h.appendChild(el('span', 'n', `작업 ${d.tasks.length}`));
       left.appendChild(h);
       if (f.plan?.summary) left.appendChild(mdBlock(f.plan.summary, 'plan-sum'));
+      // 상단 실행 순서 흐름 시각화 (병렬/직렬 한눈에)
+      if (d.tasks.length) {
+        const stages = gate1Stages(d.tasks);
+        const flow = el('div', 'g1-flow');
+        stages.forEach((items, si) => {
+          if (si > 0) flow.appendChild(el('span', 'g1-arr', '→'));
+          const st = el('div', 'g1-st');
+          const sh = el('div', 'g1-st-h', `${si + 1}단계`);
+          if (items.length > 1) sh.appendChild(el('span', 'par', '동시'));
+          const row = el('div', 'g1-st-items');
+          items.forEach(({ t, i }) => {
+            const node = el('span', 'g1-node');
+            node.append(el('span', 'tk-no', String(i + 1)), el('span', 'nm', t.role || t.title || `작업 ${i + 1}`));
+            node.title = `${i + 1}. ${t.role ? `[${t.role}] ` : ''}${t.title || '제목 없음'}`;
+            row.appendChild(node);
+          });
+          st.append(sh, row);
+          flow.appendChild(st);
+        });
+        left.appendChild(flow);
+      }
       const list = el('div', 'tks');
       d.tasks.forEach((t, i) => list.appendChild(taskEditor(f, d, i, overlaps[i])));
       const add = button('tk-add', d.tasks.length >= MAX_FLOW_TASKS ? `작업은 ${MAX_FLOW_TASKS}개까지` : '작업 추가', () => {
-        d.tasks.push({ id: nextTaskId(d.tasks), title: '', detail: '', files: '', doneWhen: '', dependsOn: [], agent: { ...workerDefault() } });
+        const id = nextTaskId(d.tasks);
+        d.tasks.push({ id, title: '', detail: '', files: '', doneWhen: '', dependsOn: [], agent: { ...workerDefault() } });
+        d.editing.add(id);
         d.touched = true;
         bumpFlow(f);
         requestAnimationFrame(() => [...document.querySelectorAll('.tk .ti')].pop()?.focus());
@@ -4646,7 +4712,56 @@
 
     function taskEditor(f, d, i, overlap) {
       const t = d.tasks[i];
+      const key = t.id || `idx-${i}`;
+      const isEditing = d.editing?.has(key) || !t.title.trim();
       const touch = () => { d.touched = true; };
+      const toggleEdit = () => {
+        if (!d.editing) d.editing = new Set();
+        if (d.editing.has(key)) d.editing.delete(key); else d.editing.add(key);
+        bumpFlow(f);
+      };
+      // 작업을 빼면 다른 작업의 "기다릴 작업"에서도 뺀다 (남아 있으면 서버가 400)
+      const x = button('tk-x', null, () => {
+        d.tasks.splice(i, 1);
+        d.tasks.forEach(o => { o.dependsOn = (o.dependsOn || []).filter(id => id !== t.id); });
+        d.editing?.delete(key);
+        touch();
+        bumpFlow(f);
+      }, 'x');
+      x.title = '이 작업 빼기';
+      x.setAttribute('aria-label', `${i + 1}번 작업 빼기`);
+
+      // 기본: 읽기 중심 요약 카드 (담당 · 제목 · AI 선택 · 핵심 설명 · 파일 · 순서). 고칠 때만 편집 펼침
+      if (!isEditing) {
+        const card = el('div', `tk sum${overlap.length ? ' warn' : ''}`);
+        const h = el('div', 'tk-h');
+        h.append(el('span', 'tk-no', String(i + 1)));
+        if (t.role) h.appendChild(el('span', 'tk-role', t.role));
+        const ttl = el('span', 'tk-title', t.title);
+        ttl.title = t.title;
+        const picker = agentPicker(t.agent, false, (v) => { t.agent = v; touch(); bumpFlow(f); });
+        const ed = button('tk-ed-btn', '편집', toggleEdit);
+        h.append(ttl, picker, ed, x);
+        card.appendChild(h);
+        if (t.detail.trim()) card.appendChild(el('div', 'tk-desc', t.detail.trim()));
+        const meta = el('div', 'tk-meta');
+        splitFiles(t.files).forEach(p => meta.appendChild(el('span', 'fchip', p)));
+        const depNums = (t.dependsOn || [])
+          .map(id => d.tasks.findIndex(o => o.id === id))
+          .filter(j => j >= 0)
+          .map(j => `${j + 1}번`);
+        if (depNums.length) meta.appendChild(el('span', 'tk-dep-tag', `${depNums.join(' · ')} 뒤 시작`));
+        if (meta.childNodes.length) card.appendChild(meta);
+        overlap.forEach(o => {
+          const w = el('div', 'tk-warn');
+          w.style.paddingLeft = '30px';
+          w.append(icon('alert'), `${o.j + 1}번 작업과 같은 파일을 고쳐요`);
+          o.files.forEach(p => w.appendChild(el('span', 'fchip warn', p)));
+          card.appendChild(w);
+        });
+        return card;
+      }
+
       const card = el('div', `tk${overlap.length ? ' warn' : ''}`);
       const h = el('div', 'tk-h');
       const title = el('input', 'ti');
@@ -4654,18 +4769,10 @@
       title.placeholder = '작업 제목';
       title.oninput = () => { t.title = title.value; touch(); };
       title.onchange = () => bumpFlow(f); // 다른 작업의 "기다릴 작업" 칩 제목도 바꾼다
-      // 작업을 빼면 다른 작업의 "기다릴 작업"에서도 뺀다 (남아 있으면 서버가 400)
-      const x = button('tk-x', null, () => {
-        d.tasks.splice(i, 1);
-        d.tasks.forEach(o => { o.dependsOn = (o.dependsOn || []).filter(id => id !== t.id); });
-        touch();
-        bumpFlow(f);
-      }, 'x');
-      x.title = '이 작업 빼기';
-      x.setAttribute('aria-label', `${i + 1}번 작업 빼기`);
+      const doneBtn = button('tk-ed-btn on', '완료', toggleEdit);
       h.append(el('span', 'tk-no', String(i + 1)));
       if (t.role) h.appendChild(el('span', 'tk-role', t.role));
-      h.append(title, x);
+      h.append(title, doneBtn, x);
       const g = el('div', 'tk-g');
       const detail = el('textarea');
       detail.rows = 2;
@@ -4722,13 +4829,6 @@
       const d = g1Draft(f);
       const bar = el('div', 'fl-act');
       const sum = el('div', 'sum');
-      sum.appendChild(el('b', null, `작업 ${d.tasks.length}개`));
-      // 맡을 AI 요약: 아이콘 + 수
-      const counts = new Map();
-      d.tasks.forEach(t => { const k = t.agent?.adapterId; if (k) counts.set(k, (counts.get(k) || 0) + 1); });
-      const ags = el('span', 'ags');
-      counts.forEach((n, id) => ags.append(choiceIcon({ adapterId: id }), `${agentOf(id).name} ${n} `));
-      sum.appendChild(ags);
       const ov = fileOverlaps(d.tasks).filter(x => x.length).length;
       if (ov) {
         const w = el('span', 'warn');
@@ -5452,7 +5552,8 @@
       try {
         const updated = await postJson(`/api/flows/${encodeURIComponent(f.id)}/cancel`, 'POST');
         flows.set(updated.id, updated);
-        render();
+        toast('오케스트레이션을 종료했어요.');
+        backHome(updated.projectId || f.projectId);
       } catch (e) { toast(e.message, true); }
     }
 
@@ -5536,6 +5637,8 @@
         });
         writePref('fit.flowWorker', JSON.stringify(nf.worker));
         flows.set(f.id, f);
+        ui.flowRolesOpen = false;
+        renderFlowOpts();
         C.prompt.value = '';
         growPrompt();
         openFlow(f.id);
