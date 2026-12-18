@@ -642,8 +642,8 @@ pub fn claude_hook_settings(
         hooks.insert(event.to_string(), all.clone());
     }
     let ask = if no_wait { &guard } else { &handler };
-    // claude 스스로의 허락 요청도 안전장치가 받는다: 사람을 기다리지 않는 세션은 돌려보내고, 전체 액세스면
-    // FIT가 허락하고, 그 밖에는 FIT에 알리기만 한다 (세션 권한 모드는 도중에 바뀔 수 있어 늘 넣는다).
+    // claude 스스로의 허락 요청도 안전장치가 받는다: 규칙 1~3에 걸리면 거절, 사람을 기다리지 않는 세션은
+    // 돌려보내고, 그 밖에는 FIT에 알리기만 한다 (사람이 터미널에서 답하고 FIT는 "확인 필요").
     hooks.insert("PermissionRequest".to_string(), json!([{ "hooks": guard }]));
     hooks.insert(
         "PreToolUse".to_string(),
@@ -687,8 +687,6 @@ pub const AGY_ENV_TOKEN: &str = "FIT_HOOK_TOKEN";
 pub const AGY_ENV_WORKSPACE: &str = "FIT_WORKSPACE";
 /// 세션의 프로젝트 ID. agy 세션 시작 hook이 이 프로젝트의 기억 카드 요약을 넣는다.
 pub const AGY_ENV_PROJECT: &str = "FIT_PROJECT";
-/// 사람을 기다리지 않는 agy 세션이면 `1`. agy hook 파일은 폴더마다 하나라 세션별 표시는 환경값으로 넘긴다.
-pub const AGY_ENV_NO_WAIT: &str = "FIT_NO_WAIT";
 /// `fit guard`에 붙이는 "사람을 기다리지 않는 세션" 표시 (claude·codex).
 pub const NO_WAIT_FLAG: &str = "--no-wait";
 
@@ -944,13 +942,6 @@ fn toml_string(text: &str) -> String {
     }
     out.push('"');
     out
-}
-
-/// hook 주소(`<서버>/api/hooks/<세션ID>`)의 세션 ID. 안전장치 hook이 세션 권한 모드를 찾을 때 쓴다.
-pub fn session_of_hook_url(url: &str) -> Option<&str> {
-    url.rsplit_once("/api/hooks/")
-        .map(|(_, id)| id.trim_end_matches('/'))
-        .filter(|id| !id.is_empty() && !id.contains(['/', '\\', '?', '#']))
 }
 
 /// 안전장치가 검사하는 도구 (claude hook matcher).

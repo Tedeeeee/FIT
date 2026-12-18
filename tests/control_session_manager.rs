@@ -132,7 +132,6 @@ fn request(adapter_id: &str, model: Option<&str>, title: Option<&str>, prompt: &
         prompt: Some(prompt.to_string()),
         autonomy_level: None,
         notification_level: None,
-        permission_mode: None,
         workspace: None,
         worktree: None,
         folder: None,
@@ -577,7 +576,6 @@ fn 자율성_알림_수준을_바꾸면_설정이_즉시_반영되고_알림_여
             &unread.id,
             Some(AutonomyLevel::Auto),
             Some(NotificationLevel::All),
-            None,
         )
         .unwrap();
     assert_eq!(updated.autonomy_level, AutonomyLevel::Auto);
@@ -585,9 +583,7 @@ fn 자율성_알림_수준을_바꾸면_설정이_즉시_반영되고_알림_여
     assert!(updated.should_notify);
 
     // 값을 비워 보내면 기존 설정을 그대로 둔다.
-    let unchanged = manager
-        .update_preferences(&unread.id, None, None, None)
-        .unwrap();
+    let unchanged = manager.update_preferences(&unread.id, None, None).unwrap();
     assert_eq!(unchanged.autonomy_level, AutonomyLevel::Auto);
     assert_eq!(unchanged.notification_level, NotificationLevel::All);
 }
@@ -626,7 +622,7 @@ fn 빈_프롬프트_미등록_어댑터_존재하지_않는_세션은_명확한_
         Err(SessionError::NotFound(_))
     ));
     assert!(matches!(
-        manager.update_preferences("sess-missing", None, None, None),
+        manager.update_preferences("sess-missing", None, None),
         Err(SessionError::NotFound(_))
     ));
 }

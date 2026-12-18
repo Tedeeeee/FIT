@@ -14,32 +14,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::guard::PermissionMode;
 use super::model::SessionSnapshot;
 use super::session_manager::{SessionError, SessionManager};
 use super::worktree::validate_session_id;
 
 /// 세션 기록 폴더 이름 (`<FIT 데이터>\sessions`).
 pub const SESSIONS_DIR: &str = "sessions";
-
-/// 저장해 둔 세션 기록에서 세션 권한 모드만 읽는다 (ADR-0012). 안전장치 hook은 FIT 서버 없이 명령마다 이걸 읽어서,
-/// 사람이 모드를 바꾸면 돌고 있는 세션에도 다음 도구 호출부터 적용된다. 기록이 없거나 못 읽으면 기본 모드.
-pub fn saved_permission_mode(dir: &Path, session_id: &str) -> PermissionMode {
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct ModeOnly {
-        #[serde(default)]
-        permission_mode: PermissionMode,
-    }
-    if validate_session_id(session_id).is_err() {
-        return PermissionMode::default();
-    }
-    fs::read_to_string(dir.join(format!("{session_id}.json")))
-        .ok()
-        .and_then(|text| serde_json::from_str::<ModeOnly>(&text).ok())
-        .map(|saved| saved.permission_mode)
-        .unwrap_or_default()
-}
 
 /// 할 일이 없을 때 세션 관리자가 사라졌는지(테스트 등) 확인하는 간격. 사라졌으면 쓰는 스레드를 끝낸다.
 const IDLE_CHECK: Duration = Duration::from_secs(5);

@@ -181,7 +181,6 @@ fn session_request(project: Option<&str>) -> NewSession {
         prompt: Some("배포해 줘".into()),
         autonomy_level: None,
         notification_level: None,
-        permission_mode: None,
         workspace: None,
         worktree: None,
         folder: None,

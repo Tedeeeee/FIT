@@ -410,7 +410,7 @@ fn 턴이_끝난_뒤_메시지를_보내면_같은_세션에서_이어서_일한
 }
 
 #[test]
-fn 허락_요청은_자동_허락_막음_사람_확인으로_나눠_답한다() {
+fn 허락_요청은_세_가지_막음만_fit가_거절하고_나머지는_사람에게_넘긴다() {
     let fx = Fixture::new();
     let (sessions, _adapter, _fake) = fx.start(|turn, _prompt| {
         let command = |c: &str| json!({ "toolCallId": c, "name": "run_command", "kind": "execute", "title": c, "args": { "CommandLine": c } });
@@ -431,15 +431,25 @@ fn 허락_요청은_자동_허락_막음_사람_확인으로_나눠_답한다() 
     });
     let id = start_session(&sessions, "일해 줘");
 
-    let asked = wait_session(&sessions, &id, |s| s.status == SessionStatus::NeedsReview);
+    // FIT가 대신 허락하지 않는다 (ADR-0014): 읽기 명령도 에이전트가 물었으면 사람에게.
+    let waiting_for = |what: &'static str| {
+        wait_session(&sessions, &id, move |s| {
+            s.status == SessionStatus::NeedsReview
+                && s.attention_reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains(what))
+        })
+    };
+    let status = waiting_for("git status");
     assert!(
-        asked
+        status
             .attention_reason
-            .as_deref()
             .unwrap()
-            .contains("rm -rf build"),
-        "{asked:#?}"
+            .contains("에이전트가 사람에게 허락을 물었어요")
     );
+    sessions.answer_permission(&id, true).unwrap();
+
+    waiting_for("rm -rf build");
     assert!(
         sessions.send_message(&id, "딴 얘기").is_err(),
         "허락을 기다리는 중에는 메시지를 받지 않는다"
@@ -450,13 +460,7 @@ fn 허락_요청은_자동_허락_막음_사람_확인으로_나눠_답한다() 
         "이미 답한 요청"
     );
 
-    let second = wait_session(&sessions, &id, |s| {
-        s.status == SessionStatus::NeedsReview
-            && s.attention_reason
-                .as_deref()
-                .is_some_and(|r| r.contains("curl"))
-    });
-    assert!(second.attention_reason.unwrap().contains("curl"));
+    waiting_for("curl");
     sessions.answer_permission(&id, false).unwrap();
 
     let done = wait_session(&sessions, &id, |s| s.status == SessionStatus::Unread);

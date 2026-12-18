@@ -9,8 +9,6 @@
 //! - 새 폴더 만들기: 폴더를 만들고 `git init` + 빈 첫 커밋까지 한 뒤 추가한다 (작업 폴더를 만들려면 커밋이 하나는 있어야 한다).
 //! - 저장소 찾기: 흔한 위치(드라이브 바로 아래, 사용자·문서·바탕화면·source\repos 등)의 한 단계 아래 폴더 중
 //!   아직 목록에 없는 git 저장소를 보여 준다. 깊이 뒤지지 않는다.
-//! - 프로젝트마다 사람이 허락한 명령(`allowCommands`, ADR-0011)을 같은 파일에 둔다. 저장소 안이 아니라서
-//!   에이전트가 스스로 목록을 늘릴 수 없다(안전장치 규칙 1이 FIT 데이터 폴더 쓰기를 막는다). 안전장치는 명령마다 이 파일을 읽는다.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,7 +17,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
-use super::guard;
 use super::worktree::{NamedWorktree, WorktreeManager};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,9 +36,6 @@ pub struct Project {
     /// 이름을 붙인 워크트리들 (목록을 줄 때마다 새로 읽는다). 세션 여러 개가 같이 쓴다.
     #[serde(default)]
     pub worktrees: Vec<NamedWorktree>,
-    /// 이 프로젝트에서 사람이 허락한 명령 (안전장치가 자동 허락한다, ADR-0011).
-    #[serde(default)]
-    pub allow_commands: Vec<String>,
 }
 
 /// 찾은 저장소 (아직 프로젝트 목록에 없음)
@@ -80,12 +74,10 @@ pub struct ProjectRegistry {
     store: Option<PathBuf>,
 }
 
+/// 저장된 프로젝트 하나. 예전에 쓰던 `allowCommands`(ADR-0011, 폐기)가 남아 있어도 읽을 때 무시하고, 다시 쓸 때 빠진다.
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct StoredProject {
     path: PathBuf,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    allow_commands: Vec<String>,
 }
 
 /// `projects.json` 모양.
@@ -113,32 +105,22 @@ impl ProjectRegistry {
             store,
         };
         let workspace_root = workspace.repo_root().to_path_buf();
-        let first = || StoredProject {
-            path: workspace_root.clone(),
-            allow_commands: Vec::new(),
+        let paths: Vec<PathBuf> = match registry.load() {
+            Some(StoredList::All { projects }) => projects.into_iter().map(|p| p.path).collect(),
+            Some(StoredList::Added(added)) => std::iter::once(workspace_root.clone())
+                .chain(added.into_iter().map(|p| p.path))
+                .collect(),
+            None => vec![workspace_root.clone()],
         };
-        let stored: Vec<StoredProject> = match registry.load() {
-            Some(StoredList::All { projects }) => projects,
-            Some(StoredList::Added(added)) => std::iter::once(first()).chain(added).collect(),
-            None => vec![first()],
-        };
-        for stored in stored {
-            let opened = if stored.path == workspace_root {
+        for path in paths {
+            let opened = if path == workspace_root {
                 registry.insert_with(&workspace_root, workspace.clone());
                 Ok(())
             } else {
-                registry.insert(&stored.path).map(|_| ())
+                registry.insert(&path).map(|_| ())
             };
             if let Err(e) = opened {
                 tracing::warn!("저장된 프로젝트를 열지 못해 건너뜁니다: {e:?}");
-                continue;
-            }
-            if let Some(entry) = registry
-                .lock()
-                .iter_mut()
-                .find(|e| e.project.path == stored.path)
-            {
-                entry.project.allow_commands = valid_allow_rules(&stored.allow_commands);
             }
         }
         Arc::new(registry)
@@ -220,27 +202,6 @@ impl ProjectRegistry {
             .iter()
             .map(|e| (e.project.clone(), e.manager.clone()))
             .collect()
-    }
-
-    /// 프로젝트에서 허락한 명령 목록을 바꾼다 (통째로 바꿈). 하나라도 잘못이면 아무것도 바꾸지 않고 그 이유로 거절.
-    pub fn set_allow_commands(
-        &self,
-        id: &str,
-        rules: &[String],
-    ) -> Result<Vec<String>, ProjectError> {
-        let rules = guard::check_allow_rules(rules).map_err(ProjectError::BadRequest)?;
-        {
-            let mut entries = self.lock();
-            let entry = entries
-                .iter_mut()
-                .find(|e| e.project.id == id)
-                .ok_or_else(|| {
-                    ProjectError::NotFound(format!("프로젝트를 찾을 수 없습니다: {id}"))
-                })?;
-            entry.project.allow_commands = rules.clone();
-        }
-        self.save()?;
-        Ok(rules)
     }
 
     /// `parent` 아래에 `name` 폴더를 새로 만들어 git 저장소로 시작하고 프로젝트로 추가한다.
@@ -345,7 +306,6 @@ impl ProjectRegistry {
                 .iter()
                 .map(|e| StoredProject {
                     path: e.project.path.clone(),
-                    allow_commands: e.project.allow_commands.clone(),
                 })
                 .collect(),
         };
@@ -369,52 +329,20 @@ impl ProjectRegistry {
 /// - ID는 [`ProjectRegistry::new`]처럼 적힌 순서대로 붙인다.
 /// - 파일이 없거나 예전 모양(FIT를 켠 폴더가 빠져 있음)이면 빈 목록.
 pub fn stored_projects(store: &Path) -> Vec<(String, PathBuf)> {
-    stored_entries(store)
-        .into_iter()
-        .map(|(id, stored)| (id, stored.path))
-        .collect()
-}
-
-/// [`stored_projects`]처럼 ID를 붙인 저장 항목 전체.
-fn stored_entries(store: &Path) -> Vec<(String, StoredProject)> {
     let Some(StoredList::All { projects }) = fs::read_to_string(store)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
     else {
         return Vec::new();
     };
-    let mut out: Vec<(String, StoredProject)> = Vec::new();
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
     for stored in projects {
-        if out.iter().any(|(_, known)| known.path == stored.path) {
+        if out.iter().any(|(_, path)| *path == stored.path) {
             continue;
         }
         let taken: Vec<String> = out.iter().map(|(id, _)| id.clone()).collect();
         let id = project_for(&stored.path, &taken).id;
-        out.push((id, stored));
-    }
-    out
-}
-
-/// 폴더(세션 작업 폴더)가 속한 프로젝트에서 사람이 허락한 명령. FIT 서버 없이 안전장치(`fit guard`)가 읽는다.
-/// 파일을 사람이 손으로 고쳤어도 규칙([`guard::check_allow_rule`])에 맞지 않는 줄은 쓰지 않는다.
-pub fn allowed_commands(data_dir: &Path, folder: &Path) -> Vec<String> {
-    let Some(id) = project_of_folder(data_dir, folder) else {
-        return Vec::new();
-    };
-    stored_entries(&data_dir.join("projects.json"))
-        .into_iter()
-        .find(|(known, _)| *known == id)
-        .map(|(_, stored)| valid_allow_rules(&stored.allow_commands))
-        .unwrap_or_default()
-}
-
-/// 규칙에 맞는 허락 명령만 (잘못된 줄은 버린다).
-fn valid_allow_rules(rules: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for rule in rules.iter().filter_map(|r| guard::check_allow_rule(r).ok()) {
-        if !out.contains(&rule) && out.len() < guard::ALLOW_RULES_MAX {
-            out.push(rule);
-        }
+        out.push((id, stored.path));
     }
     out
 }
@@ -650,6 +578,5 @@ fn project_for(repo_root: &Path, taken: &[String]) -> Project {
         git: false,
         branch: None,
         worktrees: Vec::new(),
-        allow_commands: Vec::new(),
     }
 }

@@ -4,9 +4,9 @@
 //! - 상태: 메시지를 보내면 일하는 중, 답이 끝나면(`end_turn`) 안 읽음. 도구 사용은 세션 기록에 쌓인다.
 //! - 턴이 끝나도 프로세스는 살아 있어, 흐름이나 사람이 [`AgentAdapter::send_message`]로 이어서 시킬 수 있다.
 //! - 안전장치
-//!   1. CLI가 허락을 구하면([`session/request_permission`]) FIT가 답한다: 명령은 [`guard::classify_command`]로
-//!      자동 허락·막음·사람 확인을 나누고, 파일은 작업 폴더 밖이거나 비밀 파일이면 막는다.
-//!      사람 확인이면 "확인 필요"로 멈추고 [`AgentAdapter::answer_permission`]을 기다린다.
+//!   1. CLI가 허락을 구하면([`session/request_permission`]) 안전장치 규칙(비밀 파일·위험한 push, 파일은 작업 폴더 밖 쓰기)에
+//!      걸리는 것만 FIT가 거절하고, 그 밖에는 사람에게 넘긴다 — "확인 필요"로 멈추고 [`AgentAdapter::answer_permission`]을
+//!      기다린다. FIT가 대신 허락하는 것은 FIT 기억 카드 명령뿐이다 (ADR-0014).
 //!   2. CLI가 묻지 않고 쓴 파일(CLI 설정의 신뢰 폴더 안이면 묻지 않는다)이 작업 폴더 밖이거나 비밀 파일이면,
 //!      그 자리에서 턴을 멈추고 "확인 필요"로 알린다. 이 경우 그 한 번의 쓰기는 이미 일어난 뒤다.
 
@@ -22,9 +22,8 @@ use chrono::Utc;
 use serde_json::{Map, Value, json};
 
 use super::{AdapterRun, AgentAdapter};
-use crate::control::config;
-use crate::control::guard::{self, CommandVerdict};
-use crate::control::projects::{self, ProjectRegistry};
+use crate::control::guard;
+use crate::control::projects::ProjectRegistry;
 use crate::control::worktree::WorktreeManager;
 use crate::harness::agent_loop::{AgentLoopResult, LoopStatus};
 use crate::harness::event::AgentEvent;
@@ -596,18 +595,18 @@ impl Conn<'_> {
         Ok(())
     }
 
-    /// 허락 요청에 FIT가 답할 내용.
+    /// 허락 요청에 FIT가 답할 내용 (ADR-0014). 에이전트가 스스로 사람에게 묻는 것이라, 안전장치 규칙에 걸리면 거절하고
+    /// FIT 기억 카드 명령은 허락하고, 그 밖에는 사람에게 넘긴다 (FIT가 대신 허락하지 않는다).
     fn decide(&self, tool: &Value) -> Decision {
+        let ask = || Decision::Ask("에이전트가 사람에게 허락을 물었어요".to_string());
         if let Some(command) = command_of(tool) {
-            // 이 세션 작업 폴더 안 `cd`·`mkdir`와 프로젝트에서 허락한 명령(ADR-0011)도 자동 허락.
-            let allowed = config::fit_data_dir()
-                .map(|data| projects::allowed_commands(&data, &self.worktree))
-                .unwrap_or_default();
-            return match guard::classify_command_in(&command, Some(&self.worktree), &allowed) {
-                CommandVerdict::Allow => Decision::Allow,
-                CommandVerdict::Ask(why) => Decision::Ask(why),
-                CommandVerdict::Block(reason) => Decision::Block(reason),
-            };
+            if let Some(reason) = guard::check_command(&command) {
+                return Decision::Block(reason);
+            }
+            if guard::is_fit_memory_command(&command) {
+                return Decision::Allow;
+            }
+            return ask();
         }
         let paths = tool_paths(tool);
         if paths.is_empty() {
@@ -635,7 +634,7 @@ impl Conn<'_> {
                 ));
             }
         }
-        Decision::Allow
+        ask()
     }
 
     fn reply_permission(&mut self, id: &Value, options: &Value, allow: bool) -> Result<(), String> {

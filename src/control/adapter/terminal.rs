@@ -16,8 +16,8 @@ use chrono::Utc;
 
 use super::{AdapterRun, AgentAdapter, WorkspaceInfo};
 use crate::control::hooks::{
-    AGY_ENV_NO_WAIT, AGY_ENV_PROJECT, AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE,
-    AGY_HOOKS_FILE, AGY_HOOKS_NAME, HookRegistry, agy_hook_spec, codex_hook_args,
+    AGY_ENV_PROJECT, AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE, AGY_HOOKS_FILE, AGY_HOOKS_NAME,
+    HookRegistry, agy_hook_spec, codex_hook_args,
 };
 use crate::control::model::WorkspaceKind;
 use crate::control::projects::ProjectRegistry;
@@ -876,9 +876,6 @@ impl TerminalAgentAdapter {
                         ));
                         if let Some(project) = project {
                             env.push((AGY_ENV_PROJECT.to_string(), project.to_string()));
-                        }
-                        if run.no_wait {
-                            env.push((AGY_ENV_NO_WAIT.to_string(), "1".to_string()));
                         }
                         Some((Vec::new(), env))
                     })

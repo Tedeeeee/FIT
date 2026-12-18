@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::Utc;
-use fit::control::guard::{CommandVerdict, classify_command};
+use fit::control::guard::is_fit_memory_command;
 use fit::control::hooks::{HookRegistry, agy_hook_spec, claude_hook_settings, codex_hook_args};
 use fit::control::journal::{JournalKind, ProjectJournal};
 use fit::control::memory::{
@@ -943,17 +943,13 @@ fn fit_memory_read는_지금_폴더의_프로젝트_카드_원문_한_건만_보
         out.stdout
     );
 
-    // 안전장치: 진짜 FIT 실행 파일의 memory read·search만 읽기로 보고 자동 허락한다.
+    // 안전장치: 진짜 FIT 실행 파일의 memory read·search는 FIT가 허락한다 (그 밖의 명령은 CLI 자체 권한 모드에 맡긴다).
     let exe_text = exe.to_string_lossy().replace('\\', "/");
     for command in [
         format!("\"{exe_text}\" memory read {} --project repo", mine.id),
         format!("& \"{}\" memory search \"빌드 규칙\"", exe.display()),
     ] {
-        assert_eq!(
-            classify_command(&command),
-            CommandVerdict::Allow,
-            "{command}"
-        );
+        assert!(is_fit_memory_command(&command), "{command}");
     }
     for command in [
         format!("\"{exe_text}\" memory delete {}", mine.id),
@@ -961,10 +957,7 @@ fn fit_memory_read는_지금_폴더의_프로젝트_카드_원문_한_건만_보
         "./fit memory read m-1".to_string(),
         "C:/somewhere/fit.exe memory read m-1".to_string(),
     ] {
-        assert!(
-            matches!(classify_command(&command), CommandVerdict::Ask(_)),
-            "{command}"
-        );
+        assert!(!is_fit_memory_command(&command), "{command}");
     }
 }
 
@@ -1500,7 +1493,7 @@ async fn fit_memory_propose는_세션_환경값으로_보내고_세션_밖에서
     );
     assert_eq!(store.proposals("repo").len(), 1);
 
-    // 안전장치: 진짜 FIT 실행 파일의 memory propose는 자동 허락 (따옴표 안의 `;`·`&`·`|`는 글자다).
+    // 안전장치: 진짜 FIT 실행 파일의 memory propose는 FIT가 허락한다 (따옴표 안의 `;`·`&`·`|`는 글자다).
     let exe = std::env::current_exe().unwrap();
     let exe_text = exe.to_string_lossy().replace('\\', "/");
     for command in [
@@ -1509,15 +1502,10 @@ async fn fit_memory_propose는_세션_환경값으로_보내고_세션_밖에서
         ),
         format!("& \"{}\" memory propose --title \"규칙\"", exe.display()),
     ] {
-        assert_eq!(
-            classify_command(&command),
-            CommandVerdict::Allow,
-            "{command}"
-        );
+        assert!(is_fit_memory_command(&command), "{command}");
     }
-    assert!(matches!(
-        classify_command("C:/elsewhere/fit.exe memory propose --title x"),
-        CommandVerdict::Ask(_)
+    assert!(!is_fit_memory_command(
+        "C:/elsewhere/fit.exe memory propose --title x"
     ));
 }
 

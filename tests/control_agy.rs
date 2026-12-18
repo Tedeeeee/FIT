@@ -8,8 +8,7 @@ use std::process::{Command, Stdio};
 
 use fit::control::adapter::{agy_args, agy_resume_args, write_agy_hooks};
 use fit::control::hooks::{
-    AGY_ENV_NO_WAIT, AGY_HOOKS_FILE, AGY_HOOKS_NAME, agy_hook_spec, agy_last_answer, agy_to_claude,
-    map_hook,
+    AGY_HOOKS_FILE, AGY_HOOKS_NAME, agy_hook_spec, agy_last_answer, agy_to_claude, map_hook,
 };
 use fit::control::worktree::WorktreeManager;
 use fit::harness::event::AgentEvent;
@@ -232,7 +231,7 @@ fn run_agy_hook_with(env: &[(&str, &str)], payload: &Value) -> Value {
             "http://127.0.0.1:9/api/hooks/sess-1",
             "tok",
         ])
-        .env_remove(AGY_ENV_NO_WAIT)
+        .env_remove("FIT_NO_WAIT")
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -259,57 +258,38 @@ fn pre_tool(name: &str, args: Value) -> Value {
 }
 
 #[test]
-fn fit_agy_hook은_허락_막음_사람_확인을_agy_말로_답한다() {
+fn fit_agy_hook은_세_가지_막음만_거절하고_나머지는_허락으로_답한다() {
     let decision = |payload: Value| {
         run_agy_hook(&payload)["decision"]
             .as_str()
             .unwrap_or("")
             .to_string()
     };
-    assert_eq!(
-        decision(pre_tool(
-            "run_command",
-            json!({ "CommandLine": "git status" })
-        )),
-        "allow"
+    let command = |line: &str| pre_tool("run_command", json!({ "CommandLine": line }));
+    // agy에는 "CLI 설정대로" 답이 없고 스스로 물을 때 FIT가 알 hook도 없어서, 막을 것 말고는 허락으로 답한다 (ADR-0014).
+    for allowed in [
+        command("git status"),
+        command("rm -rf build"),
+        command("npm install left-pad"),
+        command("echo hi > out.txt"),
+        pre_tool("write_file", json!({ "Path": "a.txt" })),
+    ] {
+        assert_eq!(decision(allowed.clone()), "allow", "{allowed}");
+    }
+    for blocked in [
+        command("git push origin main"),
+        command("git push --force origin fit/x"),
+        command("rm -rf ../outside"),
+        pre_tool("write_file", json!({ "Path": "../outside.txt" })),
+        pre_tool("view_file", json!({ "AbsolutePath": ".env" })),
+    ] {
+        assert_eq!(decision(blocked.clone()), "deny", "{blocked}");
+    }
+    let push = run_agy_hook(&command("git push origin main"));
+    assert!(
+        push["reason"].as_str().unwrap().contains("main/master"),
+        "{push}"
     );
-    assert_eq!(
-        decision(pre_tool("write_file", json!({ "Path": "a.txt" }))),
-        "allow"
-    );
-    assert_eq!(
-        decision(pre_tool(
-            "run_command",
-            json!({ "CommandLine": "git push origin main" })
-        )),
-        "deny"
-    );
-    assert_eq!(
-        decision(pre_tool("write_file", json!({ "Path": "../outside.txt" }))),
-        "deny"
-    );
-    assert_eq!(
-        decision(pre_tool("view_file", json!({ "AbsolutePath": ".env" }))),
-        "deny"
-    );
-    assert_eq!(
-        decision(pre_tool(
-            "run_command",
-            json!({ "CommandLine": "rm -rf ../outside" })
-        )),
-        "deny",
-        "명령으로 작업 폴더 밖을 지우면 막는다"
-    );
-
-    let ask = run_agy_hook(&pre_tool(
-        "run_command",
-        json!({ "CommandLine": "rm -rf build" }),
-    ));
-    assert_eq!(
-        ask["decision"], "force_ask",
-        "캐시된 허락도 무시하고 매번 사람에게"
-    );
-    assert!(ask["reason"].as_str().unwrap().contains("사람 확인"));
 
     assert_eq!(
         run_agy_hook(&json!({ "hookEventName": "PostInvocation" })),
@@ -320,24 +300,11 @@ fn fit_agy_hook은_허락_막음_사람_확인을_agy_말로_답한다() {
 }
 
 #[test]
-fn 사람을_기다리지_않는_agy_세션은_사람_확인_명령을_묻지_않고_거절한다() {
-    let no_wait = [(AGY_ENV_NO_WAIT, "1")];
+fn 사람을_기다리지_않는_agy_작업자도_같은_답이라_사람을_기다리며_멈추지_않는다() {
+    // 예전 FIT가 넣던 `FIT_NO_WAIT=1`이 남아 있어도 답은 같다: 묻지(force_ask) 않는다.
+    let no_wait = [("FIT_NO_WAIT", "1")];
     let remove = pre_tool("run_command", json!({ "CommandLine": "rm -rf build" }));
-    let deferred = run_agy_hook_with(&no_wait, &remove);
-    assert_eq!(deferred["decision"], "deny", "force_ask 대신 거절");
-    let reason = deferred["reason"].as_str().unwrap();
-    assert!(
-        reason.contains("사람 확인") && reason.contains("기다리지 않아서"),
-        "{reason}"
-    );
-
-    assert_eq!(
-        run_agy_hook_with(
-            &no_wait,
-            &pre_tool("run_command", json!({ "CommandLine": "git status 2>&1" }))
-        )["decision"],
-        "allow"
-    );
+    assert_eq!(run_agy_hook_with(&no_wait, &remove)["decision"], "allow");
     let push = run_agy_hook_with(
         &no_wait,
         &pre_tool(
@@ -347,11 +314,6 @@ fn 사람을_기다리지_않는_agy_세션은_사람_확인_명령을_묻지_�
     );
     assert_eq!(push["decision"], "deny");
     assert!(!push["reason"].as_str().unwrap().contains("기다리지 않아서"));
-    assert_eq!(
-        run_agy_hook_with(&[(AGY_ENV_NO_WAIT, "")], &remove)["decision"],
-        "force_ask",
-        "빈 값은 꺼진 것"
-    );
 }
 
 #[test]

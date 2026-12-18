@@ -518,7 +518,7 @@ async fn 세션_이름을_바꾸면_목록에도_새_이름이_보이고_빈_이
 }
 
 #[tokio::test]
-async fn 세션_권한_모드는_만들_때_고르고_나중에_바꾸면_기록에_남고_다른_출처는_막는다() {
+async fn 세션_권한_모드는_없어서_예전_화면이_보내도_무시하고_설정_바꾸기는_다른_출처를_막는다() {
     let app = app();
     let created = call(
         &app,
@@ -533,59 +533,33 @@ async fn 세션_권한_모드는_만들_때_고르고_나중에_바꾸면_기록
     )
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.text);
-    assert_eq!(created.json()["permissionMode"], "AUTO");
+    assert!(
+        created.json().get("permissionMode").is_none(),
+        "{}",
+        created.text
+    );
     let id = created.json()["id"].as_str().unwrap().to_string();
     poll_until_status(&app, &id, "UNREAD").await;
     let uri = format!("/api/sessions/{id}/preferences");
 
+    let before = call(&app, Method::GET, &format!("/api/sessions/{id}"), None)
+        .await
+        .json();
     let changed = call(
         &app,
         Method::PATCH,
         &uri,
-        Some(json!({ "permissionMode": "FULL" })),
+        Some(json!({ "permissionMode": "FULL", "notificationLevel": "ALL" })),
     )
     .await;
     assert_eq!(changed.status, StatusCode::OK, "{}", changed.text);
     let changed = changed.json();
-    assert_eq!(changed["permissionMode"], "FULL");
-    let last = changed["logs"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!(last["eventType"], "PermissionModeChanged");
-    assert_eq!(last["summary"], "대신 승인 → 전체 액세스");
-
-    let same = call(
-        &app,
-        Method::PATCH,
-        &uri,
-        Some(json!({ "permissionMode": "FULL" })),
-    )
-    .await
-    .json();
+    assert!(changed.get("permissionMode").is_none(), "{changed}");
+    assert_eq!(changed["notificationLevel"], "ALL");
     assert_eq!(
-        same["logs"].as_array().unwrap().len(),
         changed["logs"].as_array().unwrap().len(),
-        "같은 모드로 바꾸면 기록하지 않는다"
-    );
-
-    let bad = call(
-        &app,
-        Method::PATCH,
-        &uri,
-        Some(json!({ "permissionMode": "YOLO" })),
-    )
-    .await;
-    assert!(bad.status.is_client_error(), "{}", bad.status);
-
-    let other = call(
-        &app,
-        Method::POST,
-        "/api/sessions",
-        Some(json!({ "adapterId": "fit-demo", "prompt": "프로젝트 구조 조회" })),
-    )
-    .await;
-    assert_eq!(
-        other.json()["permissionMode"],
-        "ACCEPT_EDITS",
-        "고르지 않으면 편집 허용"
+        before["logs"].as_array().unwrap().len(),
+        "기록이 늘지 않는다"
     );
 
     let foreign = Request::builder()
@@ -593,7 +567,9 @@ async fn 세션_권한_모드는_만들_때_고르고_나중에_바꾸면_기록
         .uri(&uri)
         .header(header::ORIGIN, "https://evil.example")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "permissionMode": "FULL" }).to_string()))
+        .body(Body::from(
+            json!({ "notificationLevel": "NEEDS_REVIEW_ONLY" }).to_string(),
+        ))
         .unwrap();
     assert_eq!(send(&app, foreign).await.status, StatusCode::FORBIDDEN);
 }

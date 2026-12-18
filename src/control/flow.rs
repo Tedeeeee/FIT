@@ -3210,7 +3210,7 @@ const REPORT_SHAPE: &str = "{\"decisions\": [{\"choice\": \"고른 방법\", \"r
 /// 작업자에게: 끝내기 직전에 복기를 남긴다 (ADR-0010).
 fn report_note() -> String {
     format!(
-        "끝내기 직전에, 사람이 나중에 되짚을 복기를 이 폴더의 {REPORT_FILE} 파일에 파일 쓰기 도구로 남기세요 (셸 명령으로 파일을 쓰면 사람 확인이라 돌려보내져요. FIT가 읽고 커밋에서는 빼요). 모양: {REPORT_SHAPE}. decisions에는 여러 방법 중 고른 것과 사람 대신 정한 것(돌려받은 질문 포함)만 {REPORT_ITEMS_MAX}개까지, intents에는 바꾼 파일마다 하나씩, checks에는 {REPORT_ITEMS_MAX}개까지 적고, 없으면 빈 목록으로 두세요."
+        "끝내기 직전에, 사람이 나중에 되짚을 복기를 이 폴더의 {REPORT_FILE} 파일에 파일 쓰기 도구로 남기세요 (셸 명령으로 쓰면 허락을 물을 수 있고, 물으면 FIT가 돌려보내요. FIT가 읽고 커밋에서는 빼요). 모양: {REPORT_SHAPE}. decisions에는 여러 방법 중 고른 것과 사람 대신 정한 것(돌려받은 질문 포함)만 {REPORT_ITEMS_MAX}개까지, intents에는 바꾼 파일마다 하나씩, checks에는 {REPORT_ITEMS_MAX}개까지 적고, 없으면 빈 목록으로 두세요."
     )
 }
 
@@ -3223,7 +3223,7 @@ fn report_reminder() -> String {
 
 /// 검토 담당에게: 읽기만 하면 되니 사람을 기다릴 일이 없다.
 const REVIEW_NO_WAIT_NOTE: &str =
-    "사람에게 묻거나 허락을 기다리지 마세요 (사람 확인이 필요한 명령과 질문은 FIT가 돌려보내요).";
+    "사람에게 묻거나 허락을 기다리지 마세요 (사람에게 허락을 묻는 명령과 질문은 FIT가 돌려보내요).";
 
 pub fn plan_review_prompt(flow: &FlowSnapshot) -> String {
     format!(

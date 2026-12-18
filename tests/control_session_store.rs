@@ -15,7 +15,6 @@ use chrono::Utc;
 use fit::control::adapter::{
     AdapterRun, AgentAdapter, TerminalAgentAdapter, claude_resume_args, codex_resume_args,
 };
-use fit::control::guard::PermissionMode;
 use fit::control::model::{
     AutonomyLevel, NotificationLevel, SessionLogEntry, SessionSnapshot, SessionStatus,
     TranscriptUsage,
@@ -24,7 +23,7 @@ use fit::control::projects::ProjectRegistry;
 use fit::control::session_manager::{
     NewSession, SessionBroadcaster, SessionError, SessionManager, noop_broadcaster,
 };
-use fit::control::session_store::{SessionStore, saved_permission_mode};
+use fit::control::session_store::SessionStore;
 use fit::control::terminal::{TerminalRegistry, TerminalSpec};
 use fit::control::web::build_app_full;
 use fit::control::worktree::WorktreeManager;
@@ -576,7 +575,6 @@ fn saved_snapshot(id: &str, status: SessionStatus) -> SessionSnapshot {
         status,
         autonomy_level: AutonomyLevel::Assisted,
         notification_level: NotificationLevel::ErrorsAndApprovals,
-        permission_mode: Default::default(),
         attention_reason: None,
         final_message: None,
         should_notify: false,
@@ -717,42 +715,35 @@ fn 바꾼_세션_이름은_저장되어_다시_켜도_남는다() {
 }
 
 #[test]
-fn 바꾼_세션_권한_모드는_저장되어_hook이_세션_파일에서_읽고_다시_켜도_남는다() {
+fn 예전에_저장한_세션_권한_모드가_남은_기록도_그대로_읽고_다시_쓸_때는_뺀다() {
+    // 세션 권한 모드(ADR-0012)는 없앴다 (ADR-0014). 그 전에 저장한 기록에는 `permissionMode`가 남아 있다.
     let dir = TempDir::new().unwrap();
     let sessions = dir.path().join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let mut old =
+        serde_json::to_value(saved_snapshot("sess-oldmode", SessionStatus::Unread)).unwrap();
+    old["permissionMode"] = serde_json::json!("FULL");
+    fs::write(sessions.join("sess-oldmode.json"), old.to_string()).unwrap();
+
     let store = SessionStore::new(sessions.clone());
     let manager = manager_with_store(RecordingAdapter::new(false), &store);
-    let started = start(&manager, "rec");
-    wait_finished(&manager, &started.id);
-    assert_eq!(
-        saved_permission_mode(&sessions, &started.id),
-        PermissionMode::AcceptEdits
-    );
-    manager
-        .update_preferences(&started.id, None, None, Some(PermissionMode::Ask))
-        .unwrap();
-    wait_saved(&sessions, &started.id, |s| {
-        s.permission_mode == PermissionMode::Ask
-    });
-    assert_eq!(
-        saved_permission_mode(&sessions, &started.id),
-        PermissionMode::Ask
-    );
-    assert_eq!(
-        saved_permission_mode(&sessions, "../sessions/x"),
-        PermissionMode::AcceptEdits,
-        "이상한 세션 ID는 기본 모드"
-    );
-    assert_eq!(
-        saved_permission_mode(&sessions, "sess-none"),
-        PermissionMode::AcceptEdits
+    let restored = manager
+        .get_session("sess-oldmode")
+        .expect("옛 필드가 있어도 읽는다");
+    assert_eq!(restored.title, "지난 세션");
+    assert!(
+        serde_json::to_value(&restored)
+            .unwrap()
+            .get("permissionMode")
+            .is_none()
     );
 
-    let again = SessionStore::new(sessions.clone());
-    let manager2 = manager_with_store(RecordingAdapter::new(false), &again);
-    assert_eq!(
-        manager2.get_session(&started.id).unwrap().permission_mode,
-        PermissionMode::Ask
+    manager.rename_session("sess-oldmode", "새 이름").unwrap();
+    wait_saved(&sessions, "sess-oldmode", |s| s.title == "새 이름");
+    let text = fs::read_to_string(sessions.join("sess-oldmode.json")).unwrap();
+    assert!(
+        !text.contains("permissionMode"),
+        "다시 쓴 기록에는 없다: {text}"
     );
 }
 

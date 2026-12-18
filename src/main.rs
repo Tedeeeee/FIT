@@ -205,15 +205,16 @@ fn run_hook(args: &[String]) {
 }
 
 /// Antigravity(`agy`) hook: `<작업 폴더> <hook 주소> <토큰>`. stdin의 agy hook 입력을 읽어
-/// - 도구 사용 직전(PreToolUse)이면 안전장치로 판단해 agy에 답한다: 막음 → `deny`, 사람 확인 → `force_ask`
-///   (agy가 터미널에서 묻고 FIT는 "확인 필요"), 그 밖 → `allow`. agy가 따로 묻지 않게 FIT가 모두 정한다.
+/// - 도구 사용 직전(PreToolUse)이면 안전장치로 판단해 agy에 답한다: 규칙 1~3에 걸리면 `deny`, 그 밖 → `allow`.
+///   agy에는 "CLI 설정대로" 답이 없고(빈 답도 `allow`), agy가 스스로 물으면 FIT가 알 hook이 없어서
+///   사람을 기다리지 않는 작업자가 멈출 수 있다 — 그래서 막을 것만 막고 나머지는 허락으로 답한다 (ADR-0014).
 /// - 그 밖의 hook은 `{}`로 답하고, FIT에 필요한 것만 claude 모양으로 바꿔 보낸다.
 /// - 입력을 못 읽으면 `{}` (agy는 hook 오류면 그냥 진행한다).
 fn run_agy_hook(args: &[String]) {
-    use fit::control::guard::{GuardDecision, no_wait_reply};
+    use fit::control::guard::GuardDecision;
     use fit::control::hooks::{
-        AGY_ENV_NO_WAIT, AGY_ENV_PROJECT, AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE,
-        GUARD_BLOCKED_EVENT, GUARD_DEFERRED_EVENT, agy_to_claude, forward_hook,
+        AGY_ENV_PROJECT, AGY_ENV_TOKEN, AGY_ENV_URL, AGY_ENV_WORKSPACE, GUARD_BLOCKED_EVENT,
+        agy_to_claude, forward_hook,
     };
     use std::io::Read;
     let mut body = Vec::new();
@@ -265,13 +266,7 @@ fn run_agy_hook(args: &[String]) {
             serde_json::json!({ "decision": decision, "reason": reason })
         );
     };
-    let worktree_path = std::path::Path::new(&worktree);
-    match fit::control::guard::decide(
-        &claude,
-        worktree_path,
-        &project_allow_rules(worktree_path),
-        session_permission_mode(&url),
-    ) {
+    match fit::control::guard::decide(&claude, std::path::Path::new(&worktree)) {
         // agy 터미널 sandbox는 localhost를 막아 `fit memory propose`가 FIT에 닿지 못한다
         // (`BypassSandbox`는 agy가 사람에게 따로 물어서 쓰지 않는다). sandbox 밖인 이 hook이 제안을 대신 보내고,
         // 명령은 그 결과만 보여 주는 `fit memory propose --reply …`로 바꾼다 (agy hook의 `overwrite`).
@@ -302,39 +297,7 @@ fn run_agy_hook(args: &[String]) {
             claude["fit_reason"] = reason.into();
             forward(&claude);
         }
-        // 사람을 기다리지 않는 세션(오케스트레이션 작업자·검토 담당): 묻지 않고 돌려보내고 미룬 명령으로 남긴다.
-        GuardDecision::Ask(reason) if from_env(AGY_ENV_NO_WAIT).is_some() => {
-            reply("deny", &no_wait_reply(&reason));
-            claude["hook_event_name"] = GUARD_DEFERRED_EVENT.into();
-            claude["fit_reason"] = reason.into();
-            forward(&claude);
-        }
-        GuardDecision::Ask(reason) => {
-            reply("force_ask", &reason);
-            claude["hook_event_name"] = "PermissionRequest".into();
-            forward(&claude);
-        }
     }
-}
-
-/// 이 hook 주소(`…/api/hooks/<세션ID>`)의 세션 권한 모드 (`<FIT 데이터>\sessions\<세션ID>.json`, ADR-0012).
-/// hook은 도구 호출마다 새로 읽어서, 사람이 모드를 바꾸면 돌고 있는 세션에도 바로 적용된다. 모르면 기본 모드.
-fn session_permission_mode(hook_url: &str) -> fit::control::guard::PermissionMode {
-    use fit::control::session_store::{SESSIONS_DIR, saved_permission_mode};
-    let Some(session) = fit::control::hooks::session_of_hook_url(hook_url) else {
-        return Default::default();
-    };
-    fit::control::config::fit_data_dir()
-        .map(|data| saved_permission_mode(&data.join(SESSIONS_DIR), session))
-        .unwrap_or_default()
-}
-
-/// 작업 폴더가 속한 프로젝트에서 사람이 허락한 명령 (`<FIT 데이터>\projects.json`, ADR-0011).
-/// hook은 명령마다 새로 읽어서, 사람이 목록을 바꾸면 돌고 있는 세션에도 바로 적용된다.
-fn project_allow_rules(worktree: &std::path::Path) -> Vec<String> {
-    fit::control::config::fit_data_dir()
-        .map(|data| fit::control::projects::allowed_commands(&data, worktree))
-        .unwrap_or_default()
 }
 
 /// `fit memory …`: 프로젝트 기억 카드 읽기·제안 ([`fit::control::memory::memory_command`]).
@@ -373,17 +336,17 @@ fn fit_exe_path() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("fit"))
 }
 
-/// claude PreToolUse hook: 안전장치 규칙에 걸리면 거절 JSON을 stdout에 쓰고 FIT에 알린다.
+/// claude·codex 안전장치 hook (`fit guard`): 규칙 1~3에 걸리면 거절 JSON을 stdout에 쓰고 FIT에 알린다.
+/// 그 밖에는 아무것도 쓰지 않아 CLI 자체 권한 모드대로 간다 (ADR-0014).
 /// 인자: `[--codex] [--no-wait] <작업 폴더> [<hook 주소> <토큰>]`. 입력을 못 읽으면 막지 않는다(아무것도 안 씀).
-/// - `--no-wait`(사람을 기다리지 않는 세션): 사람 확인 명령·선택지 질문·claude의 허락 요청을 돌려보내고
+/// - `PermissionRequest`(claude가 스스로 사람에게 허락을 물음): 규칙 1~3에 걸리면 거절, 아니면 FIT에 알려
+///   `확인 필요`가 된다 (사람은 터미널에서 답한다).
+/// - `--no-wait`(사람을 기다리지 않는 세션): 선택지 질문과 claude의 허락 요청을 돌려보내고
 ///   FIT에 "미룬 명령"으로 알린다 (되풀이 막힘으로 세지 않는다).
 fn run_guard(args: &[String]) {
-    use fit::control::guard::{
-        ALLOW_REASON, GuardDecision, NO_WAIT_QUESTION, PermissionMode, is_edit_tool, no_wait_reply,
-    };
+    use fit::control::guard::{ALLOW_REASON, GuardDecision, NO_WAIT_QUESTION, no_wait_reply};
     use fit::control::hooks::{GUARD_BLOCKED_EVENT, GUARD_DEFERRED_EVENT, NO_WAIT_FLAG};
     use std::io::Read;
-    // codex는 PreToolUse의 "ask"를 받지 않아, 사람 확인이 필요하면 거절하고 사람에게 물어보라고 한다.
     let (mut codex, mut no_wait, mut args) = (false, false, args);
     while let Some(flag) = args.first().map(String::as_str) {
         match flag {
@@ -410,13 +373,9 @@ fn run_guard(args: &[String]) {
             let _ = fit::control::hooks::forward_hook(url, token, payload.to_string().as_bytes());
         }
     };
-    let mode = args
-        .get(1)
-        .map(|url| session_permission_mode(url))
-        .unwrap_or_default();
     if payload["hook_event_name"] == "PermissionRequest" {
-        // claude가 스스로 허락을 물었다 (안전장치가 끼어들지 않는 도구 등, 안전장치의 사람 확인과 별개).
-        // 막을 것은 거절, 전체 액세스면 FIT가 허락, 사람을 기다리지 않는 세션이면 거절하고 미룬 명령으로 남기고,
+        // claude가 스스로 허락을 물었다 (claude 자체 권한 모드가 묻기로 한 것).
+        // 막을 것은 거절, 사람을 기다리지 않는 세션이면 거절하고 미룬 명령으로 남기고,
         // 아니면 FIT에 알리기만 한다 (사람이 터미널에서 답하고 FIT는 "확인 필요").
         let reply = |decision: serde_json::Value| {
             println!(
@@ -428,10 +387,6 @@ fn run_guard(args: &[String]) {
         };
         if let Some(reason) = fit::control::guard::check(&payload, std::path::Path::new(worktree)) {
             reply(serde_json::json!({ "behavior": "deny", "message": reason }));
-            return;
-        }
-        if mode == PermissionMode::Full {
-            reply(serde_json::json!({ "behavior": "allow" }));
             return;
         }
         if no_wait {
@@ -461,23 +416,11 @@ fn run_guard(args: &[String]) {
         );
         return;
     }
-    let worktree = std::path::Path::new(worktree);
-    let tool = payload["tool_name"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    let (kind, reason) = match fit::control::guard::decide(
-        &payload,
-        worktree,
-        &project_allow_rules(worktree),
-        mode,
-    ) {
+    let reason = match fit::control::guard::decide(&payload, std::path::Path::new(worktree)) {
         GuardDecision::Pass => return,
-        // codex는 "ask"를 받지 않고, 거절하면 사람이 허락해도 다시 거절된다 → 파일 수정 확인(승인 요청)은 codex 설정대로.
-        GuardDecision::Ask(_) if codex && is_edit_tool(&tool) => return,
-        // codex는 이번 범위 밖: 자기 승인 정책대로 둔다.
+        // codex는 자기 승인 정책대로 둔다 (허락 답은 쓰지 않는다).
         GuardDecision::Allow if codex => return,
-        // 자동 허락 명령은 claude에도 허락으로 답한다 (claude 자기 권한 모드가 다시 묻거나,
+        // FIT 기억 카드 명령은 claude에 허락으로 답한다 (claude 자체 권한 모드가 묻거나,
         // 사람을 기다리지 않는 세션에서 그 물음이 미룬 명령이 되지 않게).
         GuardDecision::Allow => {
             let decision = serde_json::json!({
@@ -490,42 +433,12 @@ fn run_guard(args: &[String]) {
             println!("{decision}");
             return;
         }
-        GuardDecision::Block(reason) => ("deny", reason),
-        GuardDecision::Ask(reason) if no_wait => {
-            let decision = serde_json::json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": no_wait_reply(&reason),
-                }
-            });
-            println!("{decision}");
-            tell_fit(&mut payload, GUARD_DEFERRED_EVENT, &reason);
-            return;
-        }
-        GuardDecision::Ask(reason) if codex => (
-            "deny",
-            format!(
-                "{reason}. 이 명령은 실행하지 말고, 필요한 이유와 함께 사람에게 직접 실행해 달라고 답하세요."
-            ),
-        ),
-        GuardDecision::Ask(reason) => {
-            // claude가 터미널에 허락 창을 띄운다 → PermissionRequest hook으로 "확인 필요"가 된다.
-            let decision = serde_json::json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "ask",
-                    "permissionDecisionReason": reason,
-                }
-            });
-            println!("{decision}");
-            return;
-        }
+        GuardDecision::Block(reason) => reason,
     };
     let decision = serde_json::json!({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
-            "permissionDecision": kind,
+            "permissionDecision": "deny",
             "permissionDecisionReason": reason,
         }
     });
