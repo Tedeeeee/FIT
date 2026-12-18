@@ -405,10 +405,14 @@
     .prow .ag .st { border-color: var(--bg); }
     .chip.new { color: var(--text); background: var(--hover); }
     .empty-line { color: var(--t3); font-size: 12.5px; padding: 6px 8px; }
-    .wt-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 22px; padding: 12px 8px 0; border-top: 1px solid var(--line); color: var(--t3); font-size: 12.5px; }
+    .wt-box { margin-top: 22px; padding-top: 8px; border-top: 1px solid var(--line); }
+    .wt-line { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 8px; color: var(--t3); font-size: 12.5px; text-align: left; }
+    .wt-line:hover, .wt-line.open { color: var(--t2); }
+    .wt-line:hover { background: var(--hover); }
     .wt-line > .svg { width: 14px; height: 14px; }
-    .wt-line .mono { color: var(--t2); font-size: 11.5px; }
-    .wt-line .acts { margin-left: auto; display: flex; gap: 6px; }
+    .wt-line > .chev { margin-left: auto; width: 16px; height: 16px; }
+    .wt-line.open > .chev { transform: rotate(180deg); }
+    .wt-box .wt-list { margin: 2px 0 0; }
     /* ---------- 전체 보기: 홈에서 뺀 것을 한곳에 (칸은 늘 같은 자리, 비면 "없어요") ---------- */
     .page.all > * { max-width: 1060px; margin-left: auto; margin-right: auto; }
     .all-top { display: flex; }
@@ -1151,6 +1155,7 @@
     const diffCache = new Map();
     const ui = {
       view: 'home', selectedId: null, panelBySession: new Map(), flowLog: false, allMode: 'sessions', projectId: readPref('fit.project'),
+      orphansOpen: false, // 홈 맨 아래 "정리할 워크트리" 목록을 펼쳤는지
       // 사이드바에서 접어 둔 프로젝트 (이 PC에 기억)
       collapsed: new Set(readJsonPref('fit.collapsed'))
     };
@@ -2905,23 +2910,24 @@
       return row;
     }
 
-    // 정리할 워크트리 (있을 때만 홈 맨 아래 한 줄). 하나면 여기서 정리하고, 여럿이면 전체 보기에서.
+    // 정리할 워크트리 (있을 때만 홈 맨 아래). 줄(오른쪽 화살표)을 누르면 그 자리에서 목록이 펼쳐지고,
+    // 줄마다 변경 보기·정리하기 (사용자: "전체 보기에서 정리 말고 화살표 누르면 목록이 열리는 방식").
     function orphanLine(list) {
-      const w = list[0];
-      const f = flows.get(w.sessionId);
-      const line = el('div', 'wt-line');
+      const open = ui.orphansOpen;
+      const box = el('div', 'wt-box');
+      const line = button(`wt-line${open ? ' open' : ''}`, null, () => { ui.orphansOpen = !ui.orphansOpen; renderMain(); });
       line.title = '세션 기록 없이 남은 워크트리예요 (목록에서 뺀 세션, 끝난 오케스트레이션 등). 남기기·버리기로 정리해요.';
-      line.append(icon('branch'), el('span', null, `정리할 워크트리 ${list.length}개`));
-      const acts = el('span', 'acts');
-      if (list.length === 1) {
-        line.append(el('span', 'mono', w.branch), el('span', null, `· ${f ? '오케스트레이션 · ' : ''}${worktreeText(w)}`));
-        if (w.exists && (w.dirty || w.commitsAhead > 0)) acts.appendChild(button('btn sm ghost line', '변경 보기', () => openDiffModal(w.sessionId)));
-        if (!w.running) acts.appendChild(button('btn sm ghost line', '정리하기', (e) => tidyMenu(e, w)));
-      } else {
-        acts.appendChild(button('btn sm ghost line', '전체 보기에서 정리', () => go('all')));
+      line.setAttribute('aria-expanded', String(open));
+      const chev = icon('down');
+      chev.classList.add('chev');
+      line.append(icon('branch'), el('span', null, `정리할 워크트리 ${list.length}개`), chev);
+      box.appendChild(line);
+      if (open) {
+        const rows = el('div', 'mini wt-list');
+        list.forEach(w => rows.appendChild(orphanRow(w)));
+        box.appendChild(rows);
       }
-      line.appendChild(acts);
-      return line;
+      return box;
     }
 
     // ---------- 전체 보기 ----------
