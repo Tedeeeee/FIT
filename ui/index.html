@@ -552,6 +552,17 @@
     .sess-top { padding-bottom: 14px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
     .s-head .acts { align-items: center; }
     .s-head .acts .vsep { width: 1px; height: 18px; background: var(--line-2); margin: 0 4px; }
+    /* 머리 줄 단추 (세션·오케스트레이션): 어두운 바탕에 묻히지 않게 채운 단추 — 바탕 한 단계 밝게, 글자 흰색
+       (사용자: "버튼 너무 안보인다" → 시안 A) */
+    .s-head .acts .btn:not(.acc) { background: #2A2824; border-color: #47433C; color: #F4F1EC; font-weight: 600; }
+    .s-head .acts .btn:not(.acc) > .svg { color: #DAD5CC; }
+    .s-head .acts .btn:not(.acc):not(.on):hover:not(:disabled) { background: #35322D; border-color: #58534B; }
+    .s-head .acts .btn.tgl .c { color: #B5B0A7; }
+    .s-head .acts .btn.pmode > .svg:last-child { color: #B5B0A7; }
+    .s-head .acts .btn.tgl.on { color: var(--acc); border-color: rgba(242, 140, 56, 0.45); background: rgba(242, 140, 56, 0.14); }
+    .s-head .acts .btn.tgl.on > .svg, .s-head .acts .btn.tgl.on .c { color: var(--acc); }
+    .s-head .acts .btn.pmode.full { color: #E3B341; border-color: rgba(227, 179, 65, 0.45); }
+    .s-head .acts .btn.pmode.full > .svg { color: inherit; }
     /* 세션 머리 왼쪽 위: 프로젝트 홈으로 */
     .s-head .btn.back { width: 36px; height: 36px; padding: 0; justify-content: center; border-radius: 10px; flex-shrink: 0; border-color: var(--line); }
     .s-head .btn.back .svg { width: 18px; height: 18px; }
